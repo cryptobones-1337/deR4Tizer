@@ -160,13 +160,31 @@ as the service on the channel.
   of 2026-11-23 (A-6-1, fixed in the lab), recognized secrets are masked (`***`) before any storage or publication:
   SIEM, alerts (alertes.json, exports, notifications), chains and connections of `etat.json`, autostart commands of
   `demarrage.json` (review of #324, A324-6: they were kept unmasked; detection reads the unmasked command, kept in
-  memory only; a reference written unmasked by an earlier version is rewritten masked at the first reading, without
-  alert; limit: after a restart of the service, a change of the secret alone in an autostart command is no longer
-  seen), the error output of the tools the service runs (curl of notifications, update and list downloads, schtasks
+  memory only; a reference written unmasked by an earlier version is masked as soon as it is read, so it is never
+  written back unmasked, even while the task scan is incomplete, review of #328, S328-03), the target of each
+  autostart entry (`Cible` of `demarrage.json`, `chemin` and `processus` of PER-001/PER-002 alerts: published masked,
+  the unmasked target kept in memory for the signature and the remarks; a command that does not start with a drive or
+  network path no longer has its target extended across blanks to a later file name, review of #328, S328-01), the error output of the tools the service runs (curl of notifications, update and list downloads, schtasks
   of the relaunch, PowerShell of the blocking cleanup, gpupdate: A324-3, masked before being cut, test
   `sortie_d_outil_masquee_puis_coupee`); detection analyzes the whole line beforehand. The DPI keeps in `dpi.json` the
   path of each cleartext HTTP request without its query string, which is never stored, masked then cut at 200
-  characters (A324-5, A324-2, test `dpi_chemin_sans_requete_masque_puis_coupe`). Masking is applied to the whole text before any cut (pre-review of #323): a line cut first
+  characters, the whole target being masked before the cut at `?` (A324-5, A324-2, review of #328, S328-04, test
+  `dpi_chemin_sans_requete_masque_puis_coupe`). Autostart changes inside a masked zone (review of #328, D2 and
+  S328-02, A324-8): `demarrage.json` keeps, for each entry, a keyed fingerprint (`Empreinte`, HMAC-SHA256 of the whole
+  unmasked command) instead of a plain hash; the key is 32 random bytes created by the service in
+  `cle-empreintes.txt` in the data folder, owned by SYSTEM with SYSTEM as the only access entry and no inheritance, so
+  reader accounts cannot read it and the file cannot serve as an offline dictionary oracle. PER-002 compares the
+  fingerprints, so a change inside a masked value (a secret, or a PowerShell subexpression such as
+  `-Token "$(…)"`) is raised, also after a restart of the service. The marker of a scheduled task command longer than
+  4,096 characters changed from `[tronquée, sha256 …]` (plain SHA-256 of the unmasked command, an offline oracle) to
+  `[tronquée, hmac-sha256 …]`; such a command is compared by its fingerprint only. Update: entries written before this
+  version have no fingerprint, it is recorded silently at the first reading (no wave of alerts); a key that is missing,
+  malformed or whose rights changed is replaced, and the fingerprints read are then recorded again silently (a change
+  made between the last reading and that restart is not raised); if the key cannot be written it is kept in memory
+  (logged), and if the Windows random generator fails no fingerprint is kept (comparison of the masked texts). An
+  autostart entry whose masked zone contains a cmd metacharacter (`&`, `|`, `<`, `>`, `^`) gets the remark "valeur
+  masquée contenant un métacaractère de cmd": the published text may hide a command that cmd runs (`set
+  A_TOKEN='x & other.exe'`, the single quote protects nothing for cmd). Masking is applied to the whole text before any cut (pre-review of #323): a line cut first
   (PRC alert line at 300 characters, tree copy of a 4688 at 1,024, process cache at 8,192, scheduled task command at
   4,096, response event fields at 300, "downloaded from" address of a file's Mark of the Web at 120, also published
   as the `Origine` of connections in `etat.json`) could lose the `@` of an address cut before it, and its password was
@@ -185,12 +203,22 @@ as the service on the channel.
   header after its scheme, `-Token`, `--token`, `--api-key`, `-AccessToken`, `-NuGetApiKey`, the `token=`,
   `access_token=`, `api_key=`, `apikey=`, `client_secret=`, `password=` and `sig=` parameters, the `*_TOKEN=`,
   `*_SECRET=`, `*_API_KEY=`, `*_ACCESS_KEY=`, `*_PASSWORD=` variables and `https://token@host`, linear cost kept,
-  tests `masquer_secrets_jetons_http`, `masquer_jetons_cout_lineaire`; a quote never closed is masked to the end of
-  its line, A324-7, test `masquer_secrets_guillemet_non_ferme`), and only for the tools that use them this way (`/p` and `/rp` of
+  tests `masquer_secrets_jetons_http`, `masquer_jetons_cout_lineaire`; a quote never closed stops at the end of its
+  line: when it holds the value of a recognized secret form, that value is masked up to there, and in any case the
+  text after the quote is read again as a command line, so the secret forms it contains are masked; an apostrophe
+  inside a word (`O'Brien`, `d'Arc`) opens no quote, only a quote glued to `-p`, `-P` or `-u` does, A324-7, review of
+  #328, D1, tests `masquer_secrets_guillemet_non_ferme`, `masquer_secrets_apostrophe_dans_un_mot`), and only for the tools that use them this way (`/p` and `/rp` of
   schtasks and of remote Windows tools, `-p` of mysql, psexec, sshpass, 7-Zip and RAR, `-pw` of the PuTTY tools, `-P`
   of sqlcmd, zip and unzip, `-pass` of openssl, `-u` of curl, `-U` of smbclient; list `OPTIONS_PAR_OUTIL`, review of
-  #269: elsewhere `/p` is a flag and `-p` a port). A secret passed in another form (a custom header such as
-  `X-Api-Key:`, a request body, a bare positional value), or to a tool absent from the list, stays readable by reader accounts, and the SIEM files written before this version
+  #269: elsewhere `/p` is a flag and `-p` a port). A secret passed in another form, or to a tool absent from the
+  list, stays readable by reader accounts (review of #328, S328-06, S328-05): custom headers such as `X-Api-Key:` or
+  `X-Auth-Token:`, `Cookie:` values, presigned address parameters such as `X-Amz-Signature=`, `signature=` or
+  `code=`, options such as `--secret`, `-Key` or `/token`, variables not ending in a listed suffix such as `GH_PAT=`, a
+  request body, a bare positional value, and a secret carried by the path of an address (Teams webhook, ntfy topic)
+  if a tool error ever quoted it (curl receives these addresses through its parameter file, not on its command line,
+  and its usual errors give the host only; not checked on every curl version). Over-masking is accepted for
+  readability only (detection reads the unmasked text): `sig=1`, `authorization=granted`, `password=` in ordinary text,
+  the user name of `https://user@host`. and the SIEM files written before this version
   keep their whole lines until they are purged (30 days). The first account seen at the console becomes a reader;
   since A-6-2 (fixed in the lab), the Settings page and the first-run setup summary display the reader accounts and
   what they can read; no command removes a reader yet (to be planned: it would be a new privileged

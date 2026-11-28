@@ -444,11 +444,12 @@ fn client_hello(d: &[u8]) -> Option<(Option<String>, String)> {
 
 /// Cible d'une requête HTTP telle que gardée dans dpi.json, lisible par les comptes lecteurs (pure, testée ; revue de
 /// #324, A324-5 et A324-2) : le chemin seul, jamais la chaîne de requête (après « ? » : jetons, clés d'API) ni le
-/// fragment ; secrets masqués (adresse absolue d'un mandataire `http://compte:motdepasse@hôte/…`, `/token=x`) avant la
-/// coupe à 200 caractères
+/// fragment ; secrets masqués (adresse absolue d'un mandataire `http://compte:motdepasse@hôte/…`, `/token=x`) sur la
+/// cible entière, AVANT la coupe à « ? » ou « # » (revue de #328, S328-04 : un « ? » brut dans le mot de passe d'une
+/// adresse absolue en laissait le début), puis à 200 caractères
 pub(crate) fn chemin_publie(cible: &str) -> String {
-    let chemin = cible.split(['?', '#']).next().unwrap_or("");
-    commun::masquer_secrets(chemin).chars().take(200).collect()
+    let masquee = commun::masquer_secrets(cible);
+    masquee.split(['?', '#']).next().unwrap_or("").chars().take(200).collect()
 }
 
 #[cfg(test)]
