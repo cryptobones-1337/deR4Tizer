@@ -143,6 +143,11 @@ the published signed MSI, binaries and MSI signed (Certum). Three conditions not
 - test of revocation with the real expired certificate and a timestamped signature (`docs/security/threat-model.md`,
   « Compte GitHub compromis » (Compromised GitHub account)): not done (deviation recorded on 2026-11-23).
 
+Assessment at the release of v4.4 (2026-11-29, maintainer's decision « Yes, v4.4 now » of 2026-11-28): green CI on main at the
+tag commit (run 46191899650, CodeQL 46191901473, 4912a71), binaries and MSI signed (Certum, timestamped) by `signer-version.ps1`
+from the "a-signer" artifact of run 46191926969. Not met, same deviations as v4.3: independent review, tests D4-1, revocation
+test with the expired certificate; and lot 3d not replayed in a VM on the signed v4.4 MSI (to do).
+
 ## 5. Work queue (in this order)
 
 ### Lot 1: ownership and permissions of the data folder (blocking, privilege escalation)
@@ -473,7 +478,7 @@ PowerShell setting modified outside the existing baseline; new rule with its she
 
 Claude Code does not do them; it can remind of them.
 
-- Check that all machines are on 4.2 or later. First signed version published on GitHub: v4.3, on 2026-11-23; versions 4.2 and 4.3 installed by hand before it do not update themselves.
+- Check that all machines are on 4.2 or later. First signed version published on GitHub: v4.3, on 2026-11-23 (latest: v4.4, 2026-11-29); versions 4.2 and 4.3 installed by hand before it do not update themselves.
 - Turn on the protection of `main`: pull request required, green CI required, no force push.
 - Protect the `v*` tags; require an approval on the `publication` environment.
 - Sign the version: Certum Open Source certificate, chosen by the maintainer on 2026-11-11 (decision log; name of the holder visible in the signature of the binaries only), obtained, valid until 2027-11-17; `CLE_SIGNATURE` variable set. The key stays in the Certum cloud (SimplySign): signing is done on the maintainer's machine. SignPath Foundation and Azure Trusted Signing are set aside.
