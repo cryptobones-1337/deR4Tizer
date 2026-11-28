@@ -1154,6 +1154,41 @@ Verifier 'Relevé des tâches : aucune anomalie sur un Windows sain' {
     $true
 }
 
+# Revue de #328, E4 : clé des empreintes des démarrages automatiques. Fichier cle-empreintes.txt créé par le service :
+# propriétaire SYSTEM, droits protégés (sans héritage), entrées de SYSTEM et des administrateurs seulement (aucun compte
+# lecteur) ; chaque entrée de demarrage.json porte une empreinte « v2- » ; au redémarrage, la clé est relue (contenu
+# inchangé, aucun « clé neuve » dans la santé de la collecte Persistance) et aucune alerte PER-002 « MODIFIÉ » ne part
+Verifier 'Clé des empreintes : SYSTEM propriétaire, droits protégés, gardée au redémarrage, aucun PER-002' {
+    $cle = Join-Path $script:Donnees 'cle-empreintes.txt'
+    $f = Join-Path $script:Donnees 'demarrage.json'
+    if (-not (Test-Path -LiteralPath $f)) { return 'demarrage.json absent' }
+    if (-not (Test-Path -LiteralPath $cle)) { return "cle-empreintes.txt absent ; journal : $(Journal 'clé des empreintes' 3)" }
+    $d = Droits $cle
+    if ($d.Proprietaire -ne 'S-1-5-18') { return "propriétaire $($d.Proprietaire)" }
+    if (-not $d.Protege) { return 'droits hérités du dossier de données' }
+    $autres = @($d.Entrees | Where-Object { $_.Sid -notin 'S-1-5-18', 'S-1-5-32-544' })
+    if ($autres.Count) { return "entrées de droits pour $(($autres | ForEach-Object Sid) -join ', ')" }
+    $e = @(Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json | ForEach-Object { $_ })
+    $sans = @($e | Where-Object { "$($_.Empreinte)" -notmatch '^v2-[0-9a-f]{64}$' })
+    if (-not $e.Count -or $sans.Count) { return "$($sans.Count) entrée(s) sans empreinte sur $($e.Count)" }
+    $contenu = Get-Content -LiteralPath $cle -Raw
+    $persistance = { $x = Etat; if ($x) { @($x.Collectes | Where-Object { $_.Id -eq 'Persistance' }) | Select-Object -First 1 } }
+    $avant = (& $persistance).DernierSucces
+    $lireAlertes = { @(Get-Content (Join-Path $script:Donnees 'alertes.json') -Raw -Encoding UTF8 -ErrorAction SilentlyContinue | ConvertFrom-Json |
+        ForEach-Object { $_ } | Where-Object { $_.Regle -eq 'PER-002' }) }
+    $per002 = (& $lireAlertes).Count
+    [void](Redemarrer-Service)
+    # Un relevé complet du nouveau processus : dernier succès de la collecte Persistance renouvelé
+    $fin = (Get-Date).AddSeconds(150)
+    do { Start-Sleep 3; $c = & $persistance } while ((-not $c -or -not $c.DernierSucces -or $c.DernierSucces -eq $avant) -and (Get-Date) -lt $fin)
+    if (-not $c -or -not $c.DernierSucces -or $c.DernierSucces -eq $avant) { return "aucun relevé de persistance en 150 s après le redémarrage ; journal : $(Journal 'persistance' 3)" }
+    if ((Get-Content -LiteralPath $cle -Raw) -ne $contenu) { return 'clé des empreintes changée par le redémarrage' }
+    if ("$($c.Detail)" -match 'clé des empreintes') { return "santé de la collecte Persistance : $($c.Detail)" }
+    $nouvelles = (& $lireAlertes).Count - $per002
+    if ($nouvelles -gt 0) { return "$nouvelles alerte(s) PER-002 après le redémarrage" }
+    $true
+}
+
 # Audit de #102, S102-01 : un compte standard pose une jonction en boucle dans le dossier des tâches, relu en SYSTEM
 $dossierTaches = Join-Path $env:SystemRoot 'System32\Tasks'
 $boucle = Join-Path $dossierTaches 'd4t-boucle'

@@ -162,9 +162,10 @@ pub struct EntreeDemarrage {
     /// NON masquée (audit de #324, S324-03 : la détection lit la ligne non masquée). Jamais écrite ni publiée
     #[serde(skip)]
     pub commande_analysee: Option<String>,
-    /// Empreinte à clé (HMAC-SHA256, clé locale réservée à SYSTEM) de la commande entière NON masquée : un changement à
-    /// l'intérieur d'une zone masquée se voit encore après un redémarrage, sans que le fichier serve d'oracle hors ligne
-    /// (revue de #328, D2, A324-8). Vide : référence écrite avant cette version, enregistrée au premier relevé
+    /// Empreinte à clé (« v2- » + HMAC-SHA256 de l'emplacement exact de l'entrée et de la commande entière NON masquée, clé
+    /// locale réservée à SYSTEM et aux administrateurs) : un changement à l'intérieur d'une zone masquée se voit encore
+    /// après un redémarrage, sans que le fichier serve d'oracle, ni hors ligne ni en ligne (revue de #328, D2, S328-07,
+    /// A324-8). Vide ou d'une autre version : référence écrite avant, réenregistrée sans alerte au premier relevé
     #[serde(deserialize_with = "nul_vide", skip_serializing_if = "String::is_empty")]
     pub empreinte: String,
     /// Cible lue par la signature et les remarques quand `cible` (publiée) a été masquée (revue de #328, S328-01). Jamais

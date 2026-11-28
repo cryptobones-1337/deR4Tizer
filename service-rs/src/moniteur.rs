@@ -6,6 +6,7 @@ use crate::blocage;
 use crate::chaines::{Arbre, Chaine};
 use crate::collectes::{self, Collecte};
 use crate::reponse;
+use crate::persistance;
 use crate::{hygiene, mitre, parefeu};
 use crate::defender::{self, EtatDefender};
 use crate::commun::{self, Alerte, Blocage, Commande, Config, Etat, FluxInfo, Reponse};
@@ -345,6 +346,8 @@ impl Moniteur {
                     let t = Instant::now();
                     let alertes = persistance.verifier(&mut |c| signataire_cache_releve(&mut cache, &notre, c));
                     p.entrees_persistance.store(persistance.entrees.len(), Ordering::Relaxed);
+                    // Clé des empreintes neuve, en mémoire ou absente : dite dans la santé de la collecte (revue de #328, E1)
+                    let (cle_degradee, detail_cle) = persistance::sante_cle(persistance::cle_empreintes().etat);
                     // Un relevé sans aucune entrée (aucun Windows n'en a zéro : services, pilotes) est une lecture impossible
                     if persistance.entrees.is_empty() {
                         collectes::echec(Collecte::Persistance, "relevé des démarrages automatiques vide");
@@ -352,9 +355,12 @@ impl Moniteur {
                         collectes::echec(Collecte::Persistance, "relevé des tâches bloqué depuis plus de 30 min");
                     } else if persistance.incomplet {
                         collectes::partielle(Collecte::Persistance, "relevé des tâches incomplet : bornes atteintes ou délai dépassé");
+                    } else if cle_degradee {
+                        collectes::partielle(Collecte::Persistance, detail_cle);
                     } else {
                         collectes::succes(Collecte::Persistance);
                     }
+                    collectes::detail(Collecte::Persistance, detail_cle);
                     p.alertes_persistance.lock().unwrap().extend(alertes);
                     p.persistance_en_cours.store(false, Ordering::SeqCst);
                     mesure::noter("controles.persistance (fil dédié, toutes les minutes)", t);
