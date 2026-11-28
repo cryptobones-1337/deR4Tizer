@@ -1784,7 +1784,7 @@ fn t20_format_publie() {
 // ------------------------------------------------------------ RES et DNS : connexions et requêtes DNS (PR 3.8)
 // Décisions pures du cycle de surveillance (moniteur::score_flux, regle_flux, premiere_connexion_signalee,
 // alerte_adresses_publiques, alerte_dns), des ports en écoute (surveillances::ports_ouverts) et du journal du pare-feu
-// (parefeu::exposition_reelle). Adresses de documentation (RFC 5737) seulement, sauf là où une source publique est nécessaire : leurs voisines publiques (192.0.3.x, 198.51.101.x, 203.0.114.x).
+// (parefeu::exposition_reelle). Adresses de documentation (RFC 5737) seulement.
 
 /// Indices d'une connexion banale : programme signé, nom DNS connu, port courant
 fn indices_banals() -> crate::moniteur::IndicesFlux<'static> {
@@ -1799,8 +1799,8 @@ fn indices_banals() -> crate::moniteur::IndicesFlux<'static> {
 fn res_001_positif() {
     use crate::moniteur::{regle_flux, score_flux, IndicesFlux};
     // Adresse d'une liste de menaces trouvée ; l'alerte part même pour une connexion déjà ouverte au démarrage
-    let m = crate::menaces::menaces_test(&["203.0.114.66"], &[]);
-    let source = m.chercher_ip("203.0.114.66").expect("adresse de la liste").source;
+    let m = crate::menaces::menaces_test(&["203.0.113.66"], &[]);
+    let source = m.chercher_ip("203.0.113.66").expect("adresse de la liste").source;
     let (score, raisons) = score_flux(&IndicesFlux { menace: Some(&source), ..indices_banals() });
     assert_eq!((score, raisons[0].as_str()), (10, "MENACE CONNUE (essai)"));
     assert_eq!(regle_flux(true, false, true, score), Some("RES-001"));
@@ -1927,7 +1927,7 @@ fn res_004_negatif() {
 #[test]
 fn res_004_forme_du_releve() {
     let p = include_str!("parefeu.rs").replace("\r\n", "\n");
-    assert!(p.contains(".map(|(ip, nom)| format!(\"{ip} ({nom})\")).collect()"), "forme « adresse (carte) » changée : revoir moniteur::reseau_public et releve()");
+    assert!(p.contains("l.push(format!(\"{ip} ({nom})\"));"), "forme « adresse (carte) » changée : revoir moniteur::reseau_public et releve()");
 }
 
 #[test]
@@ -1994,7 +1994,7 @@ fn res_007_positif() {
     let mut connues = std::collections::HashMap::new();
     let mut apprentissage = true;
     // Connexion établie depuis Internet sur un port en écoute : Critique si le programme n'est pas signé, Alerte sinon
-    let tcp = [Connexion::pour_test(700, 2, "0.0.0.0", 3389, "0.0.0.0", 0), Connexion::pour_test(700, 5, "192.168.0.10", 3389, "203.0.114.9", 51515)];
+    let tcp = [Connexion::pour_test(700, 2, "0.0.0.0", 3389, "0.0.0.0", 0), Connexion::pour_test(700, 5, "192.168.0.10", 3389, "203.0.113.9", 51515)];
     assert_eq!(tour_ports(&mut connues, &mut apprentissage, &tcp, ""), [("RES-007".to_string(), "Critique".to_string())]);
     assert_eq!(tour_ports(&mut connues, &mut apprentissage, &tcp, "Éditeur"), [("RES-007".to_string(), "Alerte".to_string())]);
 }
@@ -2488,9 +2488,9 @@ fn cor_r7_negatif() {
 #[test]
 fn cor_r9_positif() {
     // Session ouverte depuis une adresse publique : Bureau à distance Critique, autre Alerte
-    let e = evenement_siem("ouverture-session", &[("ip", "203.0.114.9"), ("utilisateur", "essai"), ("message", "session bureau à distance de essai")]);
+    let e = evenement_siem("ouverture-session", &[("ip", "203.0.113.9"), ("utilisateur", "essai"), ("message", "session bureau à distance de essai")]);
     assert_eq!(incidents(&[e]), [("R9".to_string(), "Critique".to_string())]);
-    let e = evenement_siem("ouverture-session", &[("ip", "203.0.114.9"), ("utilisateur", "essai"), ("message", "session réseau de essai")]);
+    let e = evenement_siem("ouverture-session", &[("ip", "203.0.113.9"), ("utilisateur", "essai"), ("message", "session réseau de essai")]);
     assert_eq!(incidents(&[e]), [("R9".to_string(), "Alerte".to_string())]);
 }
 
@@ -2506,8 +2506,8 @@ fn cor_r9_negatif() {
 /// publique, puis une session Bureau à distance réussie depuis la même adresse : R1, R2 et R9 (Critique)
 #[test]
 fn cor_bout_en_bout() {
-    let echec = evenement_defender(4625, &[("TargetUserName", "essai"), ("TargetDomainName", "POSTE"), ("IpAddress", "203.0.114.9"), ("LogonType", "10")]);
-    let session = evenement_defender(4624, &[("TargetUserName", "essai"), ("TargetDomainName", "POSTE"), ("IpAddress", "203.0.114.9"), ("LogonType", "10")]);
+    let echec = evenement_defender(4625, &[("TargetUserName", "essai"), ("TargetDomainName", "POSTE"), ("IpAddress", "203.0.113.9"), ("LogonType", "10")]);
+    let session = evenement_defender(4624, &[("TargetUserName", "essai"), ("TargetDomainName", "POSTE"), ("IpAddress", "203.0.113.9"), ("LogonType", "10")]);
     let mut evenements: Vec<crate::siem::Evenement> = (0..5).map(|_| crate::siem::traduire(&echec).expect("4625 traduit")).collect();
     evenements.push(crate::siem::traduire(&session).expect("4624 traduit"));
     let i = incidents(&evenements);
@@ -2515,7 +2515,7 @@ fn cor_bout_en_bout() {
         assert!(i.contains(&(attendu.0.to_string(), attendu.1.to_string())), "{attendu:?} absent de {i:?}");
     }
     // Session de service (type 5) : ignorée dès la traduction
-    let service = evenement_defender(4624, &[("TargetUserName", "essai"), ("IpAddress", "203.0.114.9"), ("LogonType", "5")]);
+    let service = evenement_defender(4624, &[("TargetUserName", "essai"), ("IpAddress", "203.0.113.9"), ("LogonType", "5")]);
     assert!(crate::siem::traduire(&service).is_none());
 }
 

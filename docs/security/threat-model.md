@@ -112,10 +112,12 @@ State of the requirements written before the code (audit of #157, S157-01; phase
   of service that it can already cause otherwise), bypass filtering (possible: it is not a barrier;
   changing the DNS of the adapters requires being an administrator, and DNS-002 reports it). DNS-002 does not report
   the change that filtering itself makes or undoes: it is recognised by comparison with the original state that
-  filtering recorded (`filtrage-origine.json`, protected folder), never by a general allowance of the loopback. A
-  program that sets `127.0.0.1` alone, or followed by other servers than the original ones, still raises DNS-002; one
-  that sets exactly the filtering value while filtering is active (or within one inventory after it is turned off)
-  is only an event, and only reproduces the state that filtering applies.
+  filtering recorded (`filtrage-origine.json`, protected folder), family by family, never by a general allowance of
+  the loopback. What is not reported: a program that sets, while filtering is active (or within one inventory after
+  it is turned off), exactly the value that filtering sets (`127.0.0.1` then the recorded original servers, `::1`
+  then the recorded original IPv6 servers; `127.0.0.1` alone when the recorded state has no usable IPv4 server), or,
+  from the loopback, exactly the recorded original servers. Anything else still raises DNS-002, including a foreign
+  server on a family that was automatic at origin.
 
 ## Attackers considered
 
@@ -246,9 +248,7 @@ server).
 
 - Measures: download over HTTPS, bounded loading; a list that would cover more than 2^27 IPv4 addresses or
   2^48 IPv6 /64 networks or more (a /16) is rejected entirely (IPv6 bound: PR 6.15); Feodo Tracker only accepts
-  single addresses, no network (PR 6.15); entries in private or reserved IPv4 space (RFC 1918, CGNAT, loopback,
-  link-local, 192.0.0.0/24, RFC 5737 documentation, RFC 2544 benchmarking, multicast and reserved) are never loaded
-  (one table, `parefeu::RESERVES_V4`, shared with the public address test); automatic blocking limited to Spamhaus DROP and Feodo
+  single addresses, no network (PR 6.15); automatic blocking limited to Spamhaus DROP and Feodo
   Tracker, and to 30 per hour (a standard account can reach that on purpose: one-hour stop, alerts kept); a
   manual unblock takes precedence for 7 days; blocks lifted when the address leaves the list or at expiry.
 - Residual risks: an automatic block of a legitimate address cuts a service until the next update

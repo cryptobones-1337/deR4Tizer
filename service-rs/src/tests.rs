@@ -5848,7 +5848,7 @@ fn exposition_reelle_sans_faux_positifs() {
     assert_eq!(plage_dynamique("Protocol udp Dynamic Port Range\n---\nStart Port      : 49152\nNumber of Ports : 16384\n"), Some((49152, 65535)));
     assert_eq!(plage_dynamique("Plage de ports dynamiques du protocole tcp\n---\nPort de démarrage : 1024\nNombre de ports   : 64511\n"), Some((1024, 65534)));
     assert_eq!(plage_dynamique("rien"), None);
-    // Lignes synthétiques au format du journal (voisines publiques des plages de documentation de la RFC 5737) : seule la connexion vers un
+    // Lignes synthétiques au format du journal (adresses de documentation, RFC 5737) : seule la connexion vers un
     // port en écoute donne une alerte
     let d = dossier_test("exposition");
     let f = d.join("pfirewall.log");
@@ -5857,17 +5857,17 @@ fn exposition_reelle_sans_faux_positifs() {
     use std::io::Write;
     let mut o = std::fs::OpenOptions::new().append(true).open(&f).unwrap();
     for l in [
-        "2026-01-01 10:00:01 ALLOW TCP 198.51.101.7 192.168.0.10 443 50001 0 - 0 0 0 - - - RECEIVE 4000",
-        "2026-01-01 10:00:02 ALLOW TCP 198.51.101.20 192.168.0.10 443 50002 0 - 0 0 0 - - - RECEIVE 5000",
-        "2026-01-01 10:00:03 ALLOW ICMP 192.0.3.53 192.168.0.10 - - 0 - - - - 0 0 - RECEIVE 4",
-        "2026-01-01 10:00:04 ALLOW TCP 203.0.114.9 192.168.0.10 51515 40001 0 - 0 0 0 - - - RECEIVE 6000",
+        "2026-01-01 10:00:01 ALLOW TCP 198.51.100.7 192.168.0.10 443 50001 0 - 0 0 0 - - - RECEIVE 4000",
+        "2026-01-01 10:00:02 ALLOW TCP 198.51.100.20 192.168.0.10 443 50002 0 - 0 0 0 - - - RECEIVE 5000",
+        "2026-01-01 10:00:03 ALLOW ICMP 192.0.2.53 192.168.0.10 - - 0 - - - - 0 0 - RECEIVE 4",
+        "2026-01-01 10:00:04 ALLOW TCP 203.0.113.9 192.168.0.10 51515 40001 0 - 0 0 0 - - - RECEIVE 6000",
     ] {
         writeln!(o, "{l}").unwrap();
     }
     drop(o);
     let alertes = lecteur.lire(&|_| String::new(), &ctx);
     assert_eq!(alertes.len(), 1, "{:?}", alertes.iter().map(|a| a.raisons.clone()).collect::<Vec<_>>());
-    assert!(alertes[0].raisons.contains("203.0.114.9") && alertes[0].port == 40001);
+    assert!(alertes[0].raisons.contains("203.0.113.9") && alertes[0].port == 40001);
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -5878,12 +5878,12 @@ fn exposition_reelle_sans_faux_positifs() {
 fn exposition_udp_reponse_reconnue_par_le_flux() {
     use crate::parefeu::{reponse_udp, ContexteExposition, FluxUdp, LecteurJournal, DELAI_REPONSE_UDP};
     use std::time::{Duration, Instant};
-    let serveur: std::net::IpAddr = "192.0.3.123".parse().unwrap();
+    let serveur: std::net::IpAddr = "192.0.2.123".parse().unwrap();
     let mut flux = FluxUdp::new();
     let maintenant = Instant::now();
     flux.insert((123, serveur, 123), maintenant);
     assert!(reponse_udp(&flux, 123, serveur, 123, maintenant), "réponse du serveur NTP");
-    assert!(!reponse_udp(&flux, 123, "203.0.114.9".parse().unwrap(), 123, maintenant), "autre source vers le port 123");
+    assert!(!reponse_udp(&flux, 123, "203.0.113.9".parse().unwrap(), 123, maintenant), "autre source vers le port 123");
     assert!(!reponse_udp(&flux, 123, serveur, 40000, maintenant), "même source, autre port distant");
     assert!(!reponse_udp(&flux, 123, serveur, 123, maintenant + DELAI_REPONSE_UDP + Duration::from_secs(1)), "envoi trop ancien");
     // Lignes du journal : envoi puis réponse, sans alerte ; la même source sans envoi préalable, avec alerte
@@ -5896,16 +5896,16 @@ fn exposition_udp_reponse_reconnue_par_le_flux() {
     use std::io::Write;
     let mut o = std::fs::OpenOptions::new().append(true).open(&f).unwrap();
     for l in [
-        "2026-01-01 12:00:00 ALLOW UDP 192.168.0.10 192.0.3.123 123 123 0 - - - - - - - SEND 1500",
-        "2026-01-01 12:00:00 ALLOW UDP 192.0.3.123 192.168.0.10 123 123 0 - - - - - - - RECEIVE 1500",
-        "2026-01-01 12:00:05 ALLOW UDP 203.0.114.9 192.168.0.10 123 123 0 - - - - - - - RECEIVE 1500",
+        "2026-01-01 12:00:00 ALLOW UDP 192.168.0.10 192.0.2.123 123 123 0 - - - - - - - SEND 1500",
+        "2026-01-01 12:00:00 ALLOW UDP 192.0.2.123 192.168.0.10 123 123 0 - - - - - - - RECEIVE 1500",
+        "2026-01-01 12:00:05 ALLOW UDP 203.0.113.9 192.168.0.10 123 123 0 - - - - - - - RECEIVE 1500",
     ] {
         writeln!(o, "{l}").unwrap();
     }
     drop(o);
     let alertes = lecteur.lire(&|_| String::new(), &ctx);
     assert_eq!(alertes.len(), 1, "{:?}", alertes.iter().map(|a| a.raisons.clone()).collect::<Vec<_>>());
-    assert!(alertes[0].raisons.contains("203.0.114.9") && alertes[0].port == 123);
+    assert!(alertes[0].raisons.contains("203.0.113.9") && alertes[0].port == 123);
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -6159,7 +6159,7 @@ fn arret_termine_les_enfants_nommes() {
 /// sortant bloquées pendant une reconfiguration du réseau ; paquet du serveur d'un VPN au milieu de paquets
 /// acceptés). Flux appris d'un envoi du poste ou d'une réponse acceptée vers un port dynamique. Un paquet bloqué
 /// d'une source avec laquelle le poste n'a rien échangé, ou d'un autre port de cette source, reste une alerte.
-/// Lignes synthétiques (voisines publiques des plages de documentation de la RFC 5737, qui ne sont pas publiques).
+/// Lignes synthétiques (adresses de documentation, RFC 5737).
 #[test]
 fn exposition_paquet_bloque_reponse_a_un_flux() {
     use crate::parefeu::{ContexteExposition, LecteurJournal};
@@ -6172,19 +6172,19 @@ fn exposition_paquet_bloque_reponse_a_un_flux() {
     let mut o = std::fs::OpenOptions::new().append(true).open(&f).unwrap();
     for l in [
         // Flux QUIC sortant, puis réponses bloquées
-        "2026-01-01 10:00:00 ALLOW UDP 192.168.0.10 198.51.101.30 50010 443 0 - - - - - - - SEND 5000",
-        "2026-01-01 10:00:02 DROP UDP 198.51.101.30 192.168.0.10 443 50010 56 - - - - - - - RECEIVE 5000",
-        "2026-01-01 10:00:03 DROP UDP 198.51.101.30 192.168.0.10 443 50010 1039 - - - - - - - RECEIVE 5000",
+        "2026-01-01 10:00:00 ALLOW UDP 192.168.0.10 198.51.100.30 50010 443 0 - - - - - - - SEND 5000",
+        "2026-01-01 10:00:02 DROP UDP 198.51.100.30 192.168.0.10 443 50010 56 - - - - - - - RECEIVE 5000",
+        "2026-01-01 10:00:03 DROP UDP 198.51.100.30 192.168.0.10 443 50010 1039 - - - - - - - RECEIVE 5000",
         // Serveur d'un VPN : réponse acceptée vers un port dynamique, puis un paquet bloqué du même flux
-        "2026-01-01 10:00:04 ALLOW UDP 203.0.114.40 192.168.0.10 51820 50020 0 - - - - - - - RECEIVE 5100",
-        "2026-01-01 10:00:05 DROP UDP 203.0.114.40 192.168.0.10 51820 50020 176 - - - - - - - RECEIVE 5100",
+        "2026-01-01 10:00:04 ALLOW UDP 203.0.113.40 192.168.0.10 51820 50020 0 - - - - - - - RECEIVE 5100",
+        "2026-01-01 10:00:05 DROP UDP 203.0.113.40 192.168.0.10 51820 50020 176 - - - - - - - RECEIVE 5100",
         // Témoins, chacun sur son propre port local (clé d'alerte distincte de celle des réponses) : source inconnue ;
         // même source, autre port distant ; ligne acceptée de la socket de capture du service (PID 4000), qui ne doit
         // pas masquer le paquet bloqué qui la suit
-        "2026-01-01 10:00:06 DROP UDP 192.0.3.99 192.168.0.10 5000 50030 60 - - - - - - - RECEIVE 0",
-        "2026-01-01 10:00:07 DROP UDP 198.51.101.30 192.168.0.10 9999 50011 60 - - - - - - - RECEIVE 0",
-        "2026-01-01 10:00:08 ALLOW UDP 192.0.3.77 192.168.0.10 6000 50040 0 - - - - - - - RECEIVE 4000",
-        "2026-01-01 10:00:09 DROP UDP 192.0.3.77 192.168.0.10 6000 50040 60 - - - - - - - RECEIVE 0",
+        "2026-01-01 10:00:06 DROP UDP 192.0.2.99 192.168.0.10 5000 50030 60 - - - - - - - RECEIVE 0",
+        "2026-01-01 10:00:07 DROP UDP 198.51.100.30 192.168.0.10 9999 50011 60 - - - - - - - RECEIVE 0",
+        "2026-01-01 10:00:08 ALLOW UDP 192.0.2.77 192.168.0.10 6000 50040 0 - - - - - - - RECEIVE 4000",
+        "2026-01-01 10:00:09 DROP UDP 192.0.2.77 192.168.0.10 6000 50040 60 - - - - - - - RECEIVE 0",
     ] {
         writeln!(o, "{l}").unwrap();
     }
@@ -6192,11 +6192,11 @@ fn exposition_paquet_bloque_reponse_a_un_flux() {
     let alertes = lecteur.lire(&|_| String::new(), &ctx);
     let raisons: Vec<String> = alertes.iter().map(|a| a.raisons.clone()).collect();
     assert_eq!(alertes.len(), 3, "{raisons:?}");
-    assert!(alertes.iter().any(|a| a.raisons.contains("192.0.3.99") && a.port == 50030), "{raisons:?}");
-    assert!(alertes.iter().any(|a| a.raisons.contains("198.51.101.30") && a.port == 50011), "{raisons:?}");
-    assert!(alertes.iter().any(|a| a.raisons.contains("192.0.3.77") && a.port == 50040), "{raisons:?}");
+    assert!(alertes.iter().any(|a| a.raisons.contains("192.0.2.99") && a.port == 50030), "{raisons:?}");
+    assert!(alertes.iter().any(|a| a.raisons.contains("198.51.100.30") && a.port == 50011), "{raisons:?}");
+    assert!(alertes.iter().any(|a| a.raisons.contains("192.0.2.77") && a.port == 50040), "{raisons:?}");
     assert!(!alertes.iter().any(|a| a.port == 50010), "réponses du flux QUIC sortant : {raisons:?}");
-    assert!(!raisons.iter().any(|r| r.contains("203.0.114.40")), "{raisons:?}");
+    assert!(!raisons.iter().any(|r| r.contains("203.0.113.40")), "{raisons:?}");
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -7959,20 +7959,20 @@ fn chronologie_entite_des_correlations() {
     use crate::siem::Correlation;
     let mut c = Correlation::default();
     let mut entites = Vec::new();
-    for ip in ["192.0.3.10", "192.0.3.11"] {
+    for ip in ["192.0.2.10", "192.0.2.11"] {
         for _ in 0..5 {
             entites.extend(c.analyser(&crate::tests_detection::evenement_siem("echec-session", &[("ip", ip), ("utilisateur", "essai")])).into_iter().map(|i| (i.regle, i.entite)));
         }
     }
-    entites.extend(c.analyser(&crate::tests_detection::evenement_siem("ouverture-session", &[("ip", "192.0.3.10"), ("utilisateur", "essai")])).into_iter().map(|i| (i.regle, i.entite)));
+    entites.extend(c.analyser(&crate::tests_detection::evenement_siem("ouverture-session", &[("ip", "192.0.2.10"), ("utilisateur", "essai")])).into_iter().map(|i| (i.regle, i.entite)));
     // R1 : la source des échecs ; R2 et R9 (adresse publique) : le compte qui a ouvert la session
-    assert_eq!(entites, [("R1".to_string(), "source:192.0.3.10".to_string()), ("R1".into(), "source:192.0.3.11".into()), ("R2".into(), "compte:essai".into()),
+    assert_eq!(entites, [("R1".to_string(), "source:192.0.2.10".to_string()), ("R1".into(), "source:192.0.2.11".into()), ("R2".into(), "compte:essai".into()),
                          ("R9".into(), "compte:essai".into())]);
     // L'alerte levée par l'incident porte son entité
     let mut c = Correlation::default();
-    let i: Vec<_> = (0..5).flat_map(|_| c.analyser(&crate::tests_detection::evenement_siem("echec-session", &[("ip", "192.0.3.12"), ("utilisateur", "essai")]))).collect();
+    let i: Vec<_> = (0..5).flat_map(|_| c.analyser(&crate::tests_detection::evenement_siem("echec-session", &[("ip", "192.0.2.12"), ("utilisateur", "essai")]))).collect();
     let a = crate::siem::alerte_de_correlation(&i[0]);
-    assert_eq!((a.regle.as_str(), a.entite.as_str()), ("COR-R1", "source:192.0.3.12"));
+    assert_eq!((a.regle.as_str(), a.entite.as_str()), ("COR-R1", "source:192.0.2.12"));
     // Dans le suivi : l'entité nommée par le producteur passe avant la destination ; R2 et R9 du même compte se rejoignent
     let mut a = alerte_incident("Alerte", "", "COR-R9", T0);
     a.destination = "incident : Session ouverte depuis Internet".into();
@@ -8872,8 +8872,8 @@ fn politique_listes_restreintes_jamais_niveau_3() {
     use crate::tests::blocage_automatique;
     let bloquee = |m: &crate::menaces::Menaces, ip: &str| blocage_automatique(&m.chercher_ip(ip).expect("listée"), true, false, false);
     for source in ["FireHOL niveau 1", "ThreatView C2 Cobalt Strike", "ThreatView IP", "Emerging Threats (compromises)", "CINS Army", "IPsum (niveau 3)"] {
-        let m = listes(&[("203.0.114.5", source), ("198.51.101.0/24", source), ("2001:db8:1::5", source), ("2001:db8:2::/48", source)]);
-        for ip in ["203.0.114.5", "198.51.101.7", "2001:db8:1::5", "2001:db8:2::7"] {
+        let m = listes(&[("203.0.113.5", source), ("198.51.100.0/24", source), ("2001:db8:1::5", source), ("2001:db8:2::/48", source)]);
+        for ip in ["203.0.113.5", "198.51.100.7", "2001:db8:1::5", "2001:db8:2::7"] {
             assert!(!bloquee(&m, ip), "{source}, {ip} : alerte seule");
             assert!(!m.permet_blocage_auto(ip), "{source}, {ip} : ne garde pas un blocage");
         }
@@ -8889,8 +8889,8 @@ fn politique_spamhaus_feodo_niveau_3() {
     noms.sort();
     assert_eq!(noms, vec![("Feodo Tracker (C2 botnets)", true, true), ("Spamhaus DROP (IPv4)", true, true), ("Spamhaus DROP (IPv6)", true, true)]);
     for source in ["Feodo Tracker (C2 botnets)", "Spamhaus DROP (IPv4)", "Spamhaus DROP (IPv6)"] {
-        let m = listes(&[("203.0.114.5", source), ("198.51.101.0/24", source), ("2001:db8:1::5", source), ("2001:db8:2::/48", source)]);
-        for ip in ["203.0.114.5", "198.51.101.7", "2001:db8:1::5", "2001:db8:2::7"] {
+        let m = listes(&[("203.0.113.5", source), ("198.51.100.0/24", source), ("2001:db8:1::5", source), ("2001:db8:2::/48", source)]);
+        for ip in ["203.0.113.5", "198.51.100.7", "2001:db8:1::5", "2001:db8:2::7"] {
             assert!(blocage_automatique(&m.chercher_ip(ip).expect("listée"), true, false, false), "{source}, {ip}");
             assert!(m.permet_blocage_auto(ip), "{source}, {ip}");
         }
@@ -8906,24 +8906,24 @@ fn politique_niveau_3_prime_sur_les_autres_listes() {
     const REP: &str = "CINS Army";
     for autre in [HAUTE, REP] {
         for (a, b) in [(AUTO, autre), (autre, AUTO)] {
-            let m = listes(&[("203.0.114.5", a), ("203.0.114.5", b)]);
-            let c = m.chercher_ip("203.0.114.5").unwrap();
+            let m = listes(&[("203.0.113.5", a), ("203.0.113.5", b)]);
+            let c = m.chercher_ip("203.0.113.5").unwrap();
             assert!(c.auto && c.source == AUTO, "exacte, ordre {a} puis {b} : {}", c.source);
             let m = listes(&[("2001:db8::5", a), ("2001:db8::5", b)]);
             assert!(m.chercher_ip("2001:db8::5").unwrap().auto, "IPv6 exacte, ordre {a} puis {b}");
             let m = listes(&[("2001:db8::/32", a), ("2001:db8::/48", b)]);
             assert!(m.chercher_ip("2001:db8::5").unwrap().auto, "réseaux IPv6, ordre {a} puis {b}");
-            let m = listes(&[("198.51.101.0/24", a), ("198.51.101.0/25", b)]);
-            let c = m.chercher_ip("198.51.101.7").unwrap();
+            let m = listes(&[("198.51.100.0/24", a), ("198.51.100.0/25", b)]);
+            let c = m.chercher_ip("198.51.100.7").unwrap();
             assert!(c.auto, "plages recouvertes, ordre {a} puis {b}");
-            assert!(!listes(&[("198.51.101.0/24", autre)]).chercher_ip("198.51.101.7").unwrap().auto, "{autre} seule");
+            assert!(!listes(&[("198.51.100.0/24", autre)]).chercher_ip("198.51.100.7").unwrap().auto, "{autre} seule");
         }
         // Formes croisées : exacte d'un côté, plage de l'autre
-        let m = listes(&[("198.51.101.0/24", AUTO), ("198.51.101.7", autre)]);
-        assert!(m.chercher_ip("198.51.101.7").unwrap().auto, "plage du niveau 3, exacte de {autre}");
-        let m = listes(&[("198.51.101.7", AUTO), ("198.51.101.0/24", autre)]);
-        assert!(m.chercher_ip("198.51.101.7").unwrap().auto, "exacte du niveau 3, plage de {autre}");
-        assert!(!m.chercher_ip("198.51.101.8").unwrap().auto, "voisine, couverte par {autre} seule");
+        let m = listes(&[("198.51.100.0/24", AUTO), ("198.51.100.7", autre)]);
+        assert!(m.chercher_ip("198.51.100.7").unwrap().auto, "plage du niveau 3, exacte de {autre}");
+        let m = listes(&[("198.51.100.7", AUTO), ("198.51.100.0/24", autre)]);
+        assert!(m.chercher_ip("198.51.100.7").unwrap().auto, "exacte du niveau 3, plage de {autre}");
+        assert!(!m.chercher_ip("198.51.100.8").unwrap().auto, "voisine, couverte par {autre} seule");
         let m = listes(&[("2001:db8::/32", AUTO), ("2001:db8::5", autre)]);
         assert!(m.chercher_ip("2001:db8::5").unwrap().auto, "réseau IPv6 du niveau 3, exacte de {autre}");
         let m = listes(&[("2001:db8::5", AUTO), ("2001:db8::/32", autre)]);
@@ -8931,15 +8931,15 @@ fn politique_niveau_3_prime_sur_les_autres_listes() {
         assert!(!m.chercher_ip("2001:db8::6").unwrap().auto, "voisine IPv6, couverte par {autre} seule");
     }
     // Plages voisines : la fusion ne doit pas étendre le niveau 3 à une plage d'une autre liste
-    let m = listes(&[("198.51.101.0/25", AUTO), ("198.51.101.128/25", HAUTE)]);
-    assert!(m.chercher_ip("198.51.101.1").unwrap().auto);
-    assert!(!m.chercher_ip("198.51.101.200").unwrap().auto, "plage voisine, hors du niveau 3");
+    let m = listes(&[("198.51.100.0/25", AUTO), ("198.51.100.128/25", HAUTE)]);
+    assert!(m.chercher_ip("198.51.100.1").unwrap().auto);
+    assert!(!m.chercher_ip("198.51.100.200").unwrap().auto, "plage voisine, hors du niveau 3");
     // Rangs inchangés entre les autres listes : la confiance haute passe devant la réputation
     for (a, b) in [(HAUTE, REP), (REP, HAUTE)] {
-        let c = listes(&[("203.0.114.5", a), ("203.0.114.5", b)]).chercher_ip("203.0.114.5").unwrap();
+        let c = listes(&[("203.0.113.5", a), ("203.0.113.5", b)]).chercher_ip("203.0.113.5").unwrap();
         assert!(c.haute && !c.auto && c.source == HAUTE, "ordre {a} puis {b} : {}", c.source);
     }
-    let c = listes(&[("203.0.114.5", REP), ("203.0.114.0/24", HAUTE)]).chercher_ip("203.0.114.5").unwrap();
+    let c = listes(&[("203.0.113.5", REP), ("203.0.113.0/24", HAUTE)]).chercher_ip("203.0.113.5").unwrap();
     assert!(c.haute && !c.auto, "plage haute avant exacte de réputation");
 }
 
@@ -8947,12 +8947,12 @@ fn politique_niveau_3_prime_sur_les_autres_listes() {
 #[test]
 fn politique_blocage_leve_si_seule_une_autre_liste_reste() {
     use crate::menaces::menaces_sources_test as listes;
-    let b = crate::commun::Blocage { type_: "parefeu".into(), cible: "203.0.114.5".into(), raison: "blocage automatique : essai".into(), date: String::new(), expire: "2099-01-01 00:00:00".into() };
+    let b = crate::commun::Blocage { type_: "parefeu".into(), cible: "203.0.113.5".into(), raison: "blocage automatique : essai".into(), date: String::new(), expire: "2099-01-01 00:00:00".into() };
     let l = [b];
     let leve = |m: &crate::menaces::Menaces| crate::moniteur::blocages_a_lever(&l, "2026-11-01 10:00:00", true, |ip| m.permet_blocage_auto(ip)).len();
-    assert_eq!(leve(&listes(&[("203.0.114.5", "Feodo Tracker (C2 botnets)")])), 0, "toujours au niveau 3");
-    assert_eq!(leve(&listes(&[("203.0.114.5", "FireHOL niveau 1")])), 1, "seule une liste restreinte la porte encore");
-    assert_eq!(leve(&listes(&[("203.0.114.5", "FireHOL niveau 1"), ("203.0.114.5", "Feodo Tracker (C2 botnets)")])), 0, "dans les deux");
+    assert_eq!(leve(&listes(&[("203.0.113.5", "Feodo Tracker (C2 botnets)")])), 0, "toujours au niveau 3");
+    assert_eq!(leve(&listes(&[("203.0.113.5", "FireHOL niveau 1")])), 1, "seule une liste restreinte la porte encore");
+    assert_eq!(leve(&listes(&[("203.0.113.5", "FireHOL niveau 1"), ("203.0.113.5", "Feodo Tracker (C2 botnets)")])), 0, "dans les deux");
 }
 
 /// Audit de #109, S109-02 : une liste du niveau 3 absente ou rejetée ne fait pas lever les blocages des autres
@@ -8984,12 +8984,12 @@ fn politique_liste_rejetee_retiree_entierement() {
     use crate::menaces::{menaces_sources_test as listes, retirer_source_test as retirer};
     const FEODO: &str = "Feodo Tracker (C2 botnets)";
     const V6: &str = "Spamhaus DROP (IPv6)";
-    let mut m = listes(&[("203.0.114.5", FEODO), ("2001:db8::5", FEODO), ("2001:db8:1::/48", FEODO), ("203.0.114.6", V6), ("2001:db8::6", V6), ("2001:db8:2::/48", V6)]);
+    let mut m = listes(&[("203.0.113.5", FEODO), ("2001:db8::5", FEODO), ("2001:db8:1::/48", FEODO), ("203.0.113.6", V6), ("2001:db8::6", V6), ("2001:db8:2::/48", V6)]);
     retirer(&mut m, FEODO);
-    for ip in ["203.0.114.5", "2001:db8::5", "2001:db8:1::7"] {
+    for ip in ["203.0.113.5", "2001:db8::5", "2001:db8:1::7"] {
         assert!(m.chercher_ip(ip).is_none(), "{ip} retirée avec sa source");
     }
-    for ip in ["203.0.114.6", "2001:db8::6", "2001:db8:2::7"] {
+    for ip in ["203.0.113.6", "2001:db8::6", "2001:db8:2::7"] {
         assert!(m.permet_blocage_auto(ip), "{ip} : l'autre source reste");
     }
 }
@@ -13182,163 +13182,151 @@ fn audit_p1_reseau_technique_observee() {
     }
 }
 
-// ---------------------------------------------------------------- faux positifs de l'export d'alertes (adresses réservées, DNS)
+// ---------------------------------------------------------------- faux positifs de l'export d'alertes (RES-005, DNS-002)
 
-/// FP-1 : plages réservées à la documentation (RFC 5737), aux essais de performances (RFC 2544) et aux protocoles de
-/// l'IETF (192.0.0.0/24) : jamais joignables depuis Internet, donc jamais « publiques ». Les voisines immédiates le restent
+/// Diffusion dirigée du réseau local d'après le préfixe lu sur la carte ; aucune pour /31 et /32
 #[test]
-fn publique_ecarte_documentation_et_essais() {
-    use crate::parefeu::publique;
-    let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
-    for s in ["192.0.0.1", "192.0.0.255", "192.0.2.1", "192.0.2.255", "198.18.0.1", "198.19.255.254", "198.51.100.1", "198.51.100.255",
-              "203.0.113.1", "203.0.113.255"] {
-        assert!(!publique(&ip(s)), "{s} : réservée, jamais joignable depuis Internet");
-    }
-    for s in ["1.1.1.1", "8.8.8.8", "192.0.1.255", "192.0.3.1", "198.17.255.255", "198.20.0.1", "198.51.99.255", "198.51.101.1",
-              "203.0.112.255", "203.0.114.1"] {
-        assert!(publique(&ip(s)), "{s} : publique");
-    }
-    // Les plages déjà écartées le restent
-    for s in ["10.1.2.3", "100.64.0.1", "127.0.0.1", "169.254.1.1", "172.16.0.1", "192.168.0.1", "224.0.0.251", "255.255.255.255", "0.1.2.3", "240.0.0.1"] {
-        assert!(!publique(&ip(s)), "{s}");
-    }
+fn res005_diffusion_dirigee() {
+    use crate::parefeu::diffusion_dirigee;
+    let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+    assert_eq!(diffusion_dirigee(ip("192.168.56.10"), 24), Some(ip("192.168.56.255")));
+    assert_eq!(diffusion_dirigee(ip("10.0.0.5"), 8), Some(ip("10.255.255.255")));
+    assert_eq!(diffusion_dirigee(ip("10.0.0.5"), 30), Some(ip("10.0.0.7")));
+    assert_eq!(diffusion_dirigee(ip("10.0.0.5"), 0), Some(ip("255.255.255.255")));
+    assert_eq!(diffusion_dirigee(ip("10.0.0.5"), 31), None);
+    assert_eq!(diffusion_dirigee(ip("10.0.0.5"), 32), None);
+    assert_eq!(diffusion_dirigee(ip("10.0.0.5"), 200), None);
 }
 
-/// FP-1 : une source qui est une adresse du poste (n'importe quelle carte, n'importe quelle plage) ne montre jamais une
-/// exposition à Internet : ce sont les diffusions du poste lui-même (NetBIOS, mDNS, découverte de jeux) relues par le
-/// journal du pare-feu
+/// FP-1 : diffusion émise par le poste lui-même (source : une de ses adresses, n'importe quelle plage ; destination :
+/// diffusion ou multidiffusion) : jamais une exposition. Une monodiffusion depuis une adresse du poste, ou une
+/// diffusion venue d'une autre source, ne sont pas écartées
 #[test]
-fn res005_source_adresse_du_poste() {
-    use crate::parefeu::source_internet;
+fn res005_diffusion_du_poste() {
+    use crate::parefeu::diffusion_du_poste;
     let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
-    let propres: std::collections::HashSet<std::net::IpAddr> = [ip("1.2.3.4"), ip("192.168.0.10")].into_iter().collect();
-    assert!(!source_internet(&ip("1.2.3.4"), &propres), "adresse publique portée par une carte du poste");
-    assert!(!source_internet(&ip("198.51.100.1"), &propres), "adresse réservée");
-    assert!(source_internet(&ip("8.8.8.8"), &propres), "vraie source d'Internet");
-    assert!(source_internet(&ip("1.2.3.5"), &Default::default()), "sans adresse du poste connue, une source publique reste d'Internet");
+    let propres = [(ip("203.0.113.10"), 24u8), (ip("192.168.56.10"), 24), (ip("2001:db8::10"), 64)];
+    for (source, destination) in [("203.0.113.10", "203.0.113.255"), ("203.0.113.10", "255.255.255.255"), ("203.0.113.10", "224.0.0.251"),
+                                  ("192.168.56.10", "192.168.56.255"), ("2001:db8::10", "ff02::fb")] {
+        assert!(diffusion_du_poste(&ip(source), &ip(destination), &propres), "{source} vers {destination}");
+    }
+    for (source, destination) in [("203.0.113.10", "203.0.113.20"), ("203.0.113.10", "192.168.56.10"), ("2001:db8::10", "2001:db8::20"),
+                                  ("203.0.113.10", "203.0.112.255"), ("203.0.113.11", "203.0.113.255"), ("203.0.113.11", "255.255.255.255"),
+                                  ("198.51.100.9", "224.0.0.251"), ("2001:db8::11", "ff02::fb")] {
+        assert!(!diffusion_du_poste(&ip(source), &ip(destination), &propres), "{source} vers {destination}");
+    }
+    assert!(!diffusion_du_poste(&ip("203.0.113.10"), &ip("255.255.255.255"), &[]), "adresses du poste illisibles : rien n'est écarté");
+    // Préfixe /32 lu sur la carte : seule la diffusion générale et la multidiffusion restent reconnues
+    let hote = [(ip("203.0.113.10"), 32u8)];
+    assert!(!diffusion_du_poste(&ip("203.0.113.10"), &ip("203.0.113.255"), &hote));
+    assert!(diffusion_du_poste(&ip("203.0.113.10"), &ip("255.255.255.255"), &hote));
 }
 
-/// FP-1, journal du pare-feu : diffusions acceptées du poste sur un commutateur virtuel interne (adresse de
-/// documentation) et depuis sa propre adresse publique : aucune alerte ; une vraie source d'Internet vers un port fixe
-/// garde son alerte Critique
+/// FP-1, journal du pare-feu : diffusions NetBIOS, mDNS et découverte de jeux acceptées, émises par le poste depuis son
+/// adresse sur un commutateur virtuel interne (publique au sens du service) : aucune alerte. Restent des alertes
+/// Critiques : la même adresse du poste en monodiffusion, et une autre source publique vers la diffusion
 #[test]
 fn res005_journal_sans_les_diffusions_du_poste() {
     use crate::parefeu::{ContexteExposition, LecteurJournal};
-    let propre: std::net::IpAddr = "1.2.3.4".parse().unwrap();
-    let ctx = ContexteExposition { ecoute_tcp: Default::default(), udp_dynamique: (49152, 65535), pid_service: 4000, propres: [propre].into_iter().collect() };
-    let d = dossier_test("exposition-propres");
+    let propre: std::net::IpAddr = "203.0.113.10".parse().unwrap();
+    let ctx = ContexteExposition { ecoute_tcp: Default::default(), udp_dynamique: (49152, 65535), pid_service: 4000, propres: vec![(propre, 24)] };
+    let d = dossier_test("exposition-diffusions");
     let f = d.join("pfirewall.log");
     std::fs::write(&f, "#Fields: date time action protocol src-ip dst-ip src-port dst-port size tcpflags tcpsyn tcpack tcpwin icmptype icmpcode info path pid\n").unwrap();
     let mut lecteur = LecteurJournal::sur_fichier(f.clone());
     use std::io::Write;
     let mut o = std::fs::OpenOptions::new().append(true).open(&f).unwrap();
     for l in [
-        "2026-01-01 10:00:01 ALLOW UDP 198.51.100.1 198.51.100.255 137 137 78 - - - - - - - RECEIVE 4",
-        "2026-01-01 10:00:02 ALLOW UDP 198.51.100.1 198.51.100.255 138 138 201 - - - - - - - RECEIVE 4",
-        "2026-01-01 10:00:03 ALLOW UDP 198.51.100.1 224.0.0.251 5353 5353 120 - - - - - - - RECEIVE 3000",
-        "2026-01-01 10:00:04 ALLOW UDP 198.51.100.1 198.51.100.255 27036 27036 300 - - - - - - - RECEIVE 3100",
-        "2026-01-01 10:00:05 ALLOW UDP 1.2.3.4 1.2.3.255 137 137 78 - - - - - - - RECEIVE 4",
-        "2026-01-01 10:00:06 ALLOW UDP 8.8.8.8 192.168.0.10 5000 3000 60 - - - - - - - RECEIVE 3200",
+        "2026-01-01 10:00:01 ALLOW UDP 203.0.113.10 203.0.113.255 137 137 78 - - - - - - - RECEIVE 4",
+        "2026-01-01 10:00:02 ALLOW UDP 203.0.113.10 203.0.113.255 138 138 201 - - - - - - - RECEIVE 4",
+        "2026-01-01 10:00:03 ALLOW UDP 203.0.113.10 224.0.0.251 5353 5353 120 - - - - - - - RECEIVE 3000",
+        "2026-01-01 10:00:04 ALLOW UDP 203.0.113.10 255.255.255.255 27036 27036 300 - - - - - - - RECEIVE 3100",
+        "2026-01-01 10:00:05 ALLOW UDP 203.0.113.10 192.168.0.10 5000 3000 60 - - - - - - - RECEIVE 3200",
+        "2026-01-01 10:00:06 ALLOW UDP 203.0.113.20 203.0.113.255 137 3001 78 - - - - - - - RECEIVE 4",
     ] {
         writeln!(o, "{l}").unwrap();
     }
     drop(o);
     let alertes = lecteur.lire(&|_| String::new(), &ctx);
     let raisons: Vec<String> = alertes.iter().map(|a| a.raisons.clone()).collect();
-    assert_eq!(alertes.len(), 1, "{raisons:?}");
-    assert_eq!(alertes[0].regle, "RES-005");
-    assert_eq!(alertes[0].niveau, "Critique");
-    assert!(alertes[0].raisons.contains("8.8.8.8") && alertes[0].port == 3000, "{raisons:?}");
+    assert_eq!(alertes.len(), 2, "{raisons:?}");
+    assert!(alertes.iter().all(|a| a.regle == "RES-005" && a.niveau == "Critique"), "{raisons:?}");
+    assert!(alertes.iter().any(|a| a.raisons.contains("203.0.113.10") && a.port == 3000), "monodiffusion depuis une adresse du poste : {raisons:?}");
+    assert!(alertes.iter().any(|a| a.raisons.contains("203.0.113.20") && a.port == 3001), "diffusion d'une autre source : {raisons:?}");
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// FP-2 : les plages réservées que FireHOL niveau 1 publie (bogons) ne sont jamais chargées, ni en adresse exacte ni en
-/// réseau, et une adresse de ces plages n'est jamais une menace connue ; une entrée de l'espace public reste reconnue
-#[test]
-fn listes_de_menaces_sans_plages_reservees() {
-    use crate::menaces::ajouter_et_chercher_test as essai;
-    for (jeton, ip) in [("192.0.0.0/24", "192.0.0.8"), ("192.0.2.0/24", "192.0.2.1"), ("198.18.0.0/15", "198.19.0.1"),
-                        ("198.51.100.0/24", "198.51.100.1"), ("203.0.113.0/24", "203.0.113.9"), ("192.0.2.1", "192.0.2.1"),
-                        ("198.51.100.7", "198.51.100.7"), ("203.0.113.9", "203.0.113.9"), ("198.18.4.4", "198.18.4.4"), ("192.0.0.170", "192.0.0.170")] {
-        assert_eq!(essai(&[jeton], ip), (0, None), "{jeton} : réservé, écarté");
-    }
-    // Réseau plus large qui recouvre une plage réservée : écarté, comme 172.0.0.0/8
-    assert_eq!(essai(&["198.0.0.0/8"], "198.51.100.1"), (0, None));
-    assert_eq!(essai(&["203.0.0.0/16"], "203.0.113.1"), (0, None));
-    // Négatifs : entrées de l'espace public, voisines des plages réservées
-    assert_eq!(essai(&["1.2.3.0/24"], "1.2.3.4"), (1, Some("essai".into())));
-    assert_eq!(essai(&["192.0.3.0/24"], "192.0.3.7"), (1, Some("essai".into())));
-    assert_eq!(essai(&["203.0.114.5"], "203.0.114.5"), (1, Some("essai".into())));
-    assert_eq!(essai(&["198.20.0.0/16"], "198.20.1.1"), (1, Some("essai".into())));
-    let ip = |s: &str| u32::from(s.parse::<Ipv4Addr>().unwrap());
-    for (d, f) in [("192.0.2.0", "192.0.2.255"), ("198.51.100.0", "198.51.100.255"), ("203.0.113.0", "203.0.113.255")] {
-        assert!(crate::menaces::recouvre_reserve_test(ip(d), ip(f)), "{d}");
-    }
-}
-
-/// FP-2 : une seule table des plages réservées, celle de `parefeu::publique` : toute adresse IPv4 de la table est non
-/// publique, et les bornes de chaque plage aussi
-#[test]
-fn plages_reservees_une_seule_table() {
-    for &(d, f) in crate::parefeu::RESERVES_V4 {
-        for v in [d, f, d + (f - d) / 2] {
-            assert!(crate::parefeu::reservee_v4(v), "{}", Ipv4Addr::from(v));
-            assert!(!crate::parefeu::publique(&std::net::IpAddr::V4(Ipv4Addr::from(v))), "{}", Ipv4Addr::from(v));
-        }
-    }
-}
-
-fn origine_filtrage(id: &str, ns4: &str, dns4: &[&str], dns6: &[&str]) -> crate::filtrage_cartes::OrigineCarte {
+fn origine_filtrage(id: &str, ns4: &str, ns6: &str, dns4: &[&str], dns6: &[&str]) -> crate::filtrage_cartes::OrigineCarte {
     crate::filtrage_cartes::OrigineCarte {
-        id: id.into(), nom: format!("carte {id}"), ns4: ns4.into(), ns6: String::new(),
+        id: id.into(), nom: format!("carte {id}"), ns4: ns4.into(), ns6: ns6.into(),
         dns4: dns4.iter().map(|s| s.to_string()).collect(), dns6: dns6.iter().map(|s| s.to_string()).collect(),
     }
 }
 
-/// FP-3 : le filtrage de domaines règle une carte sur « 127.0.0.1, serveurs d'origine » puis la rend : ces deux
+/// FP-3 : le filtrage de domaines règle une carte sur « 127.0.0.1, serveurs d'origine » puis la rend : ces
 /// changements, identiques à ce que le filtrage a enregistré et appliqué, sont des événements, jamais DNS-002
 #[test]
 fn dns002_reglage_du_filtrage_evenement() {
     use crate::dns_surveillance::{changements_dns, Constat};
     let est_evenement_filtrage = |c: &[Constat]| c.len() == 1 && matches!(&c[0], Constat::Evenement(t) if t.contains("filtrage de domaines de deR4Tizer"));
-    // Origine DHCP : activation, puis remise au DHCP (déjà un événement : serveur non statique)
-    let o = [origine_filtrage("{A}", "", &["192.168.0.1"], &[])];
+    // Origine DHCP : activation, puis remise au DHCP (événement : serveur non statique)
+    let o = [origine_filtrage("{A}", "", "", &["192.168.0.1"], &[])];
     let dhcp = [carte_dns("{A}", 6, "192.168.0.1", &["192.168.0.1"], false)];
     let active = [carte_dns("{A}", 6, "192.168.0.1", &["127.0.0.1", "192.168.0.1"], true)];
     let c = changements_dns(&dhcp, &active, &o);
     assert!(est_evenement_filtrage(&c) && alertes_dns(&c).is_empty(), "activation");
     let c = changements_dns(&active, &dhcp, &o);
     assert!(alertes_dns(&c).is_empty() && c.len() == 1, "remise au DHCP");
-    // Avec IPv6 (résolveur local ::1 puis serveur d'origine), dans l'ordre de relevé de Windows
-    let o6 = [origine_filtrage("{A}", "", &["192.168.0.1"], &["fd00::1"])];
+    // Avec IPv6 (::1 puis serveur d'origine), dans l'ordre de relevé de Windows
+    let o6 = [origine_filtrage("{A}", "", "", &["192.168.0.1"], &["fd00::1"])];
     let active6 = [carte_dns("{A}", 71, "192.168.0.1", &["::1", "fd00::1", "127.0.0.1", "192.168.0.1"], true)];
     let avant6 = [carte_dns("{A}", 71, "192.168.0.1", &["fd00::1", "192.168.0.1"], false)];
     assert!(est_evenement_filtrage(&changements_dns(&avant6, &active6, &o6)), "activation IPv4 et IPv6");
-    // Origine statique : activation puis remise à l'identique (serveur statique d'origine)
-    let os = [origine_filtrage("{A}", "192.168.0.53", &["192.168.0.53"], &[])];
+    // Origine statique : activation puis remise à l'identique
+    let os = [origine_filtrage("{A}", "192.168.0.53", "", &["192.168.0.53"], &[])];
     let statique = [carte_dns("{A}", 6, "192.168.0.1", &["192.168.0.53"], true)];
     let active_s = [carte_dns("{A}", 6, "192.168.0.1", &["127.0.0.1", "192.168.0.53"], true)];
     assert!(est_evenement_filtrage(&changements_dns(&statique, &active_s, &os)), "activation, origine statique");
     assert!(est_evenement_filtrage(&changements_dns(&active_s, &statique, &os)), "remise, origine statique");
+    // Origine mixte, IPv4 automatique et IPv6 statique (ns6 non vide) : activation puis remise des deux familles
+    let om = [origine_filtrage("{A}", "", "fd00::53", &["192.168.0.1"], &["fd00::53"])];
+    let origine_m = [carte_dns("{A}", 6, "192.168.0.1", &["fd00::53", "192.168.0.1"], true)];
+    let active_m = [carte_dns("{A}", 6, "192.168.0.1", &["::1", "fd00::53", "127.0.0.1", "192.168.0.1"], true)];
+    assert!(est_evenement_filtrage(&changements_dns(&origine_m, &active_m, &om)), "activation, origine mixte");
+    assert!(est_evenement_filtrage(&changements_dns(&active_m, &origine_m, &om)), "remise, origine mixte");
 }
 
 /// FP-3, négatifs : 127.0.0.1 réglé par un autre programme reste DNS-002 (sans filtrage, filtrage sur une autre carte,
-/// ou jeu de serveurs différent de celui que le filtrage applique)
+/// jeu de serveurs différent de celui que le filtrage applique), et une famille changée vers un serveur étranger
+/// pendant le filtrage aussi, même si l'autre famille reste sur la boucle ou quitte la boucle comme prévu (échec fermé,
+/// relecture de #326, D2, S326-01)
 #[test]
 fn dns002_boucle_locale_par_un_tiers_alerte() {
     use crate::dns_surveillance::changements_dns;
     let avant = [carte_dns("{A}", 6, "192.168.0.1", &["192.168.0.1"], false)];
     let tiers = [carte_dns("{A}", 6, "192.168.0.1", &["127.0.0.1"], true)];
     assert_eq!(alertes_dns(&changements_dns(&avant, &tiers, &[])).len(), 1, "sans filtrage");
-    let o = [origine_filtrage("{A}", "", &["192.168.0.1"], &[])];
+    let o = [origine_filtrage("{A}", "", "", &["192.168.0.1"], &[])];
     assert_eq!(alertes_dns(&changements_dns(&avant, &tiers, &o)).len(), 1, "127.0.0.1 seul : pas le réglage du filtrage");
     let autre = [carte_dns("{A}", 6, "192.168.0.1", &["127.0.0.1", "203.0.113.9"], true)];
     assert_eq!(alertes_dns(&changements_dns(&avant, &autre, &o)).len(), 1, "secours différent de l'origine");
-    let ailleurs = [origine_filtrage("{B}", "", &["192.168.0.1"], &[])];
+    let ailleurs = [origine_filtrage("{B}", "", "", &["192.168.0.1"], &[])];
     let comme_filtrage = [carte_dns("{A}", 6, "192.168.0.1", &["127.0.0.1", "192.168.0.1"], true)];
     assert_eq!(alertes_dns(&changements_dns(&avant, &comme_filtrage, &ailleurs)).len(), 1, "filtrage enregistré pour une autre carte");
-    // Carte réglée par le filtrage, puis changée par un tiers vers un autre serveur statique
-    let active = [carte_dns("{A}", 6, "192.168.0.1", &["127.0.0.1", "192.168.0.1"], true)];
     let pirate = [carte_dns("{A}", 6, "192.168.0.1", &["198.18.0.53"], true)];
-    assert_eq!(alertes_dns(&changements_dns(&active, &pirate, &o)).len(), 1, "après le filtrage, un serveur étranger alerte");
+    assert_eq!(alertes_dns(&changements_dns(&comme_filtrage, &pirate, &o)).len(), 1, "après le filtrage, un serveur étranger alerte");
+    // Contournement des relectures : origine IPv4 statique, IPv6 automatique ; un tiers pose un serveur IPv6 étranger,
+    // l'IPv4 reste sur la boucle
+    let ox = [origine_filtrage("{A}", "192.168.0.53", "", &["192.168.0.53"], &["fd00::1"])];
+    let active = [carte_dns("{A}", 6, "192.168.0.1", &["::1", "fd00::1", "127.0.0.1", "192.168.0.53"], true)];
+    let detournee = [carte_dns("{A}", 6, "192.168.0.1", &["2001:db8:bad::53", "127.0.0.1", "192.168.0.53"], true)];
+    assert_eq!(alertes_dns(&changements_dns(&active, &detournee, &ox)).len(), 1, "famille automatique détournée");
+    // La même, avec l'IPv4 rendue comme prévu au même relevé
+    let detournee_rendue = [carte_dns("{A}", 6, "192.168.0.1", &["2001:db8:bad::53", "192.168.0.53"], true)];
+    assert_eq!(alertes_dns(&changements_dns(&active, &detournee_rendue, &ox)).len(), 1, "famille automatique détournée à la remise");
+    // Origine mixte avec ns6 réglé : l'IPv4 automatique détournée à la remise alerte aussi
+    let om = [origine_filtrage("{A}", "", "fd00::53", &["192.168.0.1"], &["fd00::53"])];
+    let active_m = [carte_dns("{A}", 6, "192.168.0.1", &["::1", "fd00::53", "127.0.0.1", "192.168.0.1"], true)];
+    let rendue_m = [carte_dns("{A}", 6, "192.168.0.1", &["fd00::53", "198.18.0.53"], true)];
+    assert_eq!(alertes_dns(&changements_dns(&active_m, &rendue_m, &om)).len(), 1, "origine mixte, IPv4 détournée");
 }

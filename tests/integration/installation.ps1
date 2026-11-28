@@ -1591,11 +1591,10 @@ if ($script:lecteur) {
 }
 
 # ---------------------------------------------------------------- phase 4, PR 4.1 : actions de réponse dans le SIEM
-# Blocage manuel d'une adresse publique voisine des plages de documentation (les plages de la RFC 5737 ne sont pas publiques :
-# le blocage manuel les refuse ; aucune connexion n'est ouverte vers elle), puis sa levée :
+# Blocage manuel d'une adresse de documentation (RFC 5737 : aucune connexion n'est ouverte vers elle), puis sa levée :
 # deux événements « reponse » dans le SIEM, avec l'heure UTC et le numéro d'ordre (ordre total, D4-4)
 Verifier 'SIEM : blocage manuel et levée journalisés (Source « reponse », HeureUtc, Seq)' {
-    $ip = '203.0.114.77'
+    $ip = '203.0.113.77'
     $registre = { @(@((Get-Content (Join-Path $script:Donnees 'reponses.json') -Raw -Encoding UTF8 -ErrorAction SilentlyContinue | ConvertFrom-Json).Actions) |
         Where-Object { $_.Sorte -eq 'BlocageManuel' -and $_.Cible -eq $ip }) | Select-Object -Last 1 }
     $b = Commande (@{ Action = 'bloquerIp'; Ip = $ip; Raison = 'témoin 4.1' } | ConvertTo-Json -Compress) 30000 | ConvertFrom-Json
@@ -1786,8 +1785,7 @@ Verifier 'Mode panique : une règle retirée hors de deR4Tizer, état « incerta
 }
 
 # ---------------------------------------------------------------- phase 6, PR 6.1 : niveau 3 limité à Spamhaus DROP et Feodo Tracker
-# Listes locales synthétiques, adresses publiques voisines des plages de documentation (les plages de la RFC 5737 ne sont pas
-# publiques : jamais chargées depuis une liste, jamais cherchées). Le réglage « listes restreintes » est posé service arrêté :
+# Listes locales synthétiques, adresses de documentation (RFC 5737). Le réglage « listes restreintes » est posé service arrêté :
 # la commande forcerait un téléchargement, qui remplacerait ces listes si la VM a un accès. Des tentatives de connexion restent ouvertes :
 # le cycle les voit à l'état « SYN envoyé », tant que la VM a une route pour elles
 $titreN3 = 'Niveau 3 : Feodo et Spamhaus bloquent, FireHOL alerte seulement, liste restreinte active ; une adresse des deux est bloquée'
@@ -1847,15 +1845,15 @@ $poserReglage = { param([bool]$Valeur)
 }
 $prisesN3 = @()
 $mesConnexions = { param($ips) foreach ($ip in $ips) { $c = New-Object Net.Sockets.TcpClient; $null = $c.BeginConnect($ip, 443, $null, $null); $c } }
-$cibles = @{ Feodo = '203.0.114.91'; Spam = '198.51.101.5'; Hol = '203.0.114.90'; HolPlage = '203.0.114.130'; Deux = '203.0.114.92' }
+$cibles = @{ Feodo = '203.0.113.91'; Spam = '198.51.100.5'; Hol = '203.0.113.90'; HolPlage = '203.0.113.130'; Deux = '203.0.113.92' }
 try {
     if (-not (& $arret)) { throw 'service non arrêté en 45 s' }
     & $poserReglage $true
     $null = New-Item -ItemType Directory -Force -Path $dossierListes
     # Une adresse des deux listes est écrite dans le fichier chargé le premier, puis dans l'autre : FireHOL précède Feodo dans la table des sources
     Poser-EnAdministrateur 'menaces\Feodo_Tracker_C2_botnets_.txt' "$($cibles.Feodo)`n$($cibles.Deux)`n"
-    Poser-EnAdministrateur 'menaces\FireHOL_niveau_1.txt' "$($cibles.Hol)`n203.0.114.128/25`n$($cibles.Deux)`n"
-    Poser-EnAdministrateur 'menaces\Spamhaus_DROP_IPv4_.txt' "{`"cidr`":`"198.51.101.0/24`",`"sblid`":`"SBL0`"}`n"
+    Poser-EnAdministrateur 'menaces\FireHOL_niveau_1.txt' "$($cibles.Hol)`n203.0.113.128/25`n$($cibles.Deux)`n"
+    Poser-EnAdministrateur 'menaces\Spamhaus_DROP_IPv4_.txt' "{`"cidr`":`"198.51.100.0/24`",`"sblid`":`"SBL0`"}`n"
     # Toutes les sources du niveau 3 chargées : sinon aucune levée « hors liste » (S109-02)
     Poser-EnAdministrateur 'menaces\Spamhaus_DROP_IPv6_.txt' "{`"cidr`":`"2001:db8:ffff::/48`",`"sblid`":`"SBL1`"}`n"
     Service-Relance
@@ -1901,7 +1899,7 @@ try {
                 NonExecute $titreLevee "blocage de départ absent : rien à lever ($manqueDepart)"
             } elseif (& $arret) {
                 Poser-EnAdministrateur 'menaces\Feodo_Tracker_C2_botnets_.txt' "$($cibles.Deux)`n"
-                Poser-EnAdministrateur 'menaces\FireHOL_niveau_1.txt' "$($cibles.Hol)`n203.0.114.128/25`n$($cibles.Deux)`n$($cibles.Feodo)`n"
+                Poser-EnAdministrateur 'menaces\FireHOL_niveau_1.txt' "$($cibles.Hol)`n203.0.113.128/25`n$($cibles.Deux)`n$($cibles.Feodo)`n"
                 Service-Relance
                 Verifier $titreLevee {
                     $fin = (Get-Date).AddSeconds(120)
@@ -1934,9 +1932,9 @@ try {
                         $true
                     }
                 }
-                # Plafond des listes : adresses publiques voisines des plages de documentation, service relancé pour charger la liste. 40 adresses : les blocages déjà comptés dans l'heure s'y ajoutent
+                # Plafond des listes : adresses de documentation, service relancé pour charger la liste. 40 adresses : les blocages déjà comptés dans l'heure s'y ajoutent
                 $titrePlafond = 'Garde : 30 blocages par les listes dans l''heure, puis arrêt : alerte REP-002, RES-001 conservée, adresses suivantes sans règle'
-                $adressesPlafond = @(1..40 | ForEach-Object { "203.0.114.$_" })
+                $adressesPlafond = @(1..40 | ForEach-Object { "203.0.113.$_" })
                 if (& $arret) {
                     Poser-EnAdministrateur 'menaces\Feodo_Tracker_C2_botnets_.txt' (($adressesPlafond + $cibles.Deux) -join "`n")
                     Service-Relance
