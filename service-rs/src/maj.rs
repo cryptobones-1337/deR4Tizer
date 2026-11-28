@@ -437,7 +437,8 @@ fn telecharger(url: &str, destination: &Path, taille_max: usize) -> Result<(), S
         .creation_flags(0x0800_0000)
         .output()
         .map_err(|e| e.to_string())?;
-    if sortie.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&sortie.stderr).trim().chars().take(200).collect()) }
+    // Erreur de curl masquée avant d'être coupée (revue de #324, A324-3)
+    if sortie.status.success() { Ok(()) } else { Err(commun::sortie_publiee(&sortie.stderr, 200)) }
 }
 
 /// Constat sur un paquet présent sur le disque : empreinte, signature, puis propriétés (lues seulement si la

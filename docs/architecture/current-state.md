@@ -62,7 +62,7 @@ read access. Main content:
 | `lecteurs.json` | Accounts authorized to read. |
 | `etat.json`, `alertes.json`, `incidents.json`, `journal.txt` | Published state, alerts, incidents, service log (2 MB, then `journal.1.txt` to `journal.5.txt`, audit of 2026-11-23, A-8-3). |
 | `siem\` | Normalized events, one NDJSON file per day (30 days, 1 GB at most, 1 GB / 30 per day; the current day's file is never deleted, audit of 2026-11-23, A-6-3). Secrets in command lines masked (A-6-1). |
-| `trafic.json`, `dpi.json`, `ids.json`, `reseau.json`, `exposition.json`, `dns.json` | Results of the network analysis. |
+| `trafic.json`, `dpi.json`, `ids.json`, `reseau.json`, `exposition.json`, `dns.json` | Results of the network analysis (`dpi.json`: path of cleartext HTTP requests without the query string, secrets masked). |
 | `menaces\`, `menaces.json`, `regles\`, `geoip\` | Threat lists, IDS rules, GeoIP data. |
 | `blocages.json`, `panique-active` | Current blocks, panic mode. |
 | `quarantaine\`, `quarantaine.json`, `restaurations\` | Encoded copies, manifest, fallback folders. |
@@ -70,7 +70,7 @@ read access. Main content:
 | `maj\`, `maj.json` | Downloaded manifest, installation logs, `echec.txt`, update state. |
 | `secrets\`, `api-jeton.txt`, `notifications.json` | Escalation secrets and API token (own rights, administrators). |
 | `baseline.json`, `baseline-sauvegarde.json`, `sauvegardes\` | Applied baseline and previous values. |
-| `leurres.json`, `leurres-noms.json`, `demarrage.json`, `executables.json`, `extensions*.json`, `parefeu.json` | State of the monitors. |
+| `leurres.json`, `leurres-noms.json`, `demarrage.json`, `executables.json`, `extensions*.json`, `parefeu.json` | State of the monitors (`demarrage.json`: autostart commands with secrets masked). |
 
 Working folder of the update: `%ProgramFiles%\deR4Tizer\maj`, restricted to SYSTEM.
 

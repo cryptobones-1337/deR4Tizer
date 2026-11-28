@@ -488,7 +488,8 @@ pub fn gpupdate() -> Result<(), String> {
         .creation_flags(0x0800_0000)
         .output()
         .map_err(|e| e.to_string())?;
-    if s.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&s.stdout).trim().to_string()) }
+    // Sortie de gpupdate masquée (revue de #324, A324-3)
+    if s.status.success() { Ok(()) } else { Err(crate::commun::sortie_publiee(&s.stdout, usize::MAX)) }
 }
 
 /// Réglage d'audit effectif d'une sous-catégorie (auditpol, droits administrateur requis) : 0..3

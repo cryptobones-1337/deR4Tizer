@@ -158,8 +158,15 @@ as the service on the channel.
   unchanged. Same category as the published blind spots (collections), accepted on the same basis. The SIEM also keeps 400 characters of the command line of each process creation (4688),
   all accounts, 30 days, readable by reader accounts, and the syslog export or the API transmits them. Since the audit
   of 2026-11-23 (A-6-1, fixed in the lab), recognized secrets are masked (`***`) before any storage or publication:
-  SIEM, alerts (alertes.json, exports, notifications), chains and connections of `etat.json`; detection analyzes the
-  whole line beforehand. Masking is applied to the whole text before any cut (pre-review of #323): a line cut first
+  SIEM, alerts (alertes.json, exports, notifications), chains and connections of `etat.json`, autostart commands of
+  `demarrage.json` (review of #324, A324-6: they were kept unmasked; detection reads the unmasked command, kept in
+  memory only; a reference written unmasked by an earlier version is rewritten masked at the first reading, without
+  alert; limit: after a restart of the service, a change of the secret alone in an autostart command is no longer
+  seen), the error output of the tools the service runs (curl of notifications, update and list downloads, schtasks
+  of the relaunch, PowerShell of the blocking cleanup, gpupdate: A324-3, masked before being cut, test
+  `sortie_d_outil_masquee_puis_coupee`); detection analyzes the whole line beforehand. The DPI keeps in `dpi.json` the
+  path of each cleartext HTTP request without its query string, which is never stored, masked then cut at 200
+  characters (A324-5, A324-2, test `dpi_chemin_sans_requete_masque_puis_coupe`). Masking is applied to the whole text before any cut (pre-review of #323): a line cut first
   (PRC alert line at 300 characters, tree copy of a 4688 at 1,024, process cache at 8,192, scheduled task command at
   4,096, response event fields at 300, "downloaded from" address of a file's Mark of the Web at 120, also published
   as the `Origine` of connections in `etat.json`) could lose the `@` of an address cut before it, and its password was
@@ -174,11 +181,16 @@ as the service on the channel.
   `masquer_secrets_cout_lineaire`). Alerts and response events written before this version keep the pieces of a
   secret cut before its `@` until they leave the history. Masking follows known patterns: for any tool (`net use`, `net user`, `/pass:`,
   `/password:`, `--password`, `-Password`, `-Credential`, `ConvertTo-SecureString`, `PGPASSWORD=` and similar
-  variables, `compte:motdepasse@` in an address), and only for the tools that use them this way (`/p` and `/rp` of
+  variables, `compte:motdepasse@` in an address; since the review of #324, A324-1: the value of an `Authorization:`
+  header after its scheme, `-Token`, `--token`, `--api-key`, `-AccessToken`, `-NuGetApiKey`, the `token=`,
+  `access_token=`, `api_key=`, `apikey=`, `client_secret=`, `password=` and `sig=` parameters, the `*_TOKEN=`,
+  `*_SECRET=`, `*_API_KEY=`, `*_ACCESS_KEY=`, `*_PASSWORD=` variables and `https://token@host`, linear cost kept,
+  tests `masquer_secrets_jetons_http`, `masquer_jetons_cout_lineaire`; a quote never closed is masked to the end of
+  its line, A324-7, test `masquer_secrets_guillemet_non_ferme`), and only for the tools that use them this way (`/p` and `/rp` of
   schtasks and of remote Windows tools, `-p` of mysql, psexec, sshpass, 7-Zip and RAR, `-pw` of the PuTTY tools, `-P`
   of sqlcmd, zip and unzip, `-pass` of openssl, `-u` of curl, `-U` of smbclient; list `OPTIONS_PAR_OUTIL`, review of
-  #269: elsewhere `/p` is a flag and `-p` a port). A secret passed in another form (an `Authorization:` header, a
-  `token=` parameter, a bearer token), or to a tool absent from the list, stays readable by reader accounts, and the SIEM files written before this version
+  #269: elsewhere `/p` is a flag and `-p` a port). A secret passed in another form (a custom header such as
+  `X-Api-Key:`, a request body, a bare positional value), or to a tool absent from the list, stays readable by reader accounts, and the SIEM files written before this version
   keep their whole lines until they are purged (30 days). The first account seen at the console becomes a reader;
   since A-6-2 (fixed in the lab), the Settings page and the first-run setup summary display the reader accounts and
   what they can read; no command removes a reader yet (to be planned: it would be a new privileged

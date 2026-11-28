@@ -850,7 +850,8 @@ fn curl(parametres: &str, corps: &[u8]) -> Result<(), String> {
             .creation_flags(0x0800_0000)
             .output()
             .map_err(|e| e.to_string())?;
-        if sortie.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&sortie.stderr).trim().chars().take(300).collect()) }
+        // Erreur de curl masquée avant d'être coupée (revue de #324, A324-3)
+        if sortie.status.success() { Ok(()) } else { Err(commun::sortie_publiee(&sortie.stderr, 300)) }
     })();
     let _ = fs::remove_file(&f_param);
     let _ = fs::remove_file(&f_corps);
@@ -977,7 +978,7 @@ fn courriel_curl(parametres: &str, message: &[u8]) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         enfant.stdin.take().ok_or("entrée de curl indisponible")?.write_all(message).map_err(|e| e.to_string())?;
         let sortie = enfant.wait_with_output().map_err(|e| e.to_string())?;
-        if sortie.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&sortie.stderr).trim().chars().take(300).collect()) }
+        if sortie.status.success() { Ok(()) } else { Err(commun::sortie_publiee(&sortie.stderr, 300)) }
     })();
     let _ = fs::remove_file(&f);
     r

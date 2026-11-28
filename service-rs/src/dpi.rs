@@ -1,6 +1,6 @@
 //! Inspection des paquets (DPI), en local uniquement, sur les paquets émis par ce PC :
 //!   - TLS : nom du site demandé (SNI) et empreinte du client (JA3, comparée à la liste SSLBL d'abuse.ch) ;
-//!   - HTTP en clair : hôte, chemin, agent ; identifiants en clair (Authorization: Basic, mot de passe envoyé) ;
+//!   - HTTP en clair : hôte, chemin (sans la chaîne de requête, secrets masqués), agent ; identifiants en clair (Authorization: Basic, mot de passe envoyé) ;
 //!   - DNS : noms demandés ; tunnel DNS (beaucoup de sous-domaines longs et aléatoires vers un même domaine) ;
 //!   - protocoles en clair ou risqués vers Internet (Telnet, FTP, SMB).
 //! Les noms (SNI, Host, DNS) sont comparés aux listes de domaines malveillants. État dans dpi.json.
@@ -198,7 +198,8 @@ impl Dpi {
         let texte = String::from_utf8_lossy(&c[..c.len().min(4096)]);
         let mut lignes = texte.split("\r\n");
         let premiere = lignes.next().unwrap_or("");
-        let chemin: String = premiere.split_whitespace().nth(1).unwrap_or("").chars().take(200).collect();
+        // Chemin sans chaîne de requête, masqué puis coupé (revue de #324, A324-5 et A324-2)
+        let chemin = chemin_publie(premiere.split_whitespace().nth(1).unwrap_or(""));
         let mut hote = String::new();
         let mut agent = String::new();
         let mut basic = false;
@@ -439,6 +440,15 @@ fn client_hello(d: &[u8]) -> Option<(Option<String>, String)> {
         formats.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("-"));
     let empreinte = Md5::digest(chaine.as_bytes()).iter().map(|o| format!("{o:02x}")).collect();
     Some((sni, empreinte))
+}
+
+/// Cible d'une requête HTTP telle que gardée dans dpi.json, lisible par les comptes lecteurs (pure, testée ; revue de
+/// #324, A324-5 et A324-2) : le chemin seul, jamais la chaîne de requête (après « ? » : jetons, clés d'API) ni le
+/// fragment ; secrets masqués (adresse absolue d'un mandataire `http://compte:motdepasse@hôte/…`, `/token=x`) avant la
+/// coupe à 200 caractères
+pub(crate) fn chemin_publie(cible: &str) -> String {
+    let chemin = cible.split(['?', '#']).next().unwrap_or("");
+    commun::masquer_secrets(chemin).chars().take(200).collect()
 }
 
 #[cfg(test)]

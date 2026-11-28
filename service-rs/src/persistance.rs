@@ -99,10 +99,12 @@ pub(crate) fn comparer(reference: &HashMap<String, EntreeDemarrage>, releve: &mu
         match reference.get(&e.cle) {
             Some(ancienne) => {
                 e.depuis = ancienne.depuis.clone();
-                if ancienne.signataire != e.signataire || ancienne.remarque != e.remarque {
+                // Texte publié différent sans changement de commande (référence écrite non masquée avant la revue de
+                // #324, A324-6) : réécrite, sans alerte
+                if ancienne.signataire != e.signataire || ancienne.remarque != e.remarque || ancienne.commande != e.commande {
                     modifie = true;
                 }
-                if ancienne.commande != e.commande {
+                if commande_changee(ancienne, e) {
                     modifie = true;
                     if !apprentissage {
                         alertes.push(alerter(e, &format!("démarrage automatique MODIFIÉ (avant : {})", ancienne.commande)));
@@ -128,8 +130,20 @@ pub(crate) fn comparer(reference: &HashMap<String, EntreeDemarrage>, releve: &mu
         }
     }
     // Entrées disparues ou dont la commande a changé : plus rien à confirmer
-    en_attente.retain(|c| releve.iter().any(|e| &e.cle == c && reference.get(c).is_some_and(|a| a.commande == e.commande)));
+    en_attente.retain(|c| releve.iter().any(|e| &e.cle == c && reference.get(c).is_some_and(|a| !commande_changee(a, e))));
     (alertes, modifie)
+}
+
+/// La commande d'une entrée a-t-elle changé depuis la référence (pure, testée ; revue de #324, A324-6) ? Les deux en
+/// mémoire avec leur copie non masquée : comparées non masquées (un changement du seul secret se voit). Sinon (référence
+/// lue dans demarrage.json, masquée), comparées masquées ; une référence écrite avant cette version, non masquée, est
+/// masquée pour la comparaison (aucune vague de « MODIFIÉ » à la mise à jour). Limite : après un redémarrage du service,
+/// un changement du seul secret ne se voit pas
+pub(crate) fn commande_changee(ancienne: &EntreeDemarrage, e: &EntreeDemarrage) -> bool {
+    match (&ancienne.commande_analysee, &e.commande_analysee) {
+        (Some(a), Some(b)) => a != b,
+        _ => ancienne.commande != e.commande && commun::masquer_secrets(&ancienne.commande) != e.commande,
+    }
 }
 
 pub(crate) fn alerter(e: &EntreeDemarrage, quoi: &str) -> Alerte {
@@ -399,15 +413,27 @@ fn releve_complet() -> Vec<EntreeDemarrage> {
     l
 }
 
-fn ajouter(l: &mut Vec<EntreeDemarrage>, categorie: &str, nom: &str, commande: &str) {
-    if commande.trim().is_empty() {
+/// Entrée du relevé (testée). La commande gardée, écrite dans demarrage.json et lisible par les comptes lecteurs, est
+/// secrets masqués (revue de #324, A324-6) ; la commande non masquée, que lit la détection, reste en mémoire seule
+/// (`commande_analysee`, jamais écrite), et seulement si le masquage a changé quelque chose
+pub(crate) fn ajouter(l: &mut Vec<EntreeDemarrage>, categorie: &str, nom: &str, commande: &str) {
+    let brute = commande.trim();
+    let publiee = commun::masquer_secrets(brute);
+    let analysee = (publiee != brute).then(|| brute.to_string());
+    ajouter_publiee(l, categorie, nom, publiee, analysee);
+}
+
+/// Entrée dont la commande est déjà prête à publier (`commande_bornee`) et sa copie non masquée pour la détection
+fn ajouter_publiee(l: &mut Vec<EntreeDemarrage>, categorie: &str, nom: &str, publiee: String, analysee: Option<String>) {
+    if publiee.trim().is_empty() {
         return;
     }
     l.push(EntreeDemarrage {
         cle: format!("{categorie}|{nom}"),
         categorie: categorie.into(),
         nom: nom.into(),
-        commande: commande.trim().into(),
+        commande: publiee.trim().into(),
+        commande_analysee: analysee,
         ..Default::default()
     });
 }
@@ -663,10 +689,10 @@ pub(crate) fn dedupliquer_releve(releve: Vec<EntreeDemarrage>) -> Vec<EntreeDema
     for e in releve {
         match vues.get(&e.cle) {
             None => {
-                vues.insert(e.cle.clone(), e.commande.clone());
+                vues.insert(e.cle.clone(), e.commande_pour_analyse().to_string());
                 gardees.push(e);
             }
-            Some(c) if e.categorie == "Tâche planifiée" && *c != e.commande => doublons.push(e.nom),
+            Some(c) if e.categorie == "Tâche planifiée" && c != e.commande_pour_analyse() => doublons.push(e.nom),
             Some(_) => {}
         }
     }
@@ -773,7 +799,9 @@ const ACTION_NON_RECONNUE: &str = "(action non reconnue)";
 /// Dans une commande tronquée : l'empreinte de la commande entière la suit, pour qu'un changement au-delà de la borne se voie (relecture de #106, R2)
 const MARQUE_TRONQUEE: &str = " [tronquée, sha256 ";
 
-/// Commande d'une tâche bornée (pure, testée). Tronquée : la partie gardée est prise dans la commande secrets masqués
+/// Commande d'une tâche bornée (pure, testée), toujours secrets masqués (revue de #324, A324-6 : sous la borne aussi,
+/// avec sa copie non masquée pour la détection si le masquage a changé quelque chose). Tronquée : la partie gardée est
+/// prise dans la commande secrets masqués
 /// (prérelecture de #323, A-6-1 : coupée avant d'être masquée avec l'alerte, une adresse compte:motdepasse@hôte coupée
 /// avant le « @ » laissait son mot de passe) ; l'empreinte reste celle de la commande non masquée, qui change avec elle.
 /// Rend aussi, tronquée, la même commande bornée NON masquée, que lit la détection (audit de #324, S324-03 :
@@ -781,7 +809,9 @@ const MARQUE_TRONQUEE: &str = " [tronquée, sha256 ";
 pub(crate) fn commande_bornee(s: &str) -> (String, Option<String>) {
     use sha2::{Digest, Sha256};
     if s.chars().count() <= MAX_COMMANDE_TACHE {
-        return (s.to_string(), None);
+        let publiee = commun::masquer_secrets(s);
+        let analysee = (publiee != s).then(|| s.to_string());
+        return (publiee, analysee);
     }
     let empreinte: String = Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
     let marque = format!("{MARQUE_TRONQUEE}{empreinte}]");
@@ -810,11 +840,7 @@ pub(crate) fn entrees_de_tache(l: &mut Vec<EntreeDemarrage>, chemin: &str, activ
         match a {
             ActionTache::Exec(p, args) => {
                 let (publiee, analysee) = commande_bornee(format!("{p} {args}").trim());
-                let avant = l.len();
-                ajouter(l, "Tâche planifiée", &nom, &publiee);
-                if let (true, Some(e)) = (l.len() > avant, l.last_mut()) {
-                    e.commande_analysee = analysee;
-                }
+                ajouter_publiee(l, "Tâche planifiée", &nom, publiee, analysee);
             }
             ActionTache::Com(id) => ajouter(l, "Tâche planifiée", &nom, &commande_com(id)),
             // Vient de la tâche, donc dans la file des nouvelles tâches, pas une anomalie du service (audit de #106, S106-21)
