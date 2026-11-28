@@ -1419,15 +1419,20 @@ pub(crate) fn admettre_cle(deja: &mut HashMap<String, std::time::Instant>, cle: 
 pub const MASQUE: &str = "***";
 
 /// Options suivies de leur valeur secrète quel que soit l'outil, comparées sans tenir compte de la casse : --password,
-/// -Password, -Credential et -SecurePassword de PowerShell…
-const OPTIONS_SUIVIES_DU_SECRET: &[&str] = &["--password", "-password", "--pass", "--passwd", "-pwd", "-credential", "-securepassword"];
+/// -Password, -Credential et -SecurePassword de PowerShell… ; jetons et clés d'API (revue de #324, A324-1) : --token,
+/// -Token, -AccessToken (Az), -NuGetApiKey, --api-key… Comparaison exacte : `--tokenizer` n'est pas `--token`
+const OPTIONS_SUIVIES_DU_SECRET: &[&str] = &["--password", "-password", "--pass", "--passwd", "-pwd", "-credential", "-securepassword",
+    "--token", "-token", "--access-token", "-accesstoken", "--auth-token", "--api-key", "--apikey", "-apikey", "-nugetapikey",
+    "--client-secret", "-clientsecret"];
 
 /// Options dont la valeur secrète est collée, quel que soit l'outil (casse ignorée) : /p:x (xfreerdp, wevtutil), /pass:x
 /// (cmdkey), /password:x (wmic), --password=x (mysql, wget), -Password:x (PowerShell), et les variables d'environnement
 /// qui portent un mot de passe (PGPASSWORD=x psql, set MYSQL_PWD=x, $env:SSHPASS='x')
 const PREFIXES_DU_SECRET: &[&str] = &["/p:", "/pass:", "/password:", "/pwd:", "--password=", "-password=", "--pass=", "--passwd=",
     "-password:", "--http-password=", "--ftp-password=", "--proxy-password=", "pgpassword=", "mysql_pwd=", "sshpass=",
-    "$env:pgpassword=", "$env:mysql_pwd=", "$env:sshpass="];
+    "$env:pgpassword=", "$env:mysql_pwd=", "$env:sshpass=",
+    // Revue de #324, A324-1 : --token=x, -Token:x, --api-key=x…
+    "--token=", "-token=", "-token:", "--access-token=", "--auth-token=", "--api-key=", "--apikey=", "--client-secret="];
 
 /// Où est le secret d'une option : dans le mot suivant (en entier, ou après le séparateur `compte<sep>motdepasse`), ou
 /// collé à l'option
@@ -1572,19 +1577,76 @@ pub(crate) fn secret_d_option(outil: &str, mot: &str) -> Option<Masque> {
 /// <mot de passe>`, et le mot de passe d'une adresse `schéma://compte:motdepasse@hôte`. Une valeur entre guillemets est
 /// masquée en entier ; une valeur qui est une expression PowerShell (`$variable`, `(…)`) ne l'est pas. Le texte entre
 /// guillemets est aussi lu comme une ligne (powershell -c "…"). Aucune indexation qui puisse paniquer (règle 4)
+///
+/// Jetons d'authentification HTTP et d'API (revue de #324, A324-1, `masquer_jetons`) : la valeur d'un en-tête
+/// `Authorization:` (après son schéma Basic, Bearer…), des paramètres `token=`, `access_token=`, `api_key=`, `apikey=`,
+/// `client_secret=`, `password=`, `sig=` d'une adresse ou d'un argument, des variables `*_TOKEN=`, `*_SECRET=`,
+/// `*_API_KEY=`, `*_ACCESS_KEY=`, `*_PASSWORD=`, et le compte d'une adresse `http(s)://jeton@hôte`. Un guillemet jamais
+/// fermé court jusqu'à la fin de la ligne (A324-7)
 pub fn masquer_secrets(ligne: &str) -> String {
-    masquer_mots(&masquer_urls(ligne), 0, &[])
+    masquer_mots(&masquer_jetons(&masquer_urls(ligne)), 0, &[])
+}
+
+/// Schémas d'un en-tête `Authorization:` suivis de la valeur secrète
+const SCHEMAS_AUTORISATION: &[&str] = &["basic", "bearer", "token", "digest", "negotiate", "ntlm"];
+
+/// Jetons d'authentification HTTP et d'API masqués (pur ; revue de #324, A324-1). Trois motifs du moteur `regex`, à
+/// coût linéaire garanti (aucun retour arrière exponentiel) ; seule la valeur (groupe `v`) est remplacée. Une valeur qui
+/// est une expression PowerShell (`$jeton`) est gardée, comme ailleurs ; un schéma seul (`Authorization: Bearer`) aussi
+fn masquer_jetons(s: &str) -> String {
+    static R: OnceLock<[regex::Regex; 3]> = OnceLock::new();
+    let [autorisation, parametre, variable] = R.get_or_init(|| [
+        // En-tête : `Authorization: Bearer x`, `-H "Proxy-Authorization: Basic x"`, `@{Authorization="Bearer x"}`,
+        // `{"Authorization": "x"}` ; la valeur s'arrête au blanc, au guillemet, à « ; », « , » ou « } »
+        regex::Regex::new(r#"(?i)(?-u:\b)authorization["']?[ \t]*[:=][ \t]*["']?[ \t]*(?:(?:basic|bearer|token|digest|negotiate|ntlm)[ \t]+)?(?P<v>[^\s"';,}]+)"#).unwrap(),
+        // Paramètre d'adresse ou argument : `?token=x`, `&access_token=x`, ` api_key=x`, `/token=x` ; jamais collé à un
+        // mot (`mytoken=` reste) ; la valeur s'arrête à « & », au blanc, au guillemet, à « # », « ; », « , » ou « ) »
+        regex::Regex::new(r#"(?i)(?:^|[?&;/\s"',(])(?:access_token|refresh_token|id_token|auth_token|token|api[_-]?key|apikey|client_secret|password|passwd|sig)=(?P<v>[^&\s"'#;,)]+)"#).unwrap(),
+        // Variable d'environnement : `GITHUB_TOKEN=x`, `set "NPM_TOKEN=x"`, `$env:CLIENT_SECRET='x y'` ; une valeur entre
+        // guillemets est masquée en entier, jusqu'à la fin de la ligne si le guillemet n'est jamais fermé (A324-7)
+        regex::Regex::new(r#"(?i)(?-u:\b)[a-z0-9_]*_(?:token|secret|api_?key|access_key|password|passwd)=(?P<v>'[^'\r\n]*'?|"[^"\r\n]*"?|[^\s"'&|;]+)"#).unwrap(),
+    ]);
+    let expression = |v: &str| v.starts_with('$') || v.starts_with('(');
+    let t = masquer_groupe(s, autorisation, &|v| expression(v) || SCHEMAS_AUTORISATION.iter().any(|m| v.eq_ignore_ascii_case(m)));
+    let t = masquer_groupe(&t, parametre, &expression);
+    masquer_groupe(&t, variable, &expression)
+}
+
+/// Remplace par `MASQUE` le groupe `v` de chaque occurrence de `r`, sauf si `garder` le retient (un seul passage)
+fn masquer_groupe(s: &str, r: &regex::Regex, garder: &dyn Fn(&str) -> bool) -> String {
+    let mut sortie = String::with_capacity(s.len());
+    let mut position = 0;
+    for c in r.captures_iter(s) {
+        let Some(v) = c.name("v") else { continue };
+        if garder(v.as_str()) || v.start() < position {
+            continue;
+        }
+        sortie.push_str(s.get(position..v.start()).unwrap_or(""));
+        sortie.push_str(MASQUE);
+        position = v.end();
+    }
+    sortie.push_str(s.get(position..).unwrap_or(""));
+    sortie
 }
 
 /// Mots d'une ligne de commande, en octets (début, fin), séparés par des blancs ; un mot entre guillemets doubles (où qu'ils
-/// s'ouvrent) ou simples (ouverts en début de mot, ou après « : », « = », « ( » ou « , ») garde ses blancs. Une virgule qui
-/// suit un guillemet fermant sépare deux mots (tableau PowerShell `@('/p','x')`, revue de #269) ; une virgule dans un mot
-/// nu (`/p pa,ss`) ne sépare rien
+/// s'ouvrent) ou simples (ouverts en début de mot, après « : », « = », « ( » ou « , », ou collés à une option : `-p'x y'`,
+/// revue de #324, A324-7) garde ses blancs. Un guillemet jamais fermé s'arrête à la fin de la ligne (A324-7) : le mot
+/// court jusque-là, entier dans le masque, et la ligne suivante est lue pour elle-même. Une virgule qui suit un guillemet
+/// fermant sépare deux mots (tableau PowerShell `@('/p','x')`, revue de #269) ; une virgule dans un mot nu (`/p pa,ss`)
+/// ne sépare rien
 fn mots_de_commande(s: &str) -> Vec<(usize, usize)> {
     let mut mots = Vec::new();
     let (mut debut, mut guillemet, mut precedent): (Option<usize>, Option<char>, Option<char>) = (None, None, None);
     for (i, c) in s.char_indices() {
         match guillemet {
+            // Fin de ligne dans un guillemet ouvert : le mot s'arrête là (A324-7)
+            Some(_) if c == '\r' || c == '\n' => {
+                guillemet = None;
+                if let Some(d) = debut.take() {
+                    mots.push((d, i));
+                }
+            }
             Some(q) => {
                 if c == q {
                     guillemet = None;
@@ -1609,7 +1671,8 @@ fn mots_de_commande(s: &str) -> Vec<(usize, usize)> {
             }
             None => {
                 let d = *debut.get_or_insert(i);
-                if c == '"' || (c == '\'' && (d == i || matches!(precedent, Some(':' | '=' | '(' | ',')))) {
+                let option = s.as_bytes().get(d) == Some(&b'-') && precedent.is_some_and(|p| p.is_ascii_alphanumeric());
+                if c == '"' || (c == '\'' && (d == i || option || matches!(precedent, Some(':' | '=' | '(' | ',')))) {
                     guillemet = Some(c);
                 }
             }
@@ -1818,7 +1881,9 @@ fn masquer_mots(s: &str, profondeur: u8, herites: &[String]) -> String {
     sortie
 }
 
-/// Mot de passe d'une adresse `schéma://compte:motdepasse@hôte` masqué
+/// Mot de passe d'une adresse `schéma://compte:motdepasse@hôte` masqué ; pour http et https, le compte sans « : »
+/// aussi (`https://jeton@hôte`, jeton d'accès d'un dépôt ; revue de #324, A324-1). Ailleurs (`ssh://git@hôte`), un
+/// compte seul n'est pas un secret
 fn masquer_urls(s: &str) -> String {
     let mut sortie = String::with_capacity(s.len());
     let mut reste = s;
@@ -1828,9 +1893,15 @@ fn masquer_urls(s: &str) -> String {
         let fin = apres.find(|c: char| c == '/' || c.is_whitespace() || c == '"' || c == '\'').unwrap_or(apres.len());
         let autorite = apres.get(..fin).unwrap_or("");
         let compte = autorite.rfind('@').and_then(|at| autorite.get(..at).and_then(|u| u.find(':')).map(|c| (c, at)));
-        match compte {
-            Some((c, at)) if at > c + 1 => {
+        let schema = avant.to_ascii_lowercase();
+        let web = schema.ends_with("http://") || schema.ends_with("https://");
+        match (compte, autorite.rfind('@')) {
+            (Some((c, at)), _) if at > c + 1 => {
                 sortie.push_str(autorite.get(..=c).unwrap_or(""));
+                sortie.push_str(MASQUE);
+                sortie.push_str(autorite.get(at..).unwrap_or(""));
+            }
+            (None, Some(at)) if web && at > 0 => {
                 sortie.push_str(MASQUE);
                 sortie.push_str(autorite.get(at..).unwrap_or(""));
             }
@@ -1840,6 +1911,12 @@ fn masquer_urls(s: &str) -> String {
     }
     sortie.push_str(reste);
     sortie
+}
+
+/// Sortie d'un outil lancé par le service (stderr, stdout), telle qu'elle est journalisée ou rendue en erreur (pur, testé ;
+/// revue de #324, A324-3) : secrets masqués sur le texte entier, puis coupée à `max` caractères (`usize::MAX` : entière)
+pub fn sortie_publiee(octets: &[u8], max: usize) -> String {
+    masquer_secrets(String::from_utf8_lossy(octets).trim()).chars().take(max).collect()
 }
 
 /// Message ramené à une seule ligne de journal (pur, testé)

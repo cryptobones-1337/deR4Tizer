@@ -7573,8 +7573,8 @@ fn commande_tache_masquee_avant_de_couper() {
         crate::commun::borner_alerte(&mut a);
         assert!(!fuite_du_secret(&a.raisons) && !fuite_du_secret(&e.commande), "cas {i}");
     }
-    // Commande sous la borne : inchangée (masquée plus tard, avec l'alerte), aucune copie pour l'analyse
-    assert!(crate::persistance::commande_bornee("outil -Password Zq7") == ("outil -Password Zq7".to_string(), None), "commande courte inchangée");
+    // Commande sous la borne : masquée entière (revue de #324, A324-6), la copie pour l'analyse garde la commande
+    assert!(crate::persistance::commande_bornee("outil -Password Zq7") == ("outil -Password ***".to_string(), Some("outil -Password Zq7".to_string())), "commande courte masquée");
 }
 
 /// Audit de #324, S324-03 : une tâche de plus de 4 096 caractères publie sa commande secrets masqués ; la détection
@@ -13329,4 +13329,237 @@ fn dns002_boucle_locale_par_un_tiers_alerte() {
     let active_m = [carte_dns("{A}", 6, "192.168.0.1", &["::1", "fd00::53", "127.0.0.1", "192.168.0.1"], true)];
     let rendue_m = [carte_dns("{A}", 6, "192.168.0.1", &["fd00::53", "198.18.0.53"], true)];
     assert_eq!(alertes_dns(&changements_dns(&active_m, &rendue_m, &om)).len(), 1, "origine mixte, IPv4 détournée");
+}
+
+/// Valeur fictive des essais de la suite de #324 : aucun de ses morceaux de 3 caractères n'apparaît ailleurs dans les
+/// lignes d'essai (les messages d'assertion ne montrent jamais le texte masqué : numéro de cas ou longueur seulement)
+const JETON_ESSAI: &str = "Qv3EXAMPLEw8";
+
+fn fuite_du_jeton(texte: &str) -> bool {
+    (0..JETON_ESSAI.len() - 2).any(|i| texte.contains(&JETON_ESSAI[i..i + 3]))
+}
+
+/// Revue de #324, A324-1 : jetons d'authentification HTTP et d'API (en-tête Authorization de curl -H ou
+/// Invoke-WebRequest -Headers, options -Token / --token, paramètres token= / access_token= / api_key= d'une adresse ou
+/// d'un argument, variables d'environnement *_TOKEN, *_SECRET, *_API_KEY, adresse https://<jeton>@hôte) : masqués,
+/// le contexte gardé ; mots ordinaires (--tokenizer, tokens.txt, Authorization sans valeur) inchangés
+#[test]
+fn masquer_secrets_jetons_http() {
+    use crate::commun::{masquer_secrets, MASQUE};
+    let j = JETON_ESSAI;
+    let cas: Vec<(String, &str)> = vec![
+        (format!(r#"curl -H "Authorization: Bearer {j}" https://exemple.test/api"#), "Authorization: Bearer "),
+        (format!(r#"curl -H "Authorization: Basic {j}" https://exemple.test/api"#), "Authorization: Basic "),
+        (format!("curl -H 'authorization: bearer {j}' https://exemple.test/api"), "https://exemple.test/api"),
+        (format!(r#"curl --header "Proxy-Authorization: Basic {j}" https://exemple.test/"#), "Proxy-Authorization: Basic "),
+        (format!(r#"curl -H "Authorization: {j}" https://exemple.test/"#), "Authorization: "),
+        (format!(r#"Invoke-WebRequest -Uri https://exemple.test/ -Headers @{{Authorization="Bearer {j}"}}"#), "-Headers @{Authorization=\"Bearer "),
+        (format!("Invoke-RestMethod https://exemple.test/ -Headers @{{'Authorization' = 'Basic {j}'}} -Method Get"), "-Method Get"),
+        (format!(r#"{{"Authorization": "Bearer {j}"}}"#), "Bearer "),
+        (format!("gh auth login --token {j} --hostname exemple.test"), "--hostname exemple.test"),
+        (format!("outil --token={j} --verbose"), "--verbose"),
+        (format!("Connect-Outil -Token {j} -Force"), "-Force"),
+        (format!("Connect-Outil -Token:{j} -Force"), "-Token:"),
+        (format!("Connect-AzAccount -AccessToken {j} -AccountId a"), "-AccountId a"),
+        (format!("Publish-Module -Name M -NuGetApiKey {j}"), "-Name M"),
+        (format!("outil --api-key {j} x"), "--api-key "),
+        (format!("outil --api-key={j} x"), "--api-key="),
+        (format!("curl https://exemple.test/f?token={j}&x=1"), "&x=1"),
+        (format!("curl \"https://exemple.test/f?a=1&access_token={j}\""), "?a=1&access_token="),
+        (format!("curl https://exemple.test/f?api_key={j}"), "api_key="),
+        (format!("curl https://exemple.test/f?apikey={j}#ancre"), "#ancre"),
+        (format!("curl https://exemple.test/f?api-key={j}"), "api-key="),
+        (format!("curl https://compte.blob.exemple.test/c/f?sv=2022&sig={j}"), "sv=2022"),
+        (format!("outil token={j} suite"), " suite"),
+        (format!("outil /chemin/token={j}/x"), "/chemin/token="),
+        (format!("set GITHUB_TOKEN={j}&& gh repo list"), "gh repo list"),
+        (format!("$env:NPM_TOKEN='{j}'; npm publish"), "npm publish"),
+        (format!("export CLIENT_SECRET=\"{j}\""), "CLIENT_SECRET="),
+        (format!("MON_OUTIL_API_KEY={j} outil"), " outil"),
+        (format!("set AWS_SECRET_ACCESS_KEY={j}"), "AWS_SECRET_ACCESS_KEY="),
+        (format!("set DB_PASSWORD={j}"), "DB_PASSWORD="),
+        (format!("git clone https://{j}@exemple.test/depot.git"), "@exemple.test/depot.git"),
+        (format!("git clone HTTP://{j}@exemple.test/depot.git"), "HTTP://"),
+    ];
+    for (i, (ligne, garde)) in cas.iter().enumerate() {
+        let m = masquer_secrets(ligne);
+        assert!(!fuite_du_jeton(&m), "jeton encore présent, cas {i}");
+        assert!(m.contains(garde), "contexte perdu, cas {i}");
+        assert!(m.contains(MASQUE), "cas {i}");
+        assert!(masquer_secrets(&m) == m, "masquage stable, cas {i}");
+    }
+    // Mots ordinaires : inchangés
+    for (i, ligne) in ["python train.py --tokenizer bert --max_tokens=512", "type tokens.txt", "echo Authorization",
+                       "Authorization:", "Authorization: Bearer", "outil -Token", "outil --token", "outil --token $jeton",
+                       r#"Invoke-WebRequest https://exemple.test/ -Headers @{Authorization="Bearer $jeton"}"#,
+                       "git clone ssh://git@exemple.test/depot.git", "curl https://exemple.test/f?page=2&tri=nom",
+                       "set TOKEN_FILE=c:\\x.txt", "set MY_TOKEN_PATH=x", "outil mytoken=abc", "https://exemple.test/a@b",
+                       "mailto:nom@exemple.test", "git clone https://exemple.test/depot.git"].iter().enumerate() {
+        assert!(masquer_secrets(ligne) == *ligne, "ligne ordinaire modifiée, cas {i}");
+    }
+    // Règle 4 : bords
+    for bord in ["Authorization", "Authorization:\"", "authorization=", "token=", "?token=", "X_TOKEN=", "X_TOKEN='", "X_TOKEN=\"",
+                 "https://@", "http://@h", "--token=", "-Token:", "é_TOKEN=é", "Authorization: Basic é"] {
+        let _ = masquer_secrets(bord);
+    }
+}
+
+/// Revue de #324, A324-7 : un mot entre guillemets jamais fermé est masqué jusqu'à la fin de la ligne (de l'argument)
+#[test]
+fn masquer_secrets_guillemet_non_ferme() {
+    use crate::commun::masquer_secrets;
+    let j = JETON_ESSAI;
+    let cas = [
+        format!("curl -u 'admin:{j}"),
+        format!("curl -u 'admin:{j} {j}"),
+        format!("curl -u \"admin:{j} {j}"),
+        format!("PGPASSWORD='{j}"),
+        format!("PGPASSWORD='{j} {j}"),
+        format!("$env:SSHPASS=\"{j} {j}"),
+        format!("outil -Password '{j} {j}"),
+        format!("outil -Password \"{j} {j}"),
+        format!("outil --password=\"{j} {j}"),
+        format!("mysql -u root -p'{j} {j}'"),
+        format!("mysql -u root -p'{j} {j}"),
+        format!("7z a -p\"{j} {j}\" a.7z"),
+        format!("set GITHUB_TOKEN='{j} {j}"),
+        format!("curl -H \"Authorization: Bearer {j}"),
+        format!("cmd /c \"schtasks /s srv /u a /p {j}"),
+        format!("powershell -c \"New-LocalUser x -Password '{j} {j}"),
+        format!("net use \\\\srv\\c \"{j} {j}"),
+    ];
+    for (i, ligne) in cas.iter().enumerate() {
+        let m = masquer_secrets(ligne);
+        assert!(!fuite_du_jeton(&m), "jeton encore présent, cas {i}");
+        assert!(masquer_secrets(&m) == m, "masquage stable, cas {i}");
+    }
+    // Fin de la ligne : la ligne suivante est lue pour elle-même, ses secrets masqués, son texte ordinaire gardé
+    let m = masquer_secrets(&format!("PGPASSWORD='{j}\r\nschtasks /s srv /u a /p {j}\r\necho fin"));
+    assert!(!fuite_du_jeton(&m) && m.ends_with("\r\necho fin"), "lignes suivantes, {} caractères", m.len());
+    let m = masquer_secrets(&format!("echo 'ouvert\r\nnet user bob {j}"));
+    assert!(!fuite_du_jeton(&m) && m.starts_with("echo 'ouvert\r\n"), "guillemet ouvert sur la ligne précédente, {} caractères", m.len());
+}
+
+/// Revue de #324, A324-1 et A324-7 : les nouvelles règles gardent un coût linéaire (pire cas de chaque règle, 32 768
+/// caractères, sous 50 ms en release ; même seuil que `masquer_secrets_cout_lineaire`)
+#[test]
+fn masquer_jetons_cout_lineaire() {
+    let pieges = [("authorization", "Authorization: ".repeat(2200)), ("authorization bearer", "Authorization: Bearer ".repeat(1500)),
+        ("token=", "?token=".repeat(4700)), ("_TOKEN=", "A_TOKEN=".repeat(4100)), ("_TOKEN=' ouvert", "A_TOKEN='".repeat(3700)),
+        ("https://a@", "https://a@".repeat(3300)), ("_", "_".repeat(32_768)), ("guillemets ouverts", "'a ".repeat(11_000)),
+        ("lignes", "'a\r\n".repeat(8200)), ("--token", "--token x ".repeat(3300))];
+    let mut lents = Vec::new();
+    for (nom, l) in pieges {
+        let l: String = l.chars().take(32_768).collect();
+        let meilleur = (0..5).map(|_| {
+            let t = std::time::Instant::now();
+            std::hint::black_box(crate::commun::masquer_secrets(std::hint::black_box(&l)));
+            t.elapsed()
+        }).min().unwrap_or_default();
+        eprintln!("masquer_secrets, {nom} ({} caractères) : {meilleur:?}", l.chars().count());
+        if meilleur >= std::time::Duration::from_millis(50) {
+            lents.push(format!("{nom} : {meilleur:?}"));
+        }
+    }
+    assert!(lents.is_empty(), "{lents:?}");
+}
+
+/// Revue de #324, A324-6 : demarrage.json (lisible par les comptes lecteurs) gardait les commandes de démarrage
+/// automatique non masquées. Toute entrée (clé Run, service, WMI, dossier Démarrage, tâche) garde sa commande secrets
+/// masqués ; la détection (cible, remarques) lit la commande non masquée, jamais écrite
+#[test]
+fn demarrage_commandes_masquees() {
+    let j = JETON_ESSAI;
+    let mut l = Vec::new();
+    crate::persistance::ajouter(&mut l, "Run (HKLM)", "Outil", &format!(r#""C:\O\outil.exe" --password {j} -x"#));
+    crate::persistance::ajouter(&mut l, "WMI", "Consommateur", &format!("cmd /c net use \\\\srv\\c {j} /user:a"));
+    crate::persistance::entrees_de_tache(&mut l, r"\Tache", true, &[crate::persistance::ActionTache::Exec(r"C:\O\outil.exe".into(),
+        format!("--token {j}"))]);
+    assert_eq!(l.len(), 3);
+    for (i, e) in l.iter().enumerate() {
+        assert!(!fuite_du_jeton(&e.commande), "commande publiée, cas {i}");
+        assert!(e.commande_pour_analyse().contains(j), "la détection lit la commande non masquée, cas {i}");
+        let json = serde_json::to_string(e).expect("JSON");
+        assert!(!fuite_du_jeton(&json) && !json.contains("CommandeAnalysee"), "JSON, cas {i}");
+        assert!(!fuite_du_jeton(&crate::persistance::alerter(e, "NOUVEAU démarrage automatique").raisons), "alerte, cas {i}");
+    }
+    assert_eq!(crate::persistance::cible(l[0].commande_pour_analyse()), r"C:\O\outil.exe");
+    // Commande sans secret : aucune copie pour l'analyse
+    crate::persistance::ajouter(&mut l, "Run (HKLM)", "Autre", r"C:\O\autre.exe -x");
+    assert!(l[3].commande == r"C:\O\autre.exe -x" && l[3].commande_analysee.is_none());
+    // Comparaison à la référence. Lue sur le disque (masquée, sans copie d'analyse) : même commande, aucune alerte
+    // MODIFIÉE ; ancienne référence non masquée (écrite avant cette version) : pas d'alerte non plus
+    let ref_disque = |commande: &str| {
+        let mut r = l[0].clone();
+        r.commande = commande.into();
+        r.commande_analysee = None;
+        std::collections::HashMap::from([(r.cle.clone(), r)])
+    };
+    for (i, reference) in [ref_disque(&l[0].commande), ref_disque(l[0].commande_pour_analyse())].iter().enumerate() {
+        let mut releve = vec![l[0].clone()];
+        let (alertes, modifie) = crate::persistance::comparer(reference, &mut releve, false, &mut Default::default());
+        assert!(alertes.is_empty(), "référence du disque, cas {i}");
+        // L'ancienne référence non masquée est réécrite (masquée) dès le premier relevé ; la référence masquée ne l'est pas
+        assert_eq!(modifie, i == 1, "réécriture de demarrage.json, cas {i}");
+    }
+    // Référence en mémoire (copie d'analyse gardée) : un changement du seul secret se voit, sans le montrer
+    let mut change = Vec::new();
+    crate::persistance::ajouter(&mut change, "Run (HKLM)", "Outil", &format!(r#""C:\O\outil.exe" --password {j}2 -x"#));
+    let reference = std::collections::HashMap::from([(l[0].cle.clone(), l[0].clone())]);
+    let (alertes, modifie) = crate::persistance::comparer(&reference, &mut change, false, &mut Default::default());
+    assert!(modifie && alertes.len() == 1 && alertes[0].raisons.contains("MODIFIÉ"), "{} alertes", alertes.len());
+    assert!(!fuite_du_jeton(&alertes[0].raisons), "alerte MODIFIÉE");
+    // Commande d'une tâche bornée : secrets masqués aussi sous la borne
+    assert!(crate::persistance::commande_bornee("outil -Password Zq7") == ("outil -Password ***".to_string(), Some("outil -Password Zq7".to_string())));
+    assert!(crate::persistance::commande_bornee("outil -x") == ("outil -x".to_string(), None));
+}
+
+/// Revue de #324, A324-5 et A324-2 : dpi.json (lisible par les comptes lecteurs) gardait la chaîne de requête des
+/// requêtes HTTP (jetons, clés d'API) et le chemin coupé à 200 caractères sans masquage : chemin seul, masqué puis coupé
+#[test]
+fn dpi_chemin_sans_requete_masque_puis_coupe() {
+    use crate::dpi::chemin_publie;
+    let j = JETON_ESSAI;
+    assert_eq!(chemin_publie(&format!("/api/v1/f?token={j}&x=1")), "/api/v1/f");
+    assert_eq!(chemin_publie(&format!("/f#frag{j}")), "/f");
+    assert_eq!(chemin_publie("/index.html"), "/index.html");
+    assert_eq!(chemin_publie(""), "");
+    let m = chemin_publie(&format!("http://admin:{j}@exemple.test/f?x=1"));
+    assert!(!fuite_du_jeton(&m) && m.ends_with("@exemple.test/f"), "forme absolue (mandataire), {} caractères", m.len());
+    assert!(!fuite_du_jeton(&chemin_publie(&format!("/api/token={j}/x"))));
+    // Secret à cheval sur la coupe à 200 : masqué avant la coupe, à toute position
+    for coupe in 180..=200 + SECRET_COUPE.len() {
+        let cible = format!("/{}/http://admin:{SECRET_COUPE}@exemple.test/f", "x".repeat(coupe - 30));
+        let p = chemin_publie(&cible);
+        assert!(!fuite_du_secret(&p) && p.chars().count() <= 200, "coupe {coupe}");
+    }
+    // Contrôle du source : la session HTTP publiée passe par `chemin_publie`
+    let dpi = include_str!("dpi.rs");
+    assert!(dpi.contains("let chemin = chemin_publie(premiere.split_whitespace().nth(1).unwrap_or(\"\"));"));
+    assert!(!dpi.contains(".nth(1).unwrap_or(\"\").chars().take(200)"));
+}
+
+/// Revue de #324, A324-3 : la sortie d'erreur des outils lancés par le service (curl des notifications et de la mise à
+/// jour, schtasks de la relance, PowerShell du blocage, gpupdate, téléchargement des listes) était coupée sans masquage,
+/// puis journalisée : masquée sur le texte entier, puis coupée
+#[test]
+fn sortie_d_outil_masquee_puis_coupee() {
+    use crate::commun::sortie_publiee;
+    let j = JETON_ESSAI;
+    let m = sortie_publiee(format!("  curl: (22) https://admin:{j}@exemple.test/ : 401 --password {j}\r\n").as_bytes(), 300);
+    assert!(!fuite_du_jeton(&m) && m.starts_with("curl: (22)") && !m.ends_with('\n'), "{} caractères", m.len());
+    for coupe in 280..=300 + SECRET_COUPE.len() {
+        let sortie = format!("{} https://admin:{SECRET_COUPE}@exemple.test/f", "x".repeat(coupe - 20));
+        let m = sortie_publiee(sortie.as_bytes(), 300);
+        assert!(!fuite_du_secret(&m) && m.chars().count() <= 300, "coupe {coupe}");
+    }
+    assert_eq!(sortie_publiee(b"\xff erreur", 300), "\u{fffd} erreur");
+    // Contrôle du source : plus aucune sortie d'outil coupée ou rendue sans masquage
+    for (nom, src) in [("notifications.rs", include_str!("notifications.rs")), ("relance.rs", include_str!("relance.rs")),
+                       ("maj.rs", include_str!("maj.rs")), ("blocage.rs", include_str!("blocage.rs")), ("gpo.rs", include_str!("gpo.rs")),
+                       ("menaces.rs", include_str!("menaces.rs"))] {
+        for motif in [".stderr).trim().chars().take(", ".stderr).chars().take(", ".stderr).trim().to_string()", ".stdout).trim().to_string()) }"] {
+            assert!(!src.contains(motif), "{nom} : {motif}");
+        }
+    }
 }

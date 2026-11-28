@@ -473,7 +473,8 @@ pub(crate) fn curl_https(url: &str, sortie: &std::path::Path, max_octets: u64) -
         .output();
     match r {
         Ok(s) if s.status.success() => Ok(()),
-        Ok(s) => Err(String::from_utf8_lossy(&s.stderr).trim().to_string()),
+        // Erreur de curl masquée (revue de #324, A324-3)
+        Ok(s) => Err(commun::sortie_publiee(&s.stderr, usize::MAX)),
         Err(e) => Err(e.to_string()),
     }
 }

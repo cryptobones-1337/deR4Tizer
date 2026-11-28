@@ -379,7 +379,8 @@ pub fn supprimer_groupe_detail() -> (Option<i32>, String, Option<u32>) {
         .creation_flags(0x0800_0000)
         .output()
     {
-        Ok(s) => (s.status.code(), String::from_utf8_lossy(&s.stderr).chars().take(500).collect(), restantes(&String::from_utf8_lossy(&s.stdout))),
+        // Erreur de PowerShell masquée avant d'être coupée (revue de #324, A324-3)
+        Ok(s) => (s.status.code(), crate::commun::sortie_publiee(&s.stderr, 500), restantes(&String::from_utf8_lossy(&s.stdout))),
         Err(e) => (None, e.to_string(), None),
     }
 }

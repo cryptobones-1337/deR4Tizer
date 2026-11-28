@@ -89,7 +89,8 @@ fn lancer_schtasks(arguments: &[&str]) -> Result<Output, String> {
 
 fn schtasks(arguments: &[&str]) -> Result<(), String> {
     let sortie = lancer_schtasks(arguments)?;
-    if sortie.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&sortie.stderr).trim().chars().take(300).collect()) }
+    // Erreur de schtasks masquée avant d'être coupée (revue de #324, A324-3)
+    if sortie.status.success() { Ok(()) } else { Err(crate::commun::sortie_publiee(&sortie.stderr, 300)) }
 }
 
 /// Tâche relue conforme à ce qui a été posé (pur, testé) : commande, arguments, groupe, jamais élevée. `relue` est la sortie
