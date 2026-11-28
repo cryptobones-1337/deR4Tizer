@@ -313,7 +313,7 @@ fn main() {
 2026-01-01 07:00:04 ALLOW TCP 192.168.0.10 192.0.2.8 50000 443 0 - - - - - - - SEND 999\r\n")
         });
         // Diagnostic : le port 3389 de l'exemple est réputé en écoute
-        let contexte = parefeu::ContexteExposition { ecoute_tcp: [3389u16].into_iter().collect(), udp_dynamique: parefeu::plage_dynamique_udp(), pid_service: std::process::id() };
+        let contexte = parefeu::ContexteExposition { ecoute_tcp: [3389u16].into_iter().collect(), udp_dynamique: parefeu::plage_dynamique_udp(), pid_service: std::process::id(), propres: Default::default() };
         for a in lecteur.lire(&|pid| format!("prog{pid}"), &contexte) {
             println!("[{}] {} : {}", a.niveau, a.processus, a.raisons);
         }

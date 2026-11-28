@@ -75,10 +75,56 @@ fn liste(l: &[String]) -> String {
     if l.is_empty() { "aucun".into() } else { l.join(", ") }
 }
 
+/// Serveurs d'une famille (IPv6 si `v6`, sinon IPv4), dans l'ordre, sous forme analysée (une adresse IPv6 s'écrit de
+/// plusieurs façons)
+fn famille(l: &[String], v6: bool) -> Vec<std::net::IpAddr> {
+    l.iter().filter_map(|s| s.parse::<std::net::IpAddr>().ok()).filter(|i| i.is_ipv6() == v6).collect()
+}
+
+/// Décision pure (testée) : le changement de serveurs DNS d'une carte est-il celui que le filtrage de domaines
+/// (`filtrage_cartes`) a écrit ou rendu, d'après l'origine qu'il a enregistrée pour cette carte ? Chaque famille (IPv4,
+/// IPv6) qui change doit valoir :
+/// - à l'activation, exactement ce que le filtrage règle (`valeurs_activees` : boucle locale puis serveurs d'origine) ;
+/// - à la remise, en quittant la boucle locale : les serveurs réglés à l'origine (remise à l'identique), ou les serveurs
+///   effectifs d'origine (`retirer_boucle`), ou, pour une famille automatique à l'origine alors que l'autre était réglée
+///   à la main, ce que donne le réseau.
+///
+/// Jamais la boucle locale en général : `127.0.0.1` seul, ou suivi d'autres serveurs que ceux d'origine, ou sur une
+/// carte sans origine enregistrée, reste un changement inconnu (DNS-002 s'il est statique). Une origine entièrement
+/// automatique ne reconnaît aucune remise : la carte rendue au DHCP n'est plus statique et ne donne qu'un événement
+pub fn reglage_du_filtrage(avant: &CarteDns, apres: &CarteDns, filtrage: &[crate::filtrage_cartes::OrigineCarte]) -> bool {
+    use crate::filtrage_cartes::{serveurs, valeurs_activees};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    let Some(o) = filtrage.iter().find(|o| !o.id.is_empty() && o.id.eq_ignore_ascii_case(&apres.id)) else { return false };
+    let (active4, active6) = valeurs_activees(o);
+    let origine_statique = !o.ns4.trim().is_empty() || !o.ns6.trim().is_empty();
+    let mut change = false;
+    for v6 in [false, true] {
+        let (a, c) = (famille(&avant.dns, v6), famille(&apres.dns, v6));
+        if a == c {
+            continue;
+        }
+        change = true;
+        let (boucle, activee, ns, repli): (IpAddr, &str, &str, &[String]) = if v6 {
+            (Ipv6Addr::LOCALHOST.into(), &active6, &o.ns6, &o.dns6)
+        } else {
+            (Ipv4Addr::LOCALHOST.into(), &active4, &o.ns4, &o.dns4)
+        };
+        let activation = c == famille(&serveurs(activee), v6);
+        let remise = origine_statique && a.contains(&boucle) && !c.contains(&boucle)
+            && (c == famille(&serveurs(ns), v6) || c == famille(repli, v6) || ns.trim().is_empty());
+        if !(activation || remise) {
+            return false;
+        }
+    }
+    change
+}
+
 /// Décision pure (testée, DNS-002) : relevé `apres` comparé au précédent, carte par carte (même identifiant). Une carte
 /// nouvelle ou disparue ne donne rien (branchement, VPN qui se connecte) ; seules les cartes dont les serveurs DNS
-/// changent sont examinées.
-pub fn changements_dns(avant: &[CarteDns], apres: &[CarteDns]) -> Vec<Constat> {
+/// changent sont examinées. `filtrage` : origine des cartes enregistrée par le filtrage de domaines (vide s'il est
+/// inactif) ; un changement qui est son propre réglage (`reglage_du_filtrage`) est un événement, jamais DNS-002
+pub fn changements_dns(avant: &[CarteDns], apres: &[CarteDns], filtrage: &[crate::filtrage_cartes::OrigineCarte]) -> Vec<Constat> {
     let mut l = Vec::new();
     for c in apres {
         let Some(a) = avant.iter().find(|a| a.id == c.id) else { continue };
@@ -86,7 +132,9 @@ pub fn changements_dns(avant: &[CarteDns], apres: &[CarteDns]) -> Vec<Constat> {
             continue;
         }
         let quoi = format!("serveurs DNS de la carte « {} » : {} → {}", c.nom, liste(&a.dns), liste(&c.dns));
-        if !physique(c.type_carte) {
+        if reglage_du_filtrage(a, c, filtrage) {
+            l.push(Constat::Evenement(format!("{quoi} (réglé par le filtrage de domaines de deR4Tizer)")));
+        } else if !physique(c.type_carte) {
             l.push(Constat::Evenement(format!("{quoi} (carte virtuelle ou VPN)")));
         } else if c.statique && !c.dns.is_empty() {
             // Un serveur réglé à la main ne vient pas du réseau : un changement de passerelle au même moment ne l'explique

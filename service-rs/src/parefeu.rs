@@ -268,14 +268,43 @@ fn etat_parefeu_windows() -> Option<EtatParefeuWindows> {
 
 // ------------------------------------------------------------ adresses
 
-/// Adresse joignable depuis Internet (ni privée, ni locale, ni réservée)
+/// Plages IPv4 jamais joignables depuis Internet (bornes comprises), table unique de `publique` et du filtre des listes de
+/// menaces (`menaces`, « bogons » de FireHOL) : réseau « ce réseau » (0/8), privés (RFC 1918), CGNAT (RFC 6598),
+/// bouclage, lien local, protocoles de l'IETF (192.0.0.0/24), documentation (RFC 5737 : 192.0.2.0/24,
+/// 198.51.100.0/24, 203.0.113.0/24), essais de performances (RFC 2544 : 198.18.0.0/15), multidiffusion et réservées
+/// (224/4, 240/4, diffusion comprise)
+pub const RESERVES_V4: &[(u32, u32)] = &[
+    (0x0000_0000, 0x00FF_FFFF), // 0.0.0.0/8
+    (0x0A00_0000, 0x0AFF_FFFF), // 10.0.0.0/8
+    (0x6440_0000, 0x647F_FFFF), // 100.64.0.0/10
+    (0x7F00_0000, 0x7FFF_FFFF), // 127.0.0.0/8
+    (0xA9FE_0000, 0xA9FE_FFFF), // 169.254.0.0/16
+    (0xAC10_0000, 0xAC1F_FFFF), // 172.16.0.0/12
+    (0xC000_0000, 0xC000_00FF), // 192.0.0.0/24
+    (0xC000_0200, 0xC000_02FF), // 192.0.2.0/24
+    (0xC0A8_0000, 0xC0A8_FFFF), // 192.168.0.0/16
+    (0xC612_0000, 0xC613_FFFF), // 198.18.0.0/15
+    (0xC633_6400, 0xC633_64FF), // 198.51.100.0/24
+    (0xCB00_7100, 0xCB00_71FF), // 203.0.113.0/24
+    (0xE000_0000, 0xFFFF_FFFF), // 224.0.0.0/4 et 240.0.0.0/4
+];
+
+/// Adresse IPv4 (entier, ordre réseau) dans une plage de `RESERVES_V4`
+pub fn reservee_v4(v: u32) -> bool {
+    RESERVES_V4.iter().any(|(d, f)| (*d..=*f).contains(&v))
+}
+
+/// Décision pure (RES-005) : la source d'un paquet reçu vient-elle d'Internet ? Non si elle n'est pas publique, ni si
+/// c'est une adresse du poste (n'importe quelle carte, n'importe quelle plage) : ses propres diffusions (NetBIOS, mDNS,
+/// découverte de jeux) relues par le journal du pare-feu
+pub fn source_internet(source: &IpAddr, propres: &std::collections::HashSet<IpAddr>) -> bool {
+    publique(source) && !propres.contains(source)
+}
+
+/// Adresse joignable depuis Internet (ni privée, ni locale, ni réservée : `RESERVES_V4`)
 pub fn publique(ip: &IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v) => {
-            let o = v.octets();
-            !(v.is_private() || v.is_loopback() || v.is_link_local() || v.is_broadcast() || v.is_multicast() || v.is_unspecified()
-                || o[0] == 0 || o[0] >= 240 || (o[0] == 100 && (64..128).contains(&o[1])))
-        }
+        IpAddr::V4(v) => !reservee_v4(u32::from(*v)),
         IpAddr::V6(v) => {
             // Monodiffusion globale seulement (2000::/3)
             let s = v.segments();
@@ -286,6 +315,17 @@ pub fn publique(ip: &IpAddr) -> bool {
 
 /// Adresses publiques portées directement par une carte réseau (GetAdaptersAddresses)
 pub fn adresses_publiques() -> Vec<String> {
+    adresses_cartes().into_iter().filter(|(ip, _)| publique(ip)).map(|(ip, nom)| format!("{ip} ({nom})")).collect()
+}
+
+/// Toutes les adresses du poste, toutes cartes et toutes plages confondues (GetAdaptersAddresses) ; vide si la lecture
+/// échoue (rien n'est alors écarté par `source_internet`)
+pub fn adresses_du_poste() -> std::collections::HashSet<IpAddr> {
+    adresses_cartes().into_iter().map(|(ip, _)| ip).collect()
+}
+
+/// Adresses de monodiffusion de chaque carte réseau, avec le nom de la carte
+fn adresses_cartes() -> Vec<(IpAddr, String)> {
     use windows::Win32::NetworkManagement::IpHelper::{GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH};
     use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6};
     let mut l = Vec::new();
@@ -317,8 +357,8 @@ pub fn adresses_publiques() -> Vec<String> {
                     } else {
                         None
                     };
-                    if let Some(ip) = ip.filter(publique) {
-                        l.push(format!("{ip} ({nom})"));
+                    if let Some(ip) = ip {
+                        l.push((ip, nom.clone()));
                     }
                 }
                 u = (*u).Next;
@@ -507,6 +547,8 @@ pub struct ContexteExposition {
     pub udp_dynamique: (u16, u16),
     /// PID du service : ses lignes sont les copies reçues par sa socket de capture (règle « deR4Tizer capture »)
     pub pid_service: u32,
+    /// Adresses du poste (toutes cartes, `adresses_du_poste`) : une source parmi elles n'est jamais venue d'Internet
+    pub propres: std::collections::HashSet<IpAddr>,
 }
 
 /// Décision pure : un paquet entrant venu d'Internet et ACCEPTÉ montre-t-il que le PC est joignable ? Non pour les
@@ -641,7 +683,7 @@ impl LecteurJournal {
                 continue;
             }
             let Ok(source) = v("src-ip").parse::<IpAddr>() else { continue };
-            if !publique(&source) {
+            if !source_internet(&source, &ctx.propres) {
                 continue;
             }
             let port: u16 = v("dst-port").parse().unwrap_or(0);
