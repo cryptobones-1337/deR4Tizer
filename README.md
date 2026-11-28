@@ -147,7 +147,8 @@ curl -H "Authorization: Bearer <token>" "http://127.0.0.1:8642/api/v1/alertes?ni
 > therefore does not update itself: uninstall the test build first (`GARDER_DONNEES=1` keeps the data), then install the
 > latest signed release by hand (`msiexec /i deR4Tizer.msi`); automatic updates then work from that one onward. Uninstalling first
 > is a precaution: installing a signed package directly over a test build has not been checked yet. A signed v4.3
-> already installed is not affected: it reports v4.4, and installs it on its own when automatic installation is on.
+> already installed is not affected: it reports v4.4, and should install it on its own when automatic installation is on
+> (designed path; the real update from v4.3 to v4.4 has not been observed yet).
 
 Each `vX.Y` tag triggers the *Publication* workflow: tests, build, signing, hashes and `manifeste.json` attached to the
 GitHub release. Machines read this manifest once a day (`releases/latest/download/manifeste.json`); after a failed read
@@ -176,7 +177,8 @@ from a first signed version, installed by hand (or by GPO, Intune, IT provider).
 
 1. obtain the code-signing certificate and compute the SHA-256 hash of its public key;
 2. set it in the repo variable `CLE_SIGNATURE` (later, together with the next key's);
-3. place the certificate in the GitHub "publication" environment (approval required);
+3. only for signing in CI with an exportable certificate: place it in the GitHub "publication" environment (approval
+   required); not used with the current certificate, and the waiting "signer" job of the Publication run is then never approved;
 4. push the `vX.Y` tag matching the code version: CI builds, signs, builds the MSI and publishes the release with its
    manifest, but only after checking that the MSI and both executables carry a valid, timestamped signature from a key
    in `CLE_SIGNATURE`, whose certificate chain builds with no error and whose revocation is checked online
