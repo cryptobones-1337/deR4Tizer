@@ -2,6 +2,118 @@
 
 ## Unreleased
 
+- RES-005 "PC exposed to the Internet" no longer fires on the computer's own broadcast and multicast packets (NetBIOS,
+  mDNS, game discovery), for example on an internal virtual switch. Only packets whose source is one of the computer's
+  addresses and whose destination is a broadcast (general, or the subnet's from the adapter prefix) or multicast are
+  set aside; the computer's address in a unicast packet still alerts. (#326)
+- DNS-002 no longer fires when deR4Tizer's own domain filtering sets a card to its local resolver or gives it back;
+  the change is logged as an event. Any other servers, `127.0.0.1` set by another program included, still raise
+  DNS-002. (#326)
+- Chains page as an analysis dossier (T-20, step 2): "Graph" / "Text" switch (the text view is the previous page). The
+  graph view shows five boxes (level, processes running and exited, signals, first signal, linked alert found by its
+  incident entity), a summary built from the signals only (English label per rule code), "What to do" from the linked
+  alert, filters by node type with counts, and a layered graph of who launched what: identical repeats grouped "×N",
+  dotted line for an approximate parent time, dashed line to a ghost box when the parent of the head is not followed
+  (with the reason), "+N more" beyond 40 boxes in a layer; keyboard (Tab, arrow keys, Enter) and screen-reader names;
+  detail panel with state, creation time, link, path, command line and signals. Truncations and limits are said on the
+  page; with an older service the page states what is not published. Read-only: no new command, no setting. (#325)
+- Chains page (both views): kill and suspend are no longer offered for a process seen exited; no quarantine, isolation
+  or location action on a path cut by the service ("…"). (#325)
+- Security: secret masking of command lines (A-6-1) is now applied to the whole text before any cut: an address
+  `account:password@host` cut before its `@` (PRC alert line at 300 characters, chain tree and process cache copies of
+  a 4688, scheduled task command over 4,096 characters, response events) no longer leaves the beginning of the
+  password in alerts, the SIEM, the API or `etat.json` (pre-review of #323). The "downloaded from" address of a file's
+  Mark of the Web is masked the same way, in flow reasons and in the `Origine` of connections in `etat.json`, which
+  was never masked before. Masking a command line now takes linear time (a 32,768-character line built to slow down
+  the 4688 thread took about 160 ms, now a few ms) and runs once per 4688. Detection of a scheduled task longer than
+  4,096 characters still reads its unmasked command. After the update, such a task whose first 4,096 characters
+  contain a recognized secret can raise one PER-002 "modified" alert, because its stored command is now masked; the
+  "before:" text of that alert repeats the old stored prefix, cut then masked, so a secret cut before its `@` at
+  character 4,096 can appear there once. Alerts and response events written before this version keep any such pieces
+  until they leave the history. (#324)
+- Process chains in `etat.json` (T-20, step 1, read-only): per process the parent PID, creation time (exact or
+  approximate), alive or not, upper bound of the end, nature of the link to the parent (closed code), name of the
+  parent of the head, and the signals (code, score, time of attachment, ATT&CK techniques, masked reason; 20 per
+  process); per chain its stable identity and the same incident entity as its CHA-001 alert. No new collection, no
+  command, no setting; detection unchanged. (#323)
+- `etat.json`: a published process chain is limited to 300 processes (the rest is counted in `NoeudsTronques`);
+  before, it had no limit. The `Chaines` part is kept under 3 MiB (signals, then processes of the chains with the
+  lowest score removed first; `ChainesTronquees` says so), and the `Raisons` and `Chemin` of published chains are cut
+  at 1,000 and 1,024 characters. (#323)
+- Traffic page: interactive map (T-19, step 2). Hovering a country shows received and sent volume, destinations,
+  recent throughput and its three largest programs; a click or Enter filters the lists and the details panel on that
+  country (filter written above the lists, with its cross; cleared by Esc, a second click or leaving the page). Zoom 1
+  to 12 (wheel, buttons, keyboard), drag, double-click, "World view". Legend with the logarithmic scale, the origin of
+  the arcs (Windows regional setting) and the volume without country; arcs to the 20 countries with the highest recent
+  throughput, width by the square root. Countries of flagged connections outlined in red, with "Open in Connections"
+  (Suspicious tab). Keyboard through the countries with traffic; the Country tab drives the map. The Destinations view
+  shows the country name instead of the raw code. With an older service: no arcs and no per-country detail. (#322)
+- Local DNS resolver: its sockets were inheritable. A program started by the service while the resolver was running
+  (for example a list download) kept port 53 bound after "filtrage off" and could block re-activation. Sockets are now
+  created non-inheritable. (#321)
+- Tests: `t1_comportement_repete_sous_le_meme_parent` no longer depends on the test process PID (it could collide with
+  a synthetic PID and split the chain); service PID fixed in synthetic process trees. (#320)
+- Documentation: capability matrix states that the domain filtering lists are consulted by the local resolver since
+  PRs 7.3 and 7.4 (previously "still to come"); COR sheet no longer lists the COR-R3 matching as an open limit (fixed
+  by B-5-02, S-13 to be measured again in a VM); "VP" replaced by "TP" in the validation reports. (#319)
+- Documentation: `docs/roadmap/capability-matrix.md` translated into English (lot 5a); same structure, identifiers,
+  figures and state labels. (#318)
+- Documentation: `docs/detection/regles.md` (detection rule sheets) translated into English (lot 5b); the forms read
+  by the Rust tests are kept as they are. (#317)
+- Documentation: the threat model (`docs/security/threat-model.md`), the event model
+  (`docs/detection/modele-evenement.md`) and the DNS filtering domain lists (`docs/detection/listes-domaines.md`) are
+  now in English; the README no longer says the capability matrix, the validation reports, the rule list and the
+  language inventory are in French. (#316)
+- Documentation: the validation reports and the ATT&CK map in `docs/validation` (14 files, all but
+  `campagne-kali-phase1.md`) are now in English (lot 4). (#315)
+- Documentation: `docs/validation/campagne-kali-phase1.md` translated into English (lot 3 of the documentation
+  translation). (#314)
+- Documentation: architecture, interface language, local signing, response policy, interface, phase 4, phase 6 and
+  test baseline documents translated into English (lot 2). (#313)
+- Documentation: `CLAUDE.md` translated into English; language rule: documentation in English since 2026-11-24, code,
+  code comments and commit messages in French; a retired validation campaign is removed from the work queue. (#312)
+- Traffic: `trafic.json` now publishes, per country, the programs with their volumes (10 at most), the main
+  destinations (10 at most, for the 30 largest countries) and the recent throughput (about 10 s), plus the countries
+  of flagged connections (50 at most); read-only data for the upcoming interactive map, no new collection (T-19, step
+  1). (#311)
+- Interface: "Protections" panel on the Overview (T-18): for each protection feature, the state published by the
+  service (on and verified, off by choice, on without effect or recommended and off, information, cannot be verified)
+  and a link to its page; no "turn everything on" button, no overall verdict; the experimental IPS is never
+  recommended; an older service is shown as "cannot be verified", never "on". (#310)
+- Interface: counts fixed (T-4): unread critical alerts and open critical incidents counted as "to handle" on the
+  Overview, Incidents counter in the navigation; Connections subtitle uses the threshold of the "Suspicious" tab;
+  traffic with no program shown as "Unidentified program", with its reasons. (#310)
+- Tests: the level-3 integration scenario no longer reads a failed `blocages.json` or firewall query as "not blocked";
+  the registry and the firewall rule are re-read for up to 30 s and the failure message names what is missing. (#309)
+- Service: the state files now publish what is really in effect, read-only (T-18, T-4, step 1): effective state of the
+  ransomware auto-response and of automatic blocking from threat lists, syslog and export API state (`etat.json`), a
+  stable status code, "auto applied", "installable" and "previous install failed" for updates (`maj.json`), a stable
+  code for the domain filtering state (`filtrage-etat.json`), and why traffic has no program, by reason
+  (`trafic.json`). No new command, setting or collection; older files still read. (#308)
+- Interface: the elevated confirmation now describes each learning-mode command exactly ("oublier-perimees" deletes
+  only exceptions from a previous version; an unknown value is shown as unknown), and always states what happens to
+  the SMTP password, trimmed like the service does, even when the e-mail channel is off (A305-1, S307-02). An
+  interface running with an administrator token no longer queries %LOCALAPPDATA% (first-run marker, language file,
+  last-read alert file; command folder resolved without verification) (A304-2, S307-01). (#307)
+- Uninstall keeps a non-empty quarantine (quarantined copies, `quarantaine.json`, `prise-en-charge.json`), reserved to
+  SYSTEM and administrators and checked through handles (never taken over: kept only if already owned by SYSTEM or
+  Administrators), so that files put aside can be restored after a reinstall; if their permissions cannot be checked
+  they are deleted with the rest. The report in `%SystemRoot%\Temp` and the event log say what is kept and how to
+  delete it (audit of 2026-11-23, A-4-3). (#306)
+- Uninstall removes the read auditing set on browser and wallet folders in user profiles (only entries identical to
+  deR4Tizer's, through handles that follow no link) and older deR4Tizer reports in `%SystemRoot%\Temp` written by
+  SYSTEM; reports younger than one hour (those of the current uninstall) and `deR4Tizer.ecarte-*` folders are left and
+  documented; an audit list with a conditional or resource-attribute entry is never rewritten (audit of 2026-11-23,
+  A-6-4). (#306)
+- Interface: Settings page redone (finding T-15): section navigation with a short state per section, one section at a
+  time, one card per block, state banners (forwarding, learning, updates from the code in `maj.json`), a switch per
+  forwarding channel, input errors under the field, destructive actions set apart in red with their consequence,
+  exceptions from a previous version counted from `etat.json`; secrets never shown again ("saved" or "not set"); same
+  commands, fields and validations as before. (#305)
+- Security: the interface no longer applies the test data folder option (`--dossier`) when it runs with administrator
+  rights, so a non-elevated program can no longer make the elevated interface read its settings and data from a folder
+  of its choice (such as a network share); without elevation the option is accepted only on a local fixed drive, the
+  same rule as the elevated helper's command file (audit of #298, A298-3). (#304)
 - Correlation COR-R3 (new administrator account) now matches the created account and the account added to Administrators
   by SID when both are known, otherwise by exact name; it no longer matches on a substring ("adm" vs "admin2"), and it
   now fires for local accounts, whose group-membership event carries only the SID (audit of 2026-11-23, B-5-02; Kali
