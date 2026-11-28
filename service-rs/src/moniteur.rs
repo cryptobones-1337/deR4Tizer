@@ -483,17 +483,22 @@ impl Moniteur {
             }).unwrap();
         }
         // Serveurs DNS des cartes (phase 7, PR 7.1, DNS-002) : relevé toutes les 60 s, hors du verrou ; le premier relevé
-        // sert de référence, sans alerte ; une lecture impossible rend la collecte indisponible et garde la référence
+        // sert de référence, sans alerte ; une lecture impossible rend la collecte indisponible et garde la référence.
+        // Réglages du filtrage de domaines (filtrage_cartes) : comparés à l'origine enregistrée, et à celle du relevé
+        // précédent, car la remise des cartes efface le fichier juste après les avoir rendues
         {
             let p = partage.clone();
             std::thread::Builder::new().name("dns".into()).spawn(move || {
                 let mut precedent: Option<Vec<crate::dns_surveillance::CarteDns>> = None;
+                let mut origine_precedente: Vec<crate::filtrage_cartes::OrigineCarte> = Vec::new();
                 while !p.arret.load(Ordering::Relaxed) {
                     match crate::dns_surveillance::releve() {
                         Ok(cartes) => {
                             collectes::succes(Collecte::ConfigDns);
+                            let origine = crate::filtrage_cartes::lire_origine().unwrap_or_default();
+                            let filtrage: Vec<crate::filtrage_cartes::OrigineCarte> = origine.iter().chain(origine_precedente.iter()).cloned().collect();
                             if let Some(avant) = &precedent {
-                                for c in crate::dns_surveillance::changements_dns(avant, &cartes) {
+                                for c in crate::dns_surveillance::changements_dns(avant, &cartes, &filtrage) {
                                     match c {
                                         crate::dns_surveillance::Constat::Alerte(a) => p.alertes_externes.lock().unwrap().push(a),
                                         crate::dns_surveillance::Constat::Evenement(texte) => crate::siem::enregistrer(crate::siem::Evenement {
@@ -504,6 +509,7 @@ impl Moniteur {
                                 }
                             }
                             precedent = Some(cartes);
+                            origine_precedente = origine;
                         }
                         Err(e) => collectes::echec(Collecte::ConfigDns, &e),
                     }
@@ -922,6 +928,8 @@ impl Moniteur {
             ecoute_tcp: toutes.iter().filter(|c| c.etat == 2).map(|c| c.port_local).collect(),
             udp_dynamique: self.udp_dynamique,
             pid_service: std::process::id(),
+            // Adresses du poste, toutes cartes : ses propres diffusions relues par le journal ne sont pas venues d'Internet
+            propres: parefeu::adresses_du_poste(),
         };
         for a in self.journal_parefeu.lire(&|pid| noms.get(&pid).cloned().unwrap_or_default(), &contexte) {
             alertes_modifiees |= self.ajouter_alerte_brute(a, None);
