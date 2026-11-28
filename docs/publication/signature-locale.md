@@ -22,8 +22,9 @@ builds, the maintainer's computer signs. Decisions of the maintainer of 2026-11-
 1. Set the code version to the release number (`service-rs/Cargo.toml`, `service-rs/src/commun.rs`,
    `src/Commun.cs`) through a merged PR; the number must be strictly greater than any version already installed.
 2. Create and push the `vX.Y` tag on this commit of `main`. The "Publication" run builds and uploads the
-   "a-signer" artifact (kept 7 days). With no certificate in the CI, its "signer" job fails at the signature
-   check and nothing is published: this is expected.
+   "a-signer" artifact (kept 7 days). Its "signer" job waits for the approval required on the `publication`
+   environment (seen on v4.4): do not approve it, reject it or let it expire. Approved, it would fail at the signature
+   check, with no certificate in the CI, and publish nothing. The local script only needs the "compiler" job.
 3. On the computer, in the copy of the repository:
 
    ```powershell

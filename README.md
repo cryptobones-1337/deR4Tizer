@@ -84,7 +84,7 @@ rustup toolchain install stable-x86_64-pc-windows-msvc
 ### Install
 
 Download `deR4Tizer.msi` from the [releases page](https://github.com/cryptobones-1337/deR4Tizer/releases) (first
-signed release: v4.3, 2026-11-23) and open it. The service starts immediately; the interface starts on its own, without administrator rights, within the next few minutes (restart task), then at every sign-in; the installer does not start it. It is also in the Start menu. Installer license and texts in French and English. New versions are reported;
+signed release: v4.3, 2026-11-23; latest: v4.4, 2026-11-29) and open it. The service starts immediately; the interface starts on its own, without administrator rights, within the next few minutes (restart task), then at every sign-in; the installer does not start it. It is also in the Start menu. Installer license and texts in French and English. New versions are reported;
 automatic installation can be turned on in the settings (signed releases).
 
 Fleet deployment (GPO, Intune, IT provider): `msiexec /i deR4Tizer.msi /qn` (`LANCEMENT_SESSION=0`, kept across updates, to skip the scheduled task that restarts the interface and the logon
@@ -145,9 +145,9 @@ curl -H "Authorization: Bearer <token>" "http://127.0.0.1:8642/api/v1/alertes?ni
 > **Known limit.** On versions 4.2 and 4.3 already installed, automatic updates install nothing: the install script,
 > launched without a console, did not run (fixed by PR #26, included in the signed release v4.3). An installed 4.2 or 4.3 test build
 > therefore does not update itself: uninstall the test build first (`GARDER_DONNEES=1` keeps the data), then install the
-> signed v4.3 by hand (`msiexec /i deR4Tizer.msi`); automatic updates then work from that one onward. Uninstalling first
-> is a precaution: both carry version 4.3.0, and installing the signed package directly over a test build has not been
-> checked yet.
+> latest signed release by hand (`msiexec /i deR4Tizer.msi`); automatic updates then work from that one onward. Uninstalling first
+> is a precaution: installing a signed package directly over a test build has not been checked yet. A signed v4.3
+> already installed is not affected: it reports v4.4, and installs it on its own when automatic installation is on.
 
 Each `vX.Y` tag triggers the *Publication* workflow: tests, build, signing, hashes and `manifeste.json` attached to the
 GitHub release. Machines read this manifest once a day (`releases/latest/download/manifeste.json`); after a failed read
@@ -159,7 +159,7 @@ strict (known fields only, 64 KB at most, a single file: the MSI package) and is
 it is not signed. Automatic installation is off by default; when on, it installs a package only if its hash is the one
 in the manifest, if it is signed by one of the **keys pinned in the binary** (SHA-256 hashes of the public keys, repo
 variable `CLE_SIGNATURE`, passed to the build as `DER4TIZER_CLES_SIGNATURE`: the current key and the next one,
-comma-separated, to get through certificate renewal; v4.3 pins only the current key, the next one must be pinned in a
+comma-separated, to get through certificate renewal; v4.3 and v4.4 pin only the current key, the next one must be pinned in a
 release published before the certificate expires on 2027-11-17), with revocation checked, and if the **version read from the
 signed package** (`ProductVersion`, with deR4Tizer's `UpgradeCode`) is the one in the manifest and strictly newer than
 the installed version. Before any installation, the service also fetches the package of **its own version**, verified
@@ -210,9 +210,9 @@ Known, by design. Be aware before relying on it:
 - The "deR4Tizer capture" firewall rule allows all inbound to the service: it is necessary, because a rule blocking inbound TCP to the service also breaks capture (measured: 3 KB received in 20 s instead of 304 KB). The service listens on no network port, except the optional API, filtered by address and blocked on the Public profile.
 - IPv4 capture only for now; the country is that of the address-block holder (a CDN may appear in the United States).
 - Since v4.3 (2026-11-23), the released executables and MSI are signed (Certum). Builds installed by hand before it are unsigned: Windows shows "unknown publisher" for them and they do not update on their own. The service recognises its own files by their SHA-256 hash.
-- The license text shown by the v4.3 installer still says the binaries are not signed: wrong for v4.3, to be corrected in the next version.
-- v4.3 was published before the deferred D4-1 trials (maintainer's decision, 2026-11-23): restarting the interface in a Remote Desktop session and on fast user switching has not been exercised yet.
-- v4.3 was also published without an independent review: the reviews of 17 and 21 November 2026 and the audit of 23 November 2026 were done by Claude (another agent, without the development history), which does not meet the project's own condition (a person or organisation other than Claude); and without the planned trial of revocation checking once the certificate has expired (maintainer's decision, 2026-11-23).
+- The license text shown by the v4.3 installer says the binaries are not signed: wrong for v4.3, corrected in v4.4.
+- v4.3 and v4.4 were published before the deferred D4-1 trials (maintainer's decisions, 2026-11-23 and 2026-11-28): restarting the interface in a Remote Desktop session and on fast user switching has not been exercised yet.
+- v4.3 and v4.4 were also published without an independent review: the reviews of 17 and 21 November 2026, the audit of 23 November 2026 and the reviews of the PRs that went into v4.4 were done by Claude (another agent, without the development history), which does not meet the project's own condition (a person or organisation other than Claude); and without the planned trial of revocation checking once the certificate has expired (maintainer's decision, 2026-11-23).
 - deR4Tizer complements Microsoft Defender, it does not replace it: an administrator-level attacker can stop the service.
 - Data-theft detection relies on the identity of the program reading the files: it does not see code injection inside the browser. Launching a browser in remote-debugging mode (`--remote-debugging-port`, a common cookie-theft technique) is, however, flagged.
 - On a managed device (domain, Intune), or when that cannot be checked, the baseline is read-only; if the organisation does not enable file-system auditing, a badge signals that data theft is not monitored.
@@ -243,7 +243,8 @@ Known, by design. Be aware before relying on it:
 - Batch 3d was measured in a test VM with Microsoft Defender fully active (with and without the hardened baseline):
   the installed product is not detected (no exclusion, scan and quick scan with no detection, service intact). A
   signal, not proof on a real machine. Batch 3d was passed again on the signed v4.3 MSI before its release
-  (2026-11-23: all scenarios passed, no Defender detection).
+  (2026-11-23: all scenarios passed, no Defender detection). It has not been passed on the signed v4.4 MSI yet
+  (released on the maintainer's decision of 2026-11-28; to be done in the VM).
 - The interface has only been opened in the test VM (the screenshots above), never on a real production computer; the confirmation windows behind its buttons are not exercised by any scenario, and its decisions are tested separately.
 - Known software is not suspended when it touches a canary, and its alert is at Info level. Since 2026-11-21 this also requires that the program and its folders cannot be written by standard accounts and that it runs as SYSTEM or with administrator rights; a hollowed process started from such a binary keeps this status.
 - Canaries follow the real location of `Documents`, `Pictures` and `Desktop` (OneDrive folder backup, redirection to another local drive), read from the user's own registry while they are signed in. Outside the profile, only a folder on a local fixed drive (as seen by the service) and owned by the user is accepted; a canary that has more than one name (hard link) is neither audited nor watched. When the user is not signed in (registry not loaded), or the folder is redirected to a network share or a removable drive, the canary stays in the profile's default folder, so ransomware in the real folder is not caught by it (the refusal is logged; the health status shows "n placed out of m expected"). With OneDrive folder backup, canaries now sit in folders that OneDrive syncs: they may be uploaded to the user's OneDrive cloud storage and appear on the user's other devices, and OneDrive itself, running under the user's account, is suspended if it writes to or deletes a canary (Files On-Demand freeing space, sync conflict), which stops syncing until the user resumes it. None of this is tried in a VM yet (it needs a Microsoft account). The service now runs at normal priority, with heavy periodic work in background mode and the canary response above normal; the effect on the delay between the canary event and the suspension under load is not measured.

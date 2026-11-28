@@ -264,7 +264,7 @@ Wants to publish a malicious version that the computers would install.
   the binaries compiled with it); compilation by the CI ("a-signer" artifact), no signing in CI: the
   Certum key is in SimplySign and signing happens on the maintainer's computer (`signer-version.ps1` checks the hash
   of the artifact published by GitHub, the compiled key and the version); immutable releases enabled on the repository on
-  2026-11-23 (from the next version on; v4.3 stays modifiable: a compromised account could replace the
+  2026-11-23 (from v4.4 on; v4.3 stays modifiable: a compromised account could replace the
   MSI and the notes there, which a first manual installation would only see in the publisher's name, A-3-1); the
   "tags-version" ruleset active on tags (seen on 2026-10-22, content not verified); `main` protected (PR mandatory, no force push; mandatory CI checks
   removed while GitHub Actions was disabled, from 2026-10-22 to 2026-11-17, and not yet restored: the CI
@@ -283,19 +283,19 @@ Wants to publish a malicious version that the computers would install.
   `cargo build` with `--locked` in `ci.yml` and `publication.yml` (proof: local trial of a modified `Cargo.toml` without
   `Cargo.lock`, refused, see `docs/testing/baseline.md`; `publication.yml` only runs on a `v*` tag: its
   change has not yet gone through a real run). MSI built on the maintainer's computer. An unreachable revocation list makes the signature be refused (PR #12; proven by 3c in
-  Windows Sandbox, then in CI in run 44480286774 (PR #205, `cd36ee4`, 2026-11-19)). First signed version published: v4.3 (2026-11-23). The automatic update,
+  Windows Sandbox, then in CI in run 44480286774 (PR #205, `cd36ee4`, 2026-11-19)). First signed version published: v4.3 (2026-11-23), latest v4.4 (2026-11-29). The automatic update,
   inoperative in the test versions 4.2 and 4.3 installed by hand (fixed by PR #26, included in v4.3),
   only starts from the signed v4.3, toward a later version.
 - Choice of certificate: pinning relies on the public key. Certificate chosen by the maintainer on 2026-11-11:
   Certum Open Source, in the maintainer's name; its public key is pinned (`CLE_SIGNATURE`). Pinning would
   also accept a package signed by this same key for another project of the same holder (the `UpgradeCode` and the version
   remain checked). The certificate is valid until
-  2027-11-17. v4.3 pins only one key: the next one must be pinned in a version published before that date,
+  2027-11-17. v4.3 and v4.4 pin only one key: the next one must be pinned in a version published before that date,
   otherwise the computers will no longer be able to update themselves. SignPath Foundation (certificate in the foundation's name,
   possibly shared by several projects) and Azure Trusted Signing (key that would change at each renewal) were
   ruled out: they made pinning useless or impossible. The behavior of revocation with an expired certificate
-  and a timestamped signature was to be tried with the real certificate before any publication: not done, v4.3 published
-  before (departure decided by the maintainer, 2026-11-23). Risk: after 2027-11-17, if revocation of the old
+  and a timestamped signature was to be tried with the real certificate before any publication: not done, v4.3 and v4.4 published
+  before (departures decided by the maintainer, 2026-11-23 and 2026-11-28). Risk: after 2027-11-17, if revocation of the old
   certificate no longer answers, the rollback package, signed by it, would be refused, and no update would
   install any more (A-3-H1, to be verified in a VM).
 
