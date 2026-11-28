@@ -368,7 +368,7 @@ Create from the code and the reviews already done, without a full re-audit:
        results recorded in the capability matrix, deviations treated as defects.
      - Includes the tests postponed by decision D4-1 (maintainer decision, 2026-10-31): restart of the interface in a
        Remote Desktop session and on fast user switching. Condition lifted by the maintainer on 2026-11-23:
-       v4.3 released before these tests, deviation recorded (README, « Known limits »); the tests remain to be done.
+       v4.3 and v4.4 released before these tests, deviations recorded (2026-11-23 and 2026-11-28; README, « Known limits »); the tests remain to be done.
      - The credentials of the Kali VM appear nowhere in the repository, the logs or the published proofs;
        Claude Code does not type any password: access is through an SSH key that the maintainer sets up, or the
        maintainer runs the scenarios himself.
