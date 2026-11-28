@@ -46,7 +46,8 @@ impl Persistance {
         let marqueur = commun::dossier().join("demarrage-reference-rust");
         let apprentissage = sauvegarde.is_none() || !marqueur.exists();
         let _ = crate::commun::ecrire_fichier(&marqueur, commun::maintenant());
-        let reference = sauvegarde.unwrap_or_default().into_iter().map(|e| (e.cle.clone(), e)).collect();
+        // Masquée à la lecture : jamais réécrite non masquée, même recopiée par un relevé incomplet (revue de #328, S328-03)
+        let reference = reference_relue(sauvegarde.unwrap_or_default(), cle_empreintes().neuve);
         Persistance { reference, apprentissage, entrees: Vec::new(), incomplet: false, attente_taches: HashMap::new(), tours_taches: 0, bloque_depuis: None, en_attente: Default::default() }
     }
 
@@ -64,11 +65,7 @@ impl Persistance {
         self.bloque_depuis = if hors_delai { self.bloque_depuis.or(Some(std::time::Instant::now())) } else { None };
         self.incomplet = garder_taches_non_vues(&self.reference, &mut releve);
         for e in releve.iter_mut() {
-            // Détection et cible sur la commande non masquée (audit de #324, S324-03)
-            e.cible = cible(e.commande_pour_analyse());
-            // Cible absolue seulement : un nom relatif non résolu serait cherché dans le dossier courant du service
-            e.signataire = if !Path::new(&e.cible).is_absolute() || !Path::new(&e.cible).exists() { "?".into() } else { signataire(&e.cible) };
-            e.remarque = evaluer(e);
+            evaluer_entree(e, signataire);
         }
         let (alertes, modifie) = comparer(&self.reference, &mut releve, self.apprentissage, &mut self.en_attente);
         self.reference = releve.iter().map(|e| (e.cle.clone(), e.clone())).collect();
@@ -82,6 +79,34 @@ impl Persistance {
         self.apprentissage = false;
         alertes
     }
+}
+
+/// Référence relue de demarrage.json (pure, testée ; revue de #328, S328-03) : commande et cible masquées à la lecture (une
+/// référence écrite non masquée avant la revue de #324 ne l'est plus en mémoire, ni réécrite telle quelle par un relevé
+/// des tâches incomplet) ; clé des empreintes neuve : les empreintes relues, calculées avec une autre clé, sont oubliées
+/// (enregistrées sans alerte au premier relevé)
+pub(crate) fn reference_relue(entrees: Vec<EntreeDemarrage>, cle_neuve: bool) -> HashMap<String, EntreeDemarrage> {
+    entrees.into_iter().map(|mut e| {
+        e.commande = commun::masquer_secrets(&e.commande);
+        e.cible = commun::masquer_secrets(&e.cible);
+        if cle_neuve {
+            e.empreinte.clear();
+        }
+        (e.cle.clone(), e)
+    }).collect()
+}
+
+/// Cible, signataire et remarques d'une entrée du relevé (testée). Lus sur la commande et la cible non masquées (audit de
+/// #324, S324-03) ; la cible publiée (demarrage.json, `chemin` et `processus` des alertes PER) est masquée, la cible non
+/// masquée reste en mémoire (revue de #328, S328-01)
+pub(crate) fn evaluer_entree(e: &mut EntreeDemarrage, signataire: &mut dyn FnMut(&str) -> String) {
+    let brute = cible(e.commande_pour_analyse());
+    // Cible absolue seulement : un nom relatif non résolu serait cherché dans le dossier courant du service
+    e.signataire = if !Path::new(&brute).is_absolute() || !Path::new(&brute).exists() { "?".into() } else { signataire(&brute) };
+    let publiee = commun::masquer_secrets(&brute);
+    e.cible_analysee = (publiee != brute).then_some(brute);
+    e.cible = publiee;
+    e.remarque = evaluer(e);
 }
 
 /// Décision pure (testée, PER-001 et PER-002) : compare un relevé, déjà évalué (cible, signataire, remarque), à la
@@ -101,7 +126,8 @@ pub(crate) fn comparer(reference: &HashMap<String, EntreeDemarrage>, releve: &mu
                 e.depuis = ancienne.depuis.clone();
                 // Texte publié différent sans changement de commande (référence écrite non masquée avant la revue de
                 // #324, A324-6) : réécrite, sans alerte
-                if ancienne.signataire != e.signataire || ancienne.remarque != e.remarque || ancienne.commande != e.commande {
+                if ancienne.signataire != e.signataire || ancienne.remarque != e.remarque || ancienne.commande != e.commande
+                    || ancienne.empreinte != e.empreinte || ancienne.cible != e.cible {
                     modifie = true;
                 }
                 if commande_changee(ancienne, e) {
@@ -134,16 +160,29 @@ pub(crate) fn comparer(reference: &HashMap<String, EntreeDemarrage>, releve: &mu
     (alertes, modifie)
 }
 
-/// La commande d'une entrée a-t-elle changé depuis la référence (pure, testée ; revue de #324, A324-6) ? Les deux en
-/// mémoire avec leur copie non masquée : comparées non masquées (un changement du seul secret se voit). Sinon (référence
-/// lue dans demarrage.json, masquée), comparées masquées ; une référence écrite avant cette version, non masquée, est
-/// masquée pour la comparaison (aucune vague de « MODIFIÉ » à la mise à jour). Limite : après un redémarrage du service,
-/// un changement du seul secret ne se voit pas
+/// La commande d'une entrée a-t-elle changé depuis la référence (pure, testée ; revue de #324, A324-6, et de #328, D2 et
+/// D5) ? Deux empreintes à clé : comparées seules (un changement à l'intérieur d'une zone masquée, secret ou
+/// sous-expression, se voit, même après un redémarrage). Référence sans empreinte (écrite avant cette version, ou clé
+/// neuve) : une commande tronquée ne se compare pas (texte coupé ailleurs selon les règles du masquage : enregistrée sans
+/// alerte) ; sinon comparaison des textes masqués, la référence remasquée (aucune vague de « MODIFIÉ » à la mise à jour)
 pub(crate) fn commande_changee(ancienne: &EntreeDemarrage, e: &EntreeDemarrage) -> bool {
-    match (&ancienne.commande_analysee, &e.commande_analysee) {
-        (Some(a), Some(b)) => a != b,
-        _ => ancienne.commande != e.commande && commun::masquer_secrets(&ancienne.commande) != e.commande,
+    if !ancienne.empreinte.is_empty() && !e.empreinte.is_empty() {
+        return ancienne.empreinte != e.empreinte;
     }
+    if ancienne.commande.contains(DEBUT_MARQUE_TRONQUEE) || e.commande.contains(DEBUT_MARQUE_TRONQUEE) {
+        return false;
+    }
+    ancienne.commande != e.commande && commun::masquer_secrets(&ancienne.commande) != e.commande
+}
+
+/// Remarque d'une entrée dont une zone masquée contient un métacaractère de cmd : le texte publié peut cacher une commande
+/// exécutée (`set A_TOKEN='x & autre.exe'` : le guillemet simple ne protège rien pour cmd ; revue de #328, S328-02)
+pub(crate) const REMARQUE_ZONE_MASQUEE: &str = "valeur masquée contenant un métacaractère de cmd";
+
+/// Une zone masquée contient-elle `&`, `|`, `<`, `>` ou `^` (pure) ? Le masquage ne fait que remplacer des zones par `***` :
+/// un métacaractère de moins dans le texte publié que dans la commande vient d'une zone masquée
+fn zone_masquee_avec_metacaractere(brute: &str, publiee: &str) -> bool {
+    ['&', '|', '<', '>', '^'].iter().any(|m| brute.matches(*m).count() > publiee.matches(*m).count())
 }
 
 pub(crate) fn alerter(e: &EntreeDemarrage, quoi: &str) -> Alerte {
@@ -197,7 +236,9 @@ pub(crate) fn evaluer(e: &EntreeDemarrage) -> String {
     let mut r = Vec::new();
     // Commande non masquée : une tâche longue publie sa commande secrets masqués (audit de #324, S324-03)
     let commande = e.commande_pour_analyse();
-    let exe = Path::new(&e.cible).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    // Cible non masquée (revue de #328, S328-01)
+    let cible = e.cible_pour_analyse();
+    let exe = Path::new(cible).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
     let tache_windows = e.categorie == "Tâche planifiée" && e.nom.to_lowercase().starts_with(r"\microsoft\windows\");
     let nettoyage = e.categorie.starts_with("RunOnce") && nettoyage_onedrive(commande);
     if INTERPRETEURS.contains(&exe.as_str()) && !tache_windows && !nettoyage {
@@ -209,7 +250,7 @@ pub(crate) fn evaluer(e: &EntreeDemarrage) -> String {
     if let Some(s) = crate::processus::suspicion(commande) {
         r.push(s.to_string());
     }
-    if dossier_suspect().is_match(&e.cible) {
+    if dossier_suspect().is_match(cible) {
         r.push("dossier suspect".into());
     }
     if matches!(e.categorie.as_str(), "IFEO" | "AppInit" | "WMI") {
@@ -224,10 +265,13 @@ pub(crate) fn evaluer(e: &EntreeDemarrage) -> String {
     if e.categorie == "Tâche planifiée" && commande.contains(MARQUE_TRONQUEE) {
         r.push("commande tronquée".into());
     }
+    if e.commande_analysee.is_some() && zone_masquee_avec_metacaractere(commande, &e.commande) {
+        r.push(REMARQUE_ZONE_MASQUEE.into());
+    }
     // Tâche COM hors Windows dont le serveur n'est pas enregistré pour la machine, ou dont le fichier manque :
     // cas du détournement COM par le profil d'un utilisateur (HKCU, non lu ici), signalé plutôt que tu
     // Préfixe « COM » seul (pas le format exact) : un ClassId mal formé ne doit pas faire taire la remarque
-    if !tache_windows && e.categorie == "Tâche planifiée" && commande.starts_with("COM ") && !Path::new(&e.cible).is_file() {
+    if !tache_windows && e.categorie == "Tâche planifiée" && commande.starts_with("COM ") && !Path::new(cible).is_file() {
         r.push("serveur COM non enregistré pour la machine".into());
     }
     r.join(", ")
@@ -277,12 +321,17 @@ pub fn cible(commande: &str) -> String {
     if bas.starts_with(r"system32\") || bas.starts_with(r"syswow64\") {
         c = format!(r"{windows}\{c}");
     }
+    // Plusieurs mots seulement pour un chemin de lecteur ou réseau (`C:\Program Files\…\x.exe`) : sinon le motif
+    // avalait les blancs jusqu'à une extension plus loin, secrets compris (`cmd /c set A_TOKEN=x& C:\app.exe` ; revue de
+    // #328, S328-01), et la cible est le premier mot
+    let chemin_de_lecteur = c.starts_with(r"\\") || (c.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && c.get(1..3) == Some(r":\"));
     let mut chemin = if let Some(r) = c.strip_prefix('"') {
         r.split('"').next().unwrap_or("").to_string()
-    } else if let Some(m) = motif.captures(&c) {
+    } else if let Some(m) = motif.captures(&c).filter(|_| chemin_de_lecteur) {
         m[1].to_string()
     } else {
-        c.split(' ').next().unwrap_or("").to_string()
+        let premier = c.split(char::is_whitespace).next().unwrap_or("");
+        motif.captures(premier).map(|m| m[1].to_string()).unwrap_or_else(|| premier.to_string())
     };
     if !chemin.is_empty() && !Path::new(&chemin).is_absolute() {
         // Comme Windows : dossier système puis dossiers du PATH
@@ -420,11 +469,12 @@ pub(crate) fn ajouter(l: &mut Vec<EntreeDemarrage>, categorie: &str, nom: &str, 
     let brute = commande.trim();
     let publiee = commun::masquer_secrets(brute);
     let analysee = (publiee != brute).then(|| brute.to_string());
-    ajouter_publiee(l, categorie, nom, publiee, analysee);
+    ajouter_publiee(l, categorie, nom, publiee, analysee, empreinte_commande(brute));
 }
 
-/// Entrée dont la commande est déjà prête à publier (`commande_bornee`) et sa copie non masquée pour la détection
-fn ajouter_publiee(l: &mut Vec<EntreeDemarrage>, categorie: &str, nom: &str, publiee: String, analysee: Option<String>) {
+/// Entrée dont la commande est déjà prête à publier (`commande_bornee`), sa copie non masquée pour la détection et
+/// l'empreinte à clé de la commande entière
+fn ajouter_publiee(l: &mut Vec<EntreeDemarrage>, categorie: &str, nom: &str, publiee: String, analysee: Option<String>, empreinte: String) {
     if publiee.trim().is_empty() {
         return;
     }
@@ -434,6 +484,7 @@ fn ajouter_publiee(l: &mut Vec<EntreeDemarrage>, categorie: &str, nom: &str, pub
         nom: nom.into(),
         commande: publiee.trim().into(),
         commande_analysee: analysee,
+        empreinte,
         ..Default::default()
     });
 }
@@ -745,7 +796,7 @@ pub(crate) fn plafonner_nouvelles_taches(reference: &HashMap<String, EntreeDemar
     ajouter_anomalie(releve, r"\(relevé des tâches : nouvelles tâches plafonnées)", "nouvelles tâches au-delà du plafond par relevé, relevées aux suivants");
 }
 
-fn anomalie_incomplet(quoi: &str) -> (String, String) {
+pub(crate) fn anomalie_incomplet(quoi: &str) -> (String, String) {
     (format!(r"{PREFIXE_INCOMPLET}{quoi})"), "relevé incomplet".to_string())
 }
 
@@ -796,8 +847,11 @@ pub(crate) enum ActionTache {
 /// Commande d'une tâche sans action exécutable reconnue, jugée suspecte
 const ACTION_NON_RECONNUE: &str = "(action non reconnue)";
 
-/// Dans une commande tronquée : l'empreinte de la commande entière la suit, pour qu'un changement au-delà de la borne se voie (relecture de #106, R2)
-const MARQUE_TRONQUEE: &str = " [tronquée, sha256 ";
+/// Dans une commande tronquée : l'empreinte de la commande entière la suit, pour qu'un changement au-delà de la borne se voie (relecture de #106, R2).
+/// Empreinte à clé (HMAC-SHA256) depuis la revue de #328 (D2) : le SHA-256 nu d'une commande à secret était un oracle hors ligne
+const MARQUE_TRONQUEE: &str = " [tronquée, hmac-sha256 ";
+/// Début commun à la marque d'avant (« sha256 ») et à celle-ci : une commande tronquée se compare par son empreinte seule (D5)
+const DEBUT_MARQUE_TRONQUEE: &str = " [tronquée, ";
 
 /// Commande d'une tâche bornée (pure, testée), toujours secrets masqués (revue de #324, A324-6 : sous la borne aussi,
 /// avec sa copie non masquée pour la détection si le masquage a changé quelque chose). Tronquée : la partie gardée est
@@ -807,17 +861,92 @@ const MARQUE_TRONQUEE: &str = " [tronquée, sha256 ";
 /// Rend aussi, tronquée, la même commande bornée NON masquée, que lit la détection (audit de #324, S324-03 :
 /// `EntreeDemarrage::commande_analysee`, jamais écrite)
 pub(crate) fn commande_bornee(s: &str) -> (String, Option<String>) {
-    use sha2::{Digest, Sha256};
     if s.chars().count() <= MAX_COMMANDE_TACHE {
         let publiee = commun::masquer_secrets(s);
         let analysee = (publiee != s).then(|| s.to_string());
         return (publiee, analysee);
     }
-    let empreinte: String = Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-    let marque = format!("{MARQUE_TRONQUEE}{empreinte}]");
+    let marque = format!("{MARQUE_TRONQUEE}{}]", empreinte_commande(s));
     let publiee: String = commun::masquer_secrets(s).chars().take(MAX_COMMANDE_TACHE).collect();
     let analysee: String = s.chars().take(MAX_COMMANDE_TACHE).collect();
     (format!("{publiee}{marque}"), Some(format!("{analysee}{marque}")))
+}
+
+/// Clé des empreintes de commandes (revue de #328, D2, A324-8) : 32 octets aléatoires créés par le service, dans un
+/// fichier du dossier de données réservé à SYSTEM (propriétaire SYSTEM, seule entrée de droits, sans héritage : les
+/// comptes lecteurs, qui lisent le dossier, ne le lisent pas ; la réinitialisation des droits du dossier garde ce fichier
+/// tel quel). `neuve` : créée à ce démarrage (absente, illisible, mal formée ou aux droits changés) : les empreintes
+/// relues sont oubliées. `octets` absent (générateur en échec) : aucune empreinte, comparaison des textes masqués
+pub(crate) struct CleEmpreintes {
+    octets: Option<[u8; 32]>,
+    pub(crate) neuve: bool,
+}
+
+#[cfg(not(test))]
+const FICHIER_CLE_EMPREINTES: &str = "cle-empreintes.txt";
+
+pub(crate) fn cle_empreintes() -> &'static CleEmpreintes {
+    static CLE: OnceLock<CleEmpreintes> = OnceLock::new();
+    CLE.get_or_init(charger_cle_empreintes)
+}
+
+/// Essais : clé fixe, jamais de fichier
+#[cfg(test)]
+fn charger_cle_empreintes() -> CleEmpreintes {
+    CleEmpreintes { octets: Some([0x5a; 32]), neuve: false }
+}
+
+#[cfg(not(test))]
+fn charger_cle_empreintes() -> CleEmpreintes {
+    use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
+    let f = commun::dossier().join(FICHIER_CLE_EMPREINTES);
+    if let Some(t) = commun::lire_fichier(&f) {
+        match (cle_depuis_hex(t.trim()), droits_cle(&f)) {
+            (Some(o), Ok(())) => return CleEmpreintes { octets: Some(o), neuve: false },
+            (_, Err(e)) => commun::journal(&format!("persistance : droits de la clé des empreintes changés ({e}), nouvelle clé")),
+            (None, _) => commun::journal("persistance : clé des empreintes mal formée, nouvelle clé"),
+        }
+    }
+    let mut o = [0u8; 32];
+    let ok = unsafe { BCryptGenRandom(BCRYPT_ALG_HANDLE::default(), &mut o, BCRYPT_USE_SYSTEM_PREFERRED_RNG).is_ok() };
+    if !ok || o.iter().all(|&b| b == 0) {
+        commun::journal("persistance : générateur aléatoire de Windows en échec, aucune empreinte des commandes");
+        return CleEmpreintes { octets: None, neuve: true };
+    }
+    let hex: String = o.iter().map(|b| format!("{b:02x}")).collect();
+    // En service : propriétaire SYSTEM, accès à SYSTEM seul ; en mode console (essais manuels), le propriétaire ne peut pas être SYSTEM
+    let sddl = if natif::est_systeme() { "O:SYD:P(A;;FA;;;SY)" } else { "D:P(A;;FA;;;SY)(A;;FA;;;BA)" };
+    if let Err(e) = natif::ecrire_fichier_protege(&f, hex.as_bytes(), sddl).and_then(|_| droits_cle(&f)) {
+        // Clé gardée en mémoire seulement : à chaque démarrage une clé neuve, les empreintes relues oubliées (sans alerte)
+        commun::journal(&format!("persistance : clé des empreintes non écrite ({e}), gardée en mémoire"));
+    }
+    CleEmpreintes { octets: Some(o), neuve: true }
+}
+
+/// Droits de la clé relus : SYSTEM seul (en service ; en mode console, le propriétaire est l'utilisateur)
+#[cfg(not(test))]
+fn droits_cle(f: &Path) -> Result<(), String> {
+    if !natif::est_systeme() {
+        return Ok(());
+    }
+    crate::protection::verifier(f, &[crate::protection::SID_SYSTEME], &[])
+}
+
+/// Clé relue : 64 caractères hexadécimaux, pas tous nuls (pure, testée)
+pub(crate) fn cle_depuis_hex(t: &str) -> Option<[u8; 32]> {
+    if t.len() != 64 || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut o = [0u8; 32];
+    for (i, b) in o.iter_mut().enumerate() {
+        *b = u8::from_str_radix(t.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    o.iter().any(|&b| b != 0).then_some(o)
+}
+
+/// Empreinte à clé (HMAC-SHA256, hexadécimal) d'une commande entière non masquée ; vide sans clé
+pub(crate) fn empreinte_commande(brute: &str) -> String {
+    cle_empreintes().octets.map(|k| commun::hmac_sha256(&k, brute.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()).unwrap_or_default()
 }
 
 /// Entrée d'une anomalie, reconnue à son indicateur, jamais à son texte
@@ -839,8 +968,9 @@ pub(crate) fn entrees_de_tache(l: &mut Vec<EntreeDemarrage>, chemin: &str, activ
         let nom = if i == 0 { base.clone() } else { format!("{base} : action {}", i + 1) };
         match a {
             ActionTache::Exec(p, args) => {
-                let (publiee, analysee) = commande_bornee(format!("{p} {args}").trim());
-                ajouter_publiee(l, "Tâche planifiée", &nom, publiee, analysee);
+                let entiere = format!("{p} {args}");
+                let (publiee, analysee) = commande_bornee(entiere.trim());
+                ajouter_publiee(l, "Tâche planifiée", &nom, publiee, analysee, empreinte_commande(entiere.trim()));
             }
             ActionTache::Com(id) => ajouter(l, "Tâche planifiée", &nom, &commande_com(id)),
             // Vient de la tâche, donc dans la file des nouvelles tâches, pas une anomalie du service (audit de #106, S106-21)

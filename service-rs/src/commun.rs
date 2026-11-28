@@ -162,12 +162,26 @@ pub struct EntreeDemarrage {
     /// NON masquée (audit de #324, S324-03 : la détection lit la ligne non masquée). Jamais écrite ni publiée
     #[serde(skip)]
     pub commande_analysee: Option<String>,
+    /// Empreinte à clé (HMAC-SHA256, clé locale réservée à SYSTEM) de la commande entière NON masquée : un changement à
+    /// l'intérieur d'une zone masquée se voit encore après un redémarrage, sans que le fichier serve d'oracle hors ligne
+    /// (revue de #328, D2, A324-8). Vide : référence écrite avant cette version, enregistrée au premier relevé
+    #[serde(deserialize_with = "nul_vide", skip_serializing_if = "String::is_empty")]
+    pub empreinte: String,
+    /// Cible lue par la signature et les remarques quand `cible` (publiée) a été masquée (revue de #328, S328-01). Jamais
+    /// écrite ni publiée
+    #[serde(skip)]
+    pub cible_analysee: Option<String>,
 }
 
 impl EntreeDemarrage {
     /// Commande que lit la détection (cible, remarques) : jamais la copie masquée
     pub fn commande_pour_analyse(&self) -> &str {
         self.commande_analysee.as_deref().unwrap_or(&self.commande)
+    }
+
+    /// Cible que lisent la signature et les remarques : jamais la copie masquée
+    pub fn cible_pour_analyse(&self) -> &str {
+        self.cible_analysee.as_deref().unwrap_or(&self.cible)
     }
 }
 
@@ -1630,8 +1644,7 @@ fn masquer_groupe(s: &str, r: &regex::Regex, garder: &dyn Fn(&str) -> bool) -> S
 }
 
 /// Mots d'une ligne de commande, en octets (début, fin), séparés par des blancs ; un mot entre guillemets doubles (où qu'ils
-/// s'ouvrent) ou simples (ouverts en début de mot, après « : », « = », « ( » ou « , », ou collés à une option : `-p'x y'`,
-/// revue de #324, A324-7) garde ses blancs. Un guillemet jamais fermé s'arrête à la fin de la ligne (A324-7) : le mot
+/// s'ouvrent) ou simples (`ouvre_guillemet`) garde ses blancs. Un guillemet jamais fermé s'arrête à la fin de la ligne (A324-7) : le mot
 /// court jusque-là, entier dans le masque, et la ligne suivante est lue pour elle-même. Une virgule qui suit un guillemet
 /// fermant sépare deux mots (tableau PowerShell `@('/p','x')`, revue de #269) ; une virgule dans un mot nu (`/p pa,ss`)
 /// ne sépare rien
@@ -1671,8 +1684,7 @@ fn mots_de_commande(s: &str) -> Vec<(usize, usize)> {
             }
             None => {
                 let d = *debut.get_or_insert(i);
-                let option = s.as_bytes().get(d) == Some(&b'-') && precedent.is_some_and(|p| p.is_ascii_alphanumeric());
-                if c == '"' || (c == '\'' && (d == i || option || matches!(precedent, Some(':' | '=' | '(' | ',')))) {
+                if ouvre_guillemet(s.get(d..).unwrap_or(""), i - d, c, precedent) {
                     guillemet = Some(c);
                 }
             }
@@ -1683,6 +1695,33 @@ fn mots_de_commande(s: &str) -> Vec<(usize, usize)> {
         mots.push((d, s.len()));
     }
     mots
+}
+
+/// Le caractère `c`, à l'octet `i` du mot `mot` (hors guillemets) et précédé de `precedent`, ouvre-t-il un guillemet ? Un
+/// guillemet double, où qu'il soit ; un simple en début de mot, après « : », « = », « ( » ou « , », ou collé à une option
+/// courte qui prend sa valeur collée (`-p'x y'` de mysql, 7-Zip, sshpass, `-P'…'` de sqlcmd, `-u'…'` de curl ; revue de
+/// #324, A324-7). Jamais après une lettre ailleurs (revue de #328, D1 : `O'Brien`, `-m'it`, `d'Arc` ouvraient un
+/// guillemet jusqu'à la fin de la ligne, qui avalait les secrets suivants)
+fn ouvre_guillemet(mot: &str, i: usize, c: char, precedent: Option<char>) -> bool {
+    let o = mot.as_bytes();
+    let colle = i == 2 && o.first() == Some(&b'-') && matches!(o.get(1), Some(b'p' | b'P' | b'u'));
+    c == '"' || (c == '\'' && (i == 0 || colle || matches!(precedent, Some(':' | '=' | '(' | ','))))
+}
+
+/// Octet du guillemet qui reste ouvert à la fin du mot `t` (mêmes règles que `mots_de_commande`), s'il y en a un : son
+/// contenu est relu comme une ligne (revue de #328, D1 et D3)
+fn guillemet_non_ferme(t: &str) -> Option<usize> {
+    let (mut ouvert, mut precedent): (Option<(usize, char)>, Option<char>) = (None, None);
+    for (i, c) in t.char_indices() {
+        match ouvert {
+            Some((_, q)) if c == q => ouvert = None,
+            Some(_) => {}
+            None if ouvre_guillemet(t, i, c, precedent) => ouvert = Some((i, c)),
+            None => {}
+        }
+        precedent = Some(c);
+    }
+    ouvert.map(|(i, _)| i)
 }
 
 /// Partie utile d'un mot, en octets (début, fin) : sans `@(` ou `(` de tête, sans `)`, `,` ou `;` de fin, ni les guillemets
@@ -1867,6 +1906,13 @@ fn masquer_mots(s: &str, profondeur: u8, herites: &[String]) -> String {
                         let m = masquer_mots(dedans, profondeur + 1, &contextes[k]);
                         (m != dedans).then(|| format!("{q}{m}{}", if ferme { q.to_string() } else { String::new() }))
                     }
+                    // Guillemet ouvert au milieu du mot et jamais fermé (`--name="abc -Password x`) : son contenu, jusqu'à
+                    // la fin de la ligne, est relu comme une ligne (revue de #328, D1 et D3)
+                    None if profondeur < 3 => guillemet_non_ferme(t).and_then(|o| {
+                        let (tete, dedans) = (t.get(..=o).unwrap_or(""), t.get(o + 1..).unwrap_or(""));
+                        let m = masquer_mots(dedans, profondeur + 1, &contextes[k]);
+                        (m != dedans).then(|| format!("{tete}{m}"))
+                    }),
                     _ => None,
                 }
             }
@@ -1911,6 +1957,28 @@ fn masquer_urls(s: &str) -> String {
     }
     sortie.push_str(reste);
     sortie
+}
+
+/// HMAC-SHA256 (RFC 2104) sur le SHA-256 déjà utilisé par le service, sans dépendance ajoutée (pur, testé sur les
+/// vecteurs de la RFC 4231 ; revue de #328, D2)
+pub fn hmac_sha256(cle: &[u8], message: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut k = [0u8; 64];
+    if cle.len() > 64 {
+        k[..32].copy_from_slice(&Sha256::digest(cle));
+    } else {
+        k[..cle.len()].copy_from_slice(cle);
+    }
+    let mut interne = Sha256::new();
+    interne.update(k.map(|b| b ^ 0x36));
+    interne.update(message);
+    let i = interne.finalize();
+    let mut externe = Sha256::new();
+    externe.update(k.map(|b| b ^ 0x5c));
+    externe.update(&i);
+    let mut o = [0u8; 32];
+    o.copy_from_slice(&externe.finalize());
+    o
 }
 
 /// Sortie d'un outil lancé par le service (stderr, stdout), telle qu'elle est journalisée ou rendue en erreur (pur, testé ;

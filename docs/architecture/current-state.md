@@ -69,8 +69,9 @@ read access. Main content:
 | `ecartes\` | Items owned by another account set aside at start (never read). |
 | `maj\`, `maj.json` | Downloaded manifest, installation logs, `echec.txt`, update state. |
 | `secrets\`, `api-jeton.txt`, `notifications.json` | Escalation secrets and API token (own rights, administrators). |
+| `cle-empreintes.txt` | Key of the autostart command fingerprints (HMAC-SHA256 of `demarrage.json`): owner SYSTEM, SYSTEM only, no inheritance. |
 | `baseline.json`, `baseline-sauvegarde.json`, `sauvegardes\` | Applied baseline and previous values. |
-| `leurres.json`, `leurres-noms.json`, `demarrage.json`, `executables.json`, `extensions*.json`, `parefeu.json` | State of the monitors (`demarrage.json`: autostart commands with secrets masked). |
+| `leurres.json`, `leurres-noms.json`, `demarrage.json`, `executables.json`, `extensions*.json`, `parefeu.json` | State of the monitors (`demarrage.json`: autostart commands and targets with secrets masked, keyed fingerprint `Empreinte` of each unmasked command). |
 
 Working folder of the update: `%ProgramFiles%\deR4Tizer\maj`, restricted to SYSTEM.
 
