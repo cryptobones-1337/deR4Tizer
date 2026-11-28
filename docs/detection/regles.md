@@ -141,13 +141,6 @@ experimental modules.
   Tracker, domain lists); it is the most direct sign of an active infection.
 - **Telemetry**: TCP connection table, loaded threat lists; DNS log to link a domain.
 - **If it is missing**: unreadable table: no connection seen; empty or absent lists: the rule stays silent.
-- **Reserved networks**: list entries in private or reserved IPv4 space (the "bogons" that FireHOL level 1 publishes:
-  RFC 1918, CGNAT, loopback, link-local, 192.0.0.0/24, the RFC 5737 documentation ranges 192.0.2.0/24,
-  198.51.100.0/24 and 203.0.113.0/24, the RFC 2544 benchmarking range 198.18.0.0/15, multicast and reserved) are
-  never loaded, and an address in that space is never looked up. One table serves both this filter and the
-  "public address" test of the other rules (`parefeu::RESERVES_V4`). Before the fix of the false positives found in a
-  real alert export (2026-11), the three documentation ranges were missing from the list filter and from the public
-  address test: a connection to `192.0.2.1:445` was raised as a known threat (FireHOL level 1).
 - **Level**: Critical. May trigger automatic blocking (level 3 of `docs/reponse/politique.md`).
 - **Expected false positives**: shared address (shared hosting) added to a list; outdated list. False positives measured in a VM (`mesure` scenario, 22 min of synthetic activity, service in learning mode): none; no threat list is loaded in the VM. The
   measurement underestimates them: new account, few programs, local connections only.
@@ -242,25 +235,27 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
 - **ATT&CK** : T1133 External remote services.
 - **Code**: `parefeu.rs` (firewall log, "PC EXPOSÉ À INTERNET : paquet entrant …").
 - **Rationale**: an incoming packet from a public address, especially an accepted one, shows an exposed PC.
-- **Telemetry**: `pfirewall.log` (Windows firewall packet logging); addresses of all the machine's adapters
-  (`GetAdaptersAddresses`, read at each pass).
+- **Telemetry**: `pfirewall.log` (Windows firewall packet logging, source and destination address of each packet);
+  addresses of all the machine's adapters with their on-link prefix length (`GetAdaptersAddresses`, read at each pass).
 - **If it is missing**: firewall log disabled or unreadable: the rule stays silent. Adapter addresses unreadable: no
-  source is set aside as the machine's own (the rule keeps alerting).
-- **Source from the Internet** (`parefeu::source_internet`, pure): a public address (`parefeu::publique`: not private,
-  not reserved, not in the RFC 5737 documentation ranges nor the RFC 2544 benchmarking range, see RES-001) that is
-  not one of the machine's own addresses (any adapter, any range). Before the fix of the false positives found in a
-  real alert export (2026-11), the documentation and benchmarking ranges counted as public, and the machine's own
-  broadcasts (NetBIOS 137/138, mDNS 5353, game discovery) on an internal virtual switch addressed in 198.51.100.0/24
-  were raised as accepted packets from the Internet (Critical).
+  packet is set aside as the machine's own broadcast (the rule keeps alerting).
+- **Machine's own broadcasts** (`parefeu::diffusion_du_poste`, pure): a packet whose source is one of the machine's
+  addresses (any adapter, any range) **and** whose destination is a broadcast (255.255.255.255, or the directed
+  broadcast of that address's on-link subnet, computed from the prefix read on the adapter; none for /31 and /32) or a
+  multicast address (224.0.0.0/4, ff00::/8) is the machine's own NetBIOS, mDNS or game-discovery traffic read back by
+  the firewall log: no alert. A unicast packet whose source is one of the machine's addresses still alerts, and so does
+  a broadcast from any other source. Before this fix (false positive found in a real alert export, 2026-11), the
+  machine's own broadcasts on an internal virtual switch addressed in a range the service counts as public were raised
+  as accepted packets from the Internet (Critical).
 - **Level**: Critical if the packet is accepted, Alert if it is blocked. One alert per source, port and action within
   24 h.
 - **Expected false positives**: router in DMZ or intended port forwarding (also pointed out by the UX review).
 - **Tests**: `res_005_positif` (packet to a listening port; echo request), `res_005_negatif` (reply to an ephemeral
   port; UDP reply; echo reply), on `parefeu::exposition_reelle`; existing, from the log to the alert:
   `exposition_reelle_sans_faux_positifs`, `exposition_udp_reponse_reconnue_par_le_flux`,
-  `exposition_paquet_bloque_reponse_a_un_flux`; `publique_ecarte_documentation_et_essais`,
-  `res005_source_adresse_du_poste`, `res005_journal_sans_les_diffusions_du_poste` (the machine's broadcasts: no
-  alert; a real public source to a fixed port: Critical alert kept). False positives measured in a VM (`mesure` scenario, 22 min of synthetic activity, service in learning mode): none; the VM is not exposed to the Internet. The
+  `exposition_paquet_bloque_reponse_a_un_flux`; `res005_diffusion_dirigee`, `res005_diffusion_du_poste`,
+  `res005_journal_sans_les_diffusions_du_poste` (the machine's broadcasts and multicast: no alert; its own address in
+  unicast, and another source to the broadcast: Critical alert kept). False positives measured in a VM (`mesure` scenario, 22 min of synthetic activity, service in learning mode): none; the VM is not exposed to the Internet. The
   measurement underestimates them: new account, few programs, local connections only.
 
 ### RES-006 : new port open and listening on the network
@@ -324,15 +319,16 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   every 60 s, outside the monitor lock; the first inventory serves as the reference, without an alert.
 - **Decision** (`changements_dns(avant, apres, filtrage)`, pure; only the adapters whose DNS servers change are examined):
   - the change made by deR4Tizer's own domain filtering (`reglage_du_filtrage`, pure): compared with the original
-    state that filtering recorded for that adapter (`filtrage-origine.json`, also the one of the previous inventory,
-    since restoring the adapters deletes the file right after). Each address family that changes must equal what
-    filtering sets (`127.0.0.1` then the original servers; `::1` then the original IPv6 servers), or, when leaving
-    the loopback, the original static servers, the original effective servers (fallback), or what the network gives
-    for a family that was automatic while the other one was static: mini-SIEM event "set by deR4Tizer's domain
-    filtering", never an alert. The loopback is never trusted as such: `127.0.0.1` alone, `127.0.0.1` followed by
-    other servers than the original ones, or on an adapter without a recorded original state, set by another program,
-    is still an alert. Before this fix (false positive found in a real alert export, 2026-11), turning filtering on
-    raised DNS-002 on its own change;
+    state that filtering recorded for that adapter (`filtrage-origine.json`, and the one of the previous inventory,
+    since restoring the adapters deletes the file right after). Each address family that changes must equal exactly
+    what filtering sets (`127.0.0.1` then the original effective servers; `::1` then the original IPv6 servers), or,
+    when it leaves the loopback, exactly the original effective servers recorded for that family. Then: mini-SIEM
+    event "set by deR4Tizer's domain filtering", never an alert. Fail closed: a family that was automatic at origin
+    and receives other servers than the recorded ones still alerts, even when the other family leaves the loopback as
+    expected. The loopback is never trusted as such: `127.0.0.1` followed by other servers than the original ones, or
+    on an adapter without a recorded original state, still alerts; `127.0.0.1` alone is recognised only when it is
+    exactly the filtering value (original state without any usable IPv4 server). Before this fix (false positive
+    found in a real alert export, 2026-11), turning filtering on raised DNS-002 on its own change;
   - **static** server added or changed on a physical adapter (Ethernet, Wi-Fi): alert, even if the gateway
     changes at the same moment (a server set by hand does not come from the network; the gateway is cited);
   - non-static change that goes with a network change (another gateway): mini-SIEM event (`dns`,
@@ -353,9 +349,9 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   `dns002_jamais_appris_exception_par_serveurs`; `dns002_changement_de_reseau_sans_alerte`
   (another gateway, DHCP on the same network, DNS unchanged, new or vanished adapter), `dns002_carte_vpn_sans_alerte`,
   `dns002_lecture_impossible_collecte_indisponible` (negatives); `dns002_reglage_du_filtrage_evenement` (activation and
-  restoring by filtering, DHCP and static origin, IPv4 and IPv6: event), `dns002_boucle_locale_par_un_tiers_alerte`
-  (`127.0.0.1` set by a third party, with or without filtering, other fallback, other adapter, foreign server after
-  filtering: alert); in a VM (3a), retained control (static DNS set on the
+  restore by filtering: DHCP, static and mixed static/automatic origin, IPv4 and IPv6: event),
+  `dns002_boucle_locale_par_un_tiers_alerte` (`127.0.0.1` set by a third party, other fallback, other adapter, foreign
+  server after filtering, foreign server on a family that was automatic at origin: alert); in a VM (3a), retained control (static DNS set on the
   VM's adapter, network unchanged: alert) and discarded control (back to DHCP: no alert).
 
 ### DNS-003 : DNS port of the loopback held by another program, adapter still set to the resolver

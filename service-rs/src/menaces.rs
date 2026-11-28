@@ -117,15 +117,24 @@ fn empreinte(s: &str) -> u64 {
     h
 }
 
-/// Adresse privée ou réservée : même table que `parefeu::publique` (`parefeu::RESERVES_V4`), pour qu'une entrée écartée
-/// ici ne soit jamais cherchée, ni l'inverse
 fn reservee(v: u32) -> bool {
-    crate::parefeu::reservee_v4(v)
+    let (a, b) = (v >> 24, (v >> 16) & 0xFF);
+    a == 0 || a == 10 || a == 127 || a >= 224
+        || (a == 100 && (64..128).contains(&b)) // CGNAT, Tailscale
+        || (a == 169 && b == 254)
+        || (a == 172 && (16..32).contains(&b))
+        || (a == 192 && b == 168)
 }
 
-/// Réseau qui recouvre au moins une plage privée ou réservée (`parefeu::RESERVES_V4`)
+/// Réseaux privés et réservés (RFC 1918, CGNAT, lien local, bouclage, multicast, réservés)
+const RESERVES: &[(u32, u32)] = &[
+    (0x0000_0000, 0x00FF_FFFF), (0x0A00_0000, 0x0AFF_FFFF), (0x6440_0000, 0x647F_FFFF), (0x7F00_0000, 0x7FFF_FFFF),
+    (0xA9FE_0000, 0xA9FE_FFFF), (0xAC10_0000, 0xAC1F_FFFF), (0xC000_0000, 0xC000_00FF), (0xC0A8_0000, 0xC0A8_FFFF),
+    (0xC612_0000, 0xC613_FFFF), (0xE000_0000, 0xFFFF_FFFF),
+];
+
 fn recouvre_reserve(debut: u32, fin: u32) -> bool {
-    crate::parefeu::RESERVES_V4.iter().any(|(d, f)| debut <= *f && fin >= *d)
+    RESERVES.iter().any(|(d, f)| debut <= *f && fin >= *d)
 }
 
 impl Menaces {

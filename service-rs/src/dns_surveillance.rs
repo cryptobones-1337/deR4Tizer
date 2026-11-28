@@ -85,13 +85,15 @@ fn famille(l: &[String], v6: bool) -> Vec<std::net::IpAddr> {
 /// (`filtrage_cartes`) a écrit ou rendu, d'après l'origine qu'il a enregistrée pour cette carte ? Chaque famille (IPv4,
 /// IPv6) qui change doit valoir :
 /// - à l'activation, exactement ce que le filtrage règle (`valeurs_activees` : boucle locale puis serveurs d'origine) ;
-/// - à la remise, en quittant la boucle locale : les serveurs réglés à l'origine (remise à l'identique), ou les serveurs
-///   effectifs d'origine (`retirer_boucle`), ou, pour une famille automatique à l'origine alors que l'autre était réglée
-///   à la main, ce que donne le réseau.
+/// - à la remise, en quittant la boucle locale : exactement les serveurs effectifs d'origine enregistrés (`dns4`,
+///   `dns6` : remise à l'identique ou repli `retirer_boucle`).
 ///
-/// Jamais la boucle locale en général : `127.0.0.1` seul, ou suivi d'autres serveurs que ceux d'origine, ou sur une
-/// carte sans origine enregistrée, reste un changement inconnu (DNS-002 s'il est statique). Une origine entièrement
-/// automatique ne reconnaît aucune remise : la carte rendue au DHCP n'est plus statique et ne donne qu'un événement
+/// Échec fermé (relecture de #326, D2, S326-01) : une famille automatique à l'origine qui reçoit d'autres serveurs que
+/// ceux d'origine reste un changement inconnu, même si l'autre famille quitte la boucle comme prévu. Jamais la boucle
+/// locale en général : `127.0.0.1` suivi d'autres serveurs que ceux d'origine, ou sur une carte sans origine
+/// enregistrée, reste un changement inconnu (DNS-002 s'il est statique) ; `127.0.0.1` seul n'est reconnu que si c'est
+/// exactement la valeur du filtrage (origine sans serveur IPv4 utilisable). Une origine entièrement automatique ne
+/// reconnaît aucune remise : la carte rendue au DHCP n'est plus statique et ne donne qu'un événement
 pub fn reglage_du_filtrage(avant: &CarteDns, apres: &CarteDns, filtrage: &[crate::filtrage_cartes::OrigineCarte]) -> bool {
     use crate::filtrage_cartes::{serveurs, valeurs_activees};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -105,14 +107,13 @@ pub fn reglage_du_filtrage(avant: &CarteDns, apres: &CarteDns, filtrage: &[crate
             continue;
         }
         change = true;
-        let (boucle, activee, ns, repli): (IpAddr, &str, &str, &[String]) = if v6 {
-            (Ipv6Addr::LOCALHOST.into(), &active6, &o.ns6, &o.dns6)
+        let (boucle, activee, effectifs): (IpAddr, &str, &[String]) = if v6 {
+            (Ipv6Addr::LOCALHOST.into(), &active6, &o.dns6)
         } else {
-            (Ipv4Addr::LOCALHOST.into(), &active4, &o.ns4, &o.dns4)
+            (Ipv4Addr::LOCALHOST.into(), &active4, &o.dns4)
         };
         let activation = c == famille(&serveurs(activee), v6);
-        let remise = origine_statique && a.contains(&boucle) && !c.contains(&boucle)
-            && (c == famille(&serveurs(ns), v6) || c == famille(repli, v6) || ns.trim().is_empty());
+        let remise = origine_statique && a.contains(&boucle) && !c.contains(&boucle) && c == famille(effectifs, v6);
         if !(activation || remise) {
             return false;
         }
