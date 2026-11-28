@@ -28,7 +28,7 @@ settings applied is the VM's real state: the security baseline was not applied t
 
 ![Connections: programs reaching the Internet, destination, signer, score](docs/images/interface-en-connexions.png)
 
-### Features (v4.3)
+### Features (v4.4)
 
 Actual state of each capability (validated on Windows by the CI, checked in a test VM, lab-tested, or implemented without verification; the CI was disabled from 2026-10-22 to 2026-11-17):
 [capability matrix](docs/roadmap/capability-matrix.md). None is production-ready yet; NDR, DPI and

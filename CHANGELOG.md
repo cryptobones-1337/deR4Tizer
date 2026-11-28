@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 4.4 · 2026-11-28
+
+- Security: secrets masking extended. HTTP and API tokens are masked (`Authorization:` header value, `--token`,
+  `-Token`, `--api-key`, the `token=`, `access_token=`, `api_key=`, `apikey=` and `sig=` parameters, the `*_TOKEN=`,
+  `*_SECRET=` and `*_API_KEY=` variables, `https://token@host`); the text after a quote that is never closed is still
+  read and masked, and an apostrophe inside a word no longer hides what follows. Autostart commands and targets in
+  `demarrage.json`, and the error output of the tools the service runs, are masked before being stored or cut;
+  `dpi.json` no longer stores the query string of cleartext HTTP requests. `demarrage.json` keeps a keyed HMAC-SHA256
+  fingerprint of the exact location and unmasked command of each autostart entry (local key readable by SYSTEM and
+  administrators only), so a change hidden in a masked value still raises PER-002 after a restart and the fingerprint
+  cannot be used to guess another entry's secret; the truncated task marker changes from `sha256` to
+  `hmac-sha256 v2-`. The masked-zone remark covers cmd and PowerShell execution syntax; the state of the fingerprint
+  key is shown in the health of the Persistance collection. After the update, entries newly resolving to an
+  interpreter or carrying the new remark raise one PER-002 "DEVENU SUSPECT" alert each. (#328)
 - RES-005 "PC exposed to the Internet" no longer fires on the computer's own broadcast and multicast packets (NetBIOS,
   mDNS, game discovery), for example on an internal virtual switch. Only packets whose source is one of the computer's
   addresses and whose destination is a broadcast (general, or the subnet's from the adapter prefix) or multicast are
