@@ -9,8 +9,9 @@ use std::process::Command;
 use std::sync::OnceLock;
 use windows::core::PCWSTR;
 use windows::Win32::System::EventLog::{
-    EvtChannelConfigEnabled, EvtClose, EvtGetChannelConfigProperty, EvtNext, EvtOpenChannelConfig, EvtQuery, EvtQueryChannelPath,
-    EvtQueryReverseDirection, EvtRender, EvtRenderEventXml, EVT_HANDLE, EVT_VARIANT,
+    EvtChannelConfigEnabled, EvtClose, EvtCreateBookmark, EvtGetChannelConfigProperty, EvtNext, EvtOpenChannelConfig, EvtQuery,
+    EvtQueryChannelPath, EvtQueryReverseDirection, EvtRender, EvtRenderEventXml, EvtSeek, EvtSeekRelativeToBookmark, EVT_HANDLE,
+    EVT_VARIANT,
 };
 
 /// Journal activé ? (lu avec wevtutil, qui affiche « enabled: true/false »)
@@ -88,6 +89,15 @@ pub enum Lecture {
 
 /// Lit les résultats jusqu'à la fin, un délai dépassé ou une erreur (événements restants non lus)
 fn vider(resultats: EVT_HANDLE, traiter: &mut dyn FnMut(String)) -> Lecture {
+    vider_jusqu_a(resultats, &mut |xml| {
+        traiter(xml);
+        true
+    })
+}
+
+/// `vider`, arrêté (lecture complète) dès que `traiter` rend false ; les événements restants du lot sont fermés sans
+/// être traités
+fn vider_jusqu_a(resultats: EVT_HANDLE, traiter: &mut dyn FnMut(String) -> bool) -> Lecture {
     let mut evenements = [0isize; 32];
     loop {
         let mut n = 0u32;
@@ -104,15 +114,89 @@ fn vider(resultats: EVT_HANDLE, traiter: &mut dyn FnMut(String)) -> Lecture {
         if n == 0 {
             return Lecture::Complete;
         }
+        let mut suite = true;
         for &e in &evenements[..n as usize] {
             let h = EVT_HANDLE(e);
-            if let Some(xml) = rendre(h) {
-                traiter(xml);
+            if suite {
+                if let Some(xml) = rendre(h) {
+                    suite = traiter(xml);
+                }
             }
             unsafe {
                 let _ = EvtClose(h);
             }
         }
+        if !suite {
+            return Lecture::Complete;
+        }
+    }
+}
+
+/// Place d'un événement lu après le signet, par rapport à la fenêtre (dernier, fin]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Place {
+    Traiter,
+    /// Déjà lu (au plus `dernier`) : écarté
+    Ignorer,
+    /// Au-delà de `fin` : la fenêtre est finie, il sera lu à la suivante
+    Arreter,
+}
+
+/// Décision pure (testée) : un numéro illisible est traité, comme avec la requête par plage (rien n'est perdu)
+pub fn place_dans_fenetre(numero: Option<u64>, dernier: u64, fin: u64) -> Place {
+    match numero {
+        Some(x) if x <= dernier => Place::Ignorer,
+        Some(x) if x > fin => Place::Arreter,
+        _ => Place::Traiter,
+    }
+}
+
+/// Événements de la fenêtre (dernier, fin] qui satisfont `conditions` (contenu de « *[System[…]] »). Lecture placée
+/// par signet juste après `dernier` (EvtSeek, non strict : un signet écrasé par la rotation repart du plus ancien
+/// présent) : son coût suit le nombre d'événements nouveaux. La requête par plage de numéros, elle, parcourt tout le
+/// journal à chaque tour (mesuré sur le poste en v4.4 : sur le journal Sécurité de 1 Go réglé par la baseline, délai
+/// d'EvtNext dépassé à chaque tour, collecte « Indisponible »). Repli sur la requête par plage si le signet échoue.
+pub fn lire_fenetre(canal: &str, conditions: &str, dernier: u64, fin: u64, traiter: &mut dyn FnMut(String)) -> Lecture {
+    if dernier > 0 {
+        if let Some(l) = lire_apres_signet(canal, conditions, dernier, fin, traiter) {
+            return l;
+        }
+    }
+    let q = format!("*[System[(EventRecordID > {dernier}) and (EventRecordID <= {fin}) and ({conditions})]]");
+    historique(canal, &q, traiter)
+}
+
+/// None : requête, signet ou placement refusés (repli sur la requête par plage)
+fn lire_apres_signet(canal: &str, conditions: &str, dernier: u64, fin: u64, traiter: &mut dyn FnMut(String)) -> Option<Lecture> {
+    // Le nom du canal vient du code (Security, System, journaux Microsoft-Windows-…) : aucun caractère à échapper
+    // dans l'attribut, refusé sinon
+    if canal.contains(['\'', '"', '<', '>', '&']) {
+        return None;
+    }
+    let (c, q) = (large(canal), large(&format!("*[System[{conditions}]]")));
+    let s = large(&format!("<BookmarkList><Bookmark Channel='{canal}' RecordId='{dernier}' IsCurrent='true'/></BookmarkList>"));
+    unsafe {
+        let resultats = EvtQuery(None, PCWSTR(c.as_ptr()), PCWSTR(q.as_ptr()), EvtQueryChannelPath.0 as u32).ok()?;
+        let Ok(signet) = EvtCreateBookmark(PCWSTR(s.as_ptr())) else {
+            let _ = EvtClose(resultats);
+            return None;
+        };
+        let place = EvtSeek(resultats, 1, signet, 0, EvtSeekRelativeToBookmark.0);
+        let _ = EvtClose(signet);
+        if place.is_err() {
+            let _ = EvtClose(resultats);
+            return None;
+        }
+        let lecture = vider_jusqu_a(resultats, &mut |xml| match place_dans_fenetre(numero_evenement(&xml), dernier, fin) {
+            Place::Traiter => {
+                traiter(xml);
+                true
+            }
+            Place::Ignorer => true,
+            Place::Arreter => false,
+        });
+        let _ = EvtClose(resultats);
+        Some(lecture)
     }
 }
 
@@ -138,7 +222,7 @@ fn plus_ancien_numero(canal: &str) -> Option<u64> {
     numero_extreme(canal, false)
 }
 
-fn numero_extreme(canal: &str, dernier: bool) -> Option<u64> {
+pub(crate) fn numero_extreme(canal: &str, dernier: bool) -> Option<u64> {
     static MOTIF: OnceLock<Regex> = OnceLock::new();
     let motif = MOTIF.get_or_init(|| Regex::new(r"<EventRecordID>(\d+)</EventRecordID>").unwrap());
     let (c, r) = (large(canal), large("*"));
@@ -284,9 +368,8 @@ pub fn abonner_avec_priorite(canal: &str, requete: &str, collecte: Collecte, pri
                     dernier = reprise;
                 }
                 let fin = fenetre(dernier, n);
-                let q = format!("*[System[(EventRecordID > {dernier}) and (EventRecordID <= {fin}) and ({conditions})]]");
                 let mut traite: Option<u64> = None;
-                let lecture = historique(&canal, &q, &mut |xml| {
+                let lecture = lire_fenetre(&canal, &conditions, dernier, fin, &mut |xml| {
                     if let Some(id) = numero_evenement(&xml) {
                         traite = Some(traite.map_or(id, |t| t.max(id)));
                     }
