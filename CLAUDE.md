@@ -146,7 +146,8 @@ the published signed MSI, binaries and MSI signed (Certum). Three conditions not
 Assessment at the release of v4.4 (2026-11-29, maintainer's decision « Yes, v4.4 now » of 2026-11-28): green CI on main at the
 tag commit (run 46191899650, CodeQL 46191901473, 4912a71), binaries and MSI signed (Certum, timestamped) by `signer-version.ps1`
 from the "a-signer" artifact of run 46191926969. Not met, same deviations as v4.3: independent review, tests D4-1, revocation
-test with the expired certificate; and lot 3d not replayed in a VM on the signed v4.4 MSI (to do).
+test with the expired certificate; and lot 3d not replayed in a VM on the signed v4.4 MSI at the
+release (done after it, on 2026-11-29, in the test VM: 12 out of 12, no Defender detection).
 
 ## 5. Work queue (in this order)
 
