@@ -767,6 +767,7 @@ impl Moniteur {
             }
             Err(e) => {
                 collectes::echec(Collecte::Processus, &e);
+                // Liste vide : l'arbre des chaînes la tient pour illisible et ne termine personne (D-14, `Arbre::maj_avec`)
                 HashMap::new()
             }
         };

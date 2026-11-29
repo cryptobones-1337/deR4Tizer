@@ -8,6 +8,9 @@
 //! suit toujours) et l'heure où il a été vu terminé. Un parent n'est retenu que s'il est né avant l'enfant et vivait à
 //! sa création : un PID de parent réutilisé (entrée gardée une heure) ne rattache plus un enfant à un inconnu. Un PID
 //! repris repart sans signaux, même à nom égal. Les programmes lancés par le service sortent des chaînes.
+//!
+//! Audit du 2026-11-29 : une liste illisible ne termine personne (D-14) ; l'identité et l'entité d'une chaîne sont figées à
+//! sa première alerte, tant que sa tête est gardée (D-15).
 
 use crate::commun::{self, Alerte};
 use crate::natif::InfoListe;
@@ -392,6 +395,8 @@ struct Processus {
     /// Lancé par le service ou par l'un de ses descendants (fixé à l'entrée : un PID de parent repris plus tard ne le
     /// change pas)
     du_service: bool,
+    /// Tête de chaîne : identité et entité d'incident de la première alerte CHA-001 (D-15)
+    alertee: Option<(String, String)>,
 }
 
 /// Ligne de commande gardée dans l'arbre et publiée dans les chaînes (etat.json) : bornée (audit de #244, S244-04, S244-05)
@@ -566,6 +571,17 @@ impl Arbre {
         }
     }
 
+    /// Oublie ce qui a plus d'une heure
+    fn purger(&mut self) {
+        self.processus.retain(|_, p| p.vu.elapsed() < DUREE_SIGNAL);
+        for s in self.signaux.values_mut() {
+            s.retain(|x| x.vu.elapsed() < DUREE_SIGNAL);
+        }
+        self.signaux.retain(|_, s| !s.is_empty());
+        self.deja_alertees.retain(|_, (_, t)| t.elapsed() < DUREE_SIGNAL);
+        self.plafond.retain(|_, (t, _, _)| t.elapsed() < DUREE_SIGNAL);
+    }
+
     /// Met à jour la liste des processus ; garde 1 h les processus terminés pour reconstituer les chaînes
     pub fn maj(&mut self, liste: &HashMap<u32, InfoListe>) {
         self.maj_avec(liste, &crate::natif::chemin_processus);
@@ -574,8 +590,14 @@ impl Arbre {
     /// `maj`, avec la lecture du chemin d'un programme vivant (`natif::chemin_processus` ; synthétique dans les tests) :
     /// le chemin d'un candidat racine (nom de RACINES) est lu tant qu'il manque, car c'est lui seul qui en fait une
     /// racine (audit du 2026-11-23, A-7-5). Un PID de la liste dont l'entrée a été vue terminée, ou dont le parent ou le
-    /// nom diffère, est un autre processus : nouvelle entrée, sans les signaux de l'ancien (T-1)
+    /// nom diffère, est un autre processus : nouvelle entrée, sans les signaux de l'ancien (T-1). Liste vide : elle
+    /// n'a pas pu être lue (le service s'y voit toujours ; `natif::processus_lu` en erreur) : seuls les délais d'une heure
+    /// passent, aucune fin n'est posée (D-14)
     pub fn maj_avec(&mut self, liste: &HashMap<u32, InfoListe>, chemin_de: &dyn Fn(u32) -> String) {
+        if liste.is_empty() {
+            self.purger();
+            return;
+        }
         let maintenant = Instant::now();
         let heure = self.tic();
         let mut nouveaux: Vec<u32> = Vec::new();
@@ -583,7 +605,7 @@ impl Arbre {
         for (&pid, p) in liste {
             let neuf = || Processus {
                 nom: p.nom.clone(), parent: p.parent, chemin: String::new(), ligne: String::new(), vu: maintenant, vivant: true,
-                naissance: heure, exacte: false, par_4688: false, fin: None, du_service: false,
+                naissance: heure, exacte: false, par_4688: false, fin: None, du_service: false, alertee: None,
             };
             if !self.processus.contains_key(&pid) {
                 nouveaux.push(pid);
@@ -621,13 +643,7 @@ impl Arbre {
             p.vivant = present;
         }
         self.derniere_maj = heure;
-        self.processus.retain(|_, p| p.vu.elapsed() < DUREE_SIGNAL);
-        for s in self.signaux.values_mut() {
-            s.retain(|x| x.vu.elapsed() < DUREE_SIGNAL);
-        }
-        self.signaux.retain(|_, s| !s.is_empty());
-        self.deja_alertees.retain(|_, (_, t)| t.elapsed() < DUREE_SIGNAL);
-        self.plafond.retain(|_, (t, _, _)| t.elapsed() < DUREE_SIGNAL);
+        self.purger();
     }
 
     pub fn completer(&mut self, pid: u32, chemin: &str, ligne: Option<&str>) {
@@ -682,6 +698,7 @@ impl Arbre {
                 self.processus.insert(pid, Processus {
                     nom, parent: parent.unwrap_or(0), chemin: chemin.to_string(), ligne: ligne_gardee(ligne.unwrap_or_default()),
                     vu: maintenant, vivant: false, naissance: t, exacte: heure.is_some(), par_4688: true, fin: None, du_service: false,
+                    alertee: None,
                 });
                 self.signaux.remove(&pid);
                 self.marquer(pid, &crate::natif::dossier_windows());
@@ -877,7 +894,7 @@ impl Arbre {
                 // (`commun::entite_bornee`, appelée par `borner_alerte`), donc le même texte (prérelecture de #323, D1) ;
                 // identité trop longue : pas publiée, jamais tronquée
                 let identite = self.identite(&c);
-                let entite = entite_chaine(c.noeuds.first().map(|n| n.chemin.as_str()).unwrap_or_default(), &identite);
+                let entite = self.entite(&c, &identite);
                 c.entite = commun::entite_bornee(&entite);
                 c.identite = if identite.chars().count() <= CLE_PUBLIEE { identite } else { String::new() };
                 c
@@ -888,17 +905,31 @@ impl Arbre {
     }
 
     /// Identité stable d'une chaîne (T-3) : son programme de tête, par PID et heure de création (jamais le texte de la
-    /// chaîne, qui change quand elle grossit)
+    /// chaîne, qui change quand elle grossit). Figée à la première alerte, tant que la tête est gardée (D-15) : l'heure
+    /// exacte d'un 4688 arrivé ensuite ne la change plus
     fn identite(&self, c: &Chaine) -> String {
         let pid = c.noeuds.first().map(|n| n.pid).unwrap_or(0);
-        let naissance = self.processus.get(&pid).map(|p| p.naissance).unwrap_or(0);
-        format!("{}#{pid}@{naissance:x}", c.racine)
+        let p = self.processus.get(&pid);
+        if let Some((identite, _)) = p.and_then(|p| p.alertee.as_ref()) {
+            return identite.clone();
+        }
+        format!("{}#{pid}@{:x}", c.racine, p.map(|p| p.naissance).unwrap_or(0))
+    }
+
+    /// Entité d'incident d'une chaîne (`entite_chaine`), figée à la première alerte, tant que la tête est gardée (D-15) : le
+    /// chemin de la tête appris ensuite ne la change plus
+    fn entite(&self, c: &Chaine, identite: &str) -> String {
+        let tete = c.noeuds.first();
+        match tete.and_then(|n| self.processus.get(&n.pid)).and_then(|p| p.alertee.as_ref()) {
+            Some((_, entite)) => entite.clone(),
+            None => entite_chaine(tete.map(|n| n.chemin.as_str()).unwrap_or_default(), identite),
+        }
     }
 
     /// Alerte pour toute chaîne qui dépasse le seuil avec au moins deux signaux (une fois par niveau atteint ; au plus
     /// PLAFOND_ALERTES_PAR_HEURE par chaîne et par heure, le surplus compté). Entité d'incident : le programme de tête,
     /// par son chemin s'il est connu, sinon par son identité (PID et heure de création) : une chaîne qui grossit reste
-    /// un seul incident (T-3)
+    /// un seul incident (T-3), figé à la première alerte (D-15)
     pub fn alertes(&mut self, chaines: &[Chaine]) -> Vec<Alerte> {
         let mut a = Vec::new();
         for c in chaines {
@@ -909,6 +940,10 @@ impl Arbre {
             let cle = self.identite(c);
             if self.deja_alertees.get(&cle).map(|&(s, _)| s >= c.score).unwrap_or(false) {
                 continue;
+            }
+            let entite = self.entite(c, &cle);
+            if let Some(p) = c.noeuds.first().and_then(|n| self.processus.get_mut(&n.pid)) {
+                p.alertee.get_or_insert_with(|| (cle.clone(), entite.clone()));
             }
             self.deja_alertees.insert(cle.clone(), (c.score, Instant::now()));
             // Techniques de la chaîne : celles de ses signaux, dans l'ordre de la chaîne, sans doublon
@@ -923,7 +958,7 @@ impl Arbre {
             // nouveau (une hausse de score par des signaux déjà vus) ; la technique nouvelle ou le signal fort passe, compté
             let apports: Vec<String> = techniques.iter().map(|t| format!("t:{t}"))
                 .chain(signaux.iter().filter(|s| signal_fort(&s.code)).map(|s| format!("f:{}", s.code))).collect();
-            let fenetre = self.plafond.entry(cle.clone()).or_insert_with(|| (Instant::now(), 0, HashSet::new()));
+            let fenetre = self.plafond.entry(cle).or_insert_with(|| (Instant::now(), 0, HashSet::new()));
             if fenetre.0.elapsed() >= DUREE_SIGNAL {
                 *fenetre = (Instant::now(), 0, HashSet::new());
             }
@@ -940,7 +975,6 @@ impl Arbre {
             fenetre.1 += 1;
             fenetre.2.extend(apports);
             let dernier = c.noeuds.iter().rev().find(|n| n.score > 0).cloned().unwrap_or_default();
-            let entite = entite_chaine(c.noeuds.first().map(|n| n.chemin.as_str()).unwrap_or_default(), &cle);
             a.push(Alerte {
                 comportement: code_chaine(&signaux.iter().map(|s| (s.code.as_str(), s.raison.as_str())).collect::<Vec<_>>()),
                 regle: crate::regles::CHA_001.into(),
