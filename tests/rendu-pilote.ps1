@@ -383,6 +383,14 @@ public class SourceSimulee : RealProxy
     $pageM = $coquille.GetField('zone', [Reflection.BindingFlags]'Instance,NonPublic').GetValue($fenM).Content
     $fsM = if ($pageM) { $pageM.GetType().GetField('section', [Reflection.BindingFlags]'Instance,NonPublic') } else { $null }; $secM = if ($fsM) { $fsM.GetValue($pageM) } else { -1 }
     Cas 'T-18 rendu : la tuile « contrôle de mise à jour en échec » ouvre Réglages sur « Mises à jour »' ($null -ne $tuileM -and $pageM.GetType().Name -eq 'PageReglagesFluent' -and $secM -eq $iMaj) "$($pageM.GetType().Name) section $secM"
+    # Défilement de la Vue d'ensemble gardé à la reconstruction toutes les 2 s (vu sur le poste en v4.4 : la page remontait en haut)
+    $null = $coquille.GetMethod('Ouvrir', [Reflection.BindingFlags]'Instance,NonPublic').Invoke($fenM, @("Vue d'ensemble"))
+    $zoneD = $coquille.GetField('zone', [Reflection.BindingFlags]'Instance,NonPublic').GetValue($fenM)
+    $poser = { $zoneD.Measure((New-Object Windows.Size 900, 250)); $zoneD.Arrange((New-Object Windows.Rect 0, 0, 900, 250)); $zoneD.UpdateLayout() }
+    & $poser; $svAvant = $zoneD.Content; $svAvant.ScrollToVerticalOffset(120); & $poser; $decAvant = $svAvant.VerticalOffset
+    $null = $coquille.GetMethod('ReconstruireVueEnsemble', [Reflection.BindingFlags]'Instance,NonPublic').Invoke($fenM, @())
+    & $poser; $svApres = $zoneD.Content; $decApres = if ($svApres -is [Windows.Controls.ScrollViewer]) { $svApres.VerticalOffset } else { -1 }
+    Cas "Vue d'ensemble : la position de défilement est gardée à la reconstruction toutes les 2 s" ($decAvant -ge 100 -and -not [object]::ReferenceEquals($svAvant, $svApres) -and [math]::Abs($decApres - $decAvant) -lt 1) "avant $decAvant, après $decApres"
     $fenM.Close()
     $styleB = $coquille.GetMethod('StyleDefilement', [Reflection.BindingFlags]'Static,NonPublic').Invoke($null, @())
     $sens = foreach ($o in 'Vertical', 'Horizontal') {
