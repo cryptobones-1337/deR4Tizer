@@ -217,8 +217,14 @@ as the service on the channel.
   secret cut before its `@` until they leave the history. Masking follows known patterns: for any tool (`net use`, `net user`, `/pass:`,
   `/password:`, `--password`, `-Password`, `-Credential`, `ConvertTo-SecureString`, `PGPASSWORD=` and similar
   variables, `compte:motdepasse@` in an address; since the review of #324, A324-1: the value of an `Authorization:`
-  header, whatever its scheme since D-6 (audit of 2026-11-29: an unlisted scheme was masked and the secret after it
-  kept; test `audit_d_6_autorisation_et_valeurs_a_blancs_masquees`; outside quotes, the word after the first one is masked too), `-Token`, `--token`, `--api-key`, `-AccessToken`, `-NuGetApiKey`, the `token=`,
+  header after its scheme, and since D-6 (audit of 2026-11-29: an unlisted scheme was masked and the secret after it
+  kept) its whole value up to the closing quote when the header or its value is in a quote closed on the line, escaped
+  quotes included (a listed scheme, `$variable` and what follows `$(` are kept), or the word after an unlisted scheme
+  outside quotes; since D-20, values with blanks (name or value in a closed quote, connection string `;Password=a b;`).
+  The zones of the patterns before D-6 are still masked, the new ones are only added, and what word masking finds with
+  and without them is united, so that a masked tool name does not uncover what follows (tests
+  `audit_d_6_autorisation_masquee`, `audit_d_20_valeurs_a_blancs_masquees`, `masquage_d_6_jamais_moins_qu_avant`,
+  `masquage_d_6_commande_qui_suit_lisible`, `masquage_d_6_cout_lineaire`), `-Token`, `--token`, `--api-key`, `-AccessToken`, `-NuGetApiKey`, the `token=`,
   `access_token=`, `api_key=`, `apikey=`, `client_secret=`, `password=` and `sig=` parameters, the `*_TOKEN=`,
   `*_SECRET=`, `*_API_KEY=`, `*_ACCESS_KEY=`, `*_PASSWORD=` variables and `https://token@host`, linear cost kept,
   tests `masquer_secrets_jetons_http`, `masquer_jetons_cout_lineaire`; a quote never closed stops at the end of its
@@ -234,7 +240,15 @@ as the service on the channel.
   `code=`, options such as `--secret`, `-Key` or `/token`, variables not ending in a listed suffix such as `GH_PAT=`, a
   request body, a bare positional value, and a secret carried by the path of an address (Teams webhook, ntfy topic)
   if a tool error ever quoted it (curl receives these addresses through its parameter file, not on its command line,
-  and its usual errors give the host only; not checked on every curl version). Over-masking is accepted for
+  and its usual errors give the host only; not checked on every curl version). Writings of the masked forms that stay
+  readable too (review of #337):
+  `$h["Authorization"] = …`, `.Add("Authorization", …)` or `=>`; an unquoted SigV4 or Digest header beyond its first
+  parameter; an unquoted second word that starts with `(`, or that is the name of a tool masking needs; a header in
+  a quote that is never closed (first word only) or that does not start right after its quote (first word, and the
+  second one after an unlisted scheme); text after a doubled quote (`""`); a connection-string password that
+  contains `&` or `|` (`;Password=P4s&S;`) or a quote, or named `;Pwd=`; the words after the first one in `cmd /c
+  "set DB_PASSWORD=a b"`; `$env:X_TOKEN = 'y'` (blanks around `=`). Masking a text twice gives the same text in the
+  tested cases, not for every mix of unbalanced quotes. Over-masking is accepted for
   readability only (detection reads the unmasked text): `sig=1`, `authorization=granted`, `password=` in ordinary text,
   the user name of `https://user@host`. and the SIEM files written before this version
   keep their whole lines until they are purged (30 days). The first account seen at the console becomes a reader;
