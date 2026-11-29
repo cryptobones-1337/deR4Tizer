@@ -4133,6 +4133,36 @@ fn audit_a_5_1_lecteur_systeme_sans_panique() {
     }
 }
 
+/// Audit du 2026-11-29 (D-5) : le relevé de persistance n'ouvre jamais, en SYSTEM, la cible réseau d'une entrée posée par
+/// un utilisateur ; l'entrée garde la remarque « NON SIGNÉ ». Témoins : fichier local présent lu, fichier absent non lu
+#[test]
+fn audit_d_5_cible_reseau_du_releve_jamais_ouverte() {
+    let evaluer = |commande: &str| {
+        let mut l = Vec::new();
+        crate::persistance::ajouter(&mut l, "essai:d5", "Run (essai)", "Outil", commande);
+        let mut e = l.into_iter().next().expect("entrée");
+        let mut lue = false;
+        crate::persistance::evaluer_entree(&mut e, &mut |_| { lue = true; "Éditeur".into() });
+        (e, lue)
+    };
+    let t = std::time::Instant::now();
+    for commande in [r"\\192.0.2.1\p\outil.exe", r"\\192.0.2.1@80\DavWWWRoot\outil.exe", "//192.0.2.1/p/outil.exe"] {
+        let (e, lue) = evaluer(commande);
+        assert!(!lue, "{commande} : signature lue");
+        assert_eq!(e.signataire, "", "{commande} : non signé (réseau)");
+        assert!(e.remarque.contains("NON SIGNÉ"), "{commande} : {}", e.remarque);
+    }
+    // Nom d'hôte seul : jamais cherché comme un nom relatif du PATH
+    assert!(crate::persistance::cible(r"\\192.0.2.1").starts_with(r"\\192.0.2.1"));
+    assert!(t.elapsed() < std::time::Duration::from_secs(2), "aucune tentative de connexion");
+    // Témoins : le fichier local est lu, le fichier local absent ne l'est pas
+    let present = std::env::current_exe().unwrap().to_string_lossy().to_string();
+    let (e, lue) = evaluer(&format!("\"{present}\""));
+    assert!(lue && e.signataire == "Éditeur", "{}", e.signataire);
+    let (e, lue) = evaluer(r"C:\d4t-dossier-absent\outil.exe");
+    assert!(!lue && e.signataire == "?", "{}", e.signataire);
+}
+
 /// Audit du 2026-11-23, A-5-2 : un chemin réseau n'est jamais ouvert par le service (SYSTEM = compte machine, NTLM
 /// relayable) ; lettre de lecteur local fixe seulement
 #[test]
