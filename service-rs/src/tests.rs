@@ -4286,6 +4286,104 @@ fn donnees_reprise_par_copie() {
     let _ = std::fs::remove_dir_all(&e.base);
 }
 
+/// Un élément illisible ne bloque pas la reprise : laissé dans l'ancien dossier et dit, le reste est repris
+#[test]
+fn donnees_reprise_element_illisible_laisse_et_dit() {
+    let e = EssaiPrise::nouveau("prise-illisible");
+    e.ancienne();
+    std::fs::write(e.racine.join("config.json"), b"{}").unwrap();
+    let ferme = e.racine.join("ferme.json");
+    std::fs::write(&ferme, b"1").unwrap();
+    // DACL vide : le propriétaire garde la lecture des droits, pas celle du contenu
+    assert!(crate::protection::icacls(&[&ferme.to_string_lossy(), "/inheritance:r", "/Q"]));
+    assert!(std::fs::read(&ferme).is_err(), "témoin : contenu illisible");
+    let (r, messages) = e.prendre(true, &|| {});
+    let ecarte = e.voisins("deR4Tizer.ecarte-");
+    for d in ecarte.iter().chain([&e.racine]) {
+        crate::protection::icacls(&[&d.join("ferme.json").to_string_lossy(), "/reset", "/Q"]);
+    }
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(std::fs::read(e.racine.join("config.json")).unwrap(), b"{}");
+    assert!(!e.racine.join("ferme.json").exists());
+    assert!(messages.join(" ").contains("ferme.json"), "{messages:?}");
+    assert!(ecarte[0].join("ferme.json").exists());
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// Dossier neuf dont les droits relus ne conviennent pas : supprimé, rien n'est laissé
+#[test]
+fn donnees_dossier_neuf_non_conforme_supprime() {
+    let mut e = EssaiPrise::nouveau("prise-neuf-refuse");
+    // Un compte de plus dans les droits du neuf : refusés par le contrôle de l'essai
+    e.sddl.push_str("(A;OICI;FA;;;S-1-5-32-546)");
+    assert!(e.prendre(false, &|| {}).0.is_err());
+    assert!(!e.racine.exists());
+    assert!(e.voisins("deR4Tizer.").is_empty(), "{:?}", e.voisins("deR4Tizer."));
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// Copie prête d'un autre processus : jamais mise en place si l'ancien dossier n'a pas été écarté par le service (racine
+/// retirée par un administrateur)
+#[test]
+fn donnees_attente_sans_ancien_ecarte_refusee() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let e = EssaiPrise::nouveau("prise-attente-refusee");
+    e.ancienne();
+    std::fs::write(e.racine.join("config.json"), b"avant").unwrap();
+    {
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0x7).open(e.racine.join("config.json")).unwrap();
+        assert!(e.prendre(true, &|| {}).0.is_err());
+    }
+    assert_eq!(e.voisins("deR4Tizer.neuf-").len(), 1, "témoin : copie prête");
+    *e.prete.lock().unwrap() = None; // autre processus
+    std::fs::remove_dir_all(&e.racine).unwrap();
+    assert!(e.prendre(true, &|| {}).0.is_ok());
+    assert!(!e.racine.join("config.json").exists(), "copie périmée mise en place");
+    assert!(e.voisins("deR4Tizer.neuf-").is_empty());
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// Accès des lecteurs d'un élément aux droits propres : absents du dossier neuf tant qu'il n'est pas en place, rendus ensuite
+#[test]
+fn donnees_acces_des_lecteurs_apres_la_mise_en_place() {
+    const LECTEUR: &str = "S-1-5-32-546";
+    let e = EssaiPrise::nouveau("prise-lecteurs");
+    e.ancienne();
+    let sddl = format!("O:{0}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{0})(A;OICI;0x1200a9;;;{LECTEUR})", e.moi);
+    assert!(crate::natif::creer_dossier_protege(&e.racine.join("chronologies"), &sddl));
+    std::fs::write(e.racine.join("chronologies").join("a.json"), b"[]").unwrap();
+    let lit = |p: &std::path::Path| crate::natif::lire_securite(p).unwrap().aces.iter().any(|a| a.autorise && a.sid == LECTEUR);
+    assert!(lit(&e.racine.join("chronologies")), "témoin");
+    let vu = std::cell::Cell::new(None);
+    let (r, _) = e.prendre(true, &|| vu.set(Some(e.voisins("deR4Tizer.neuf-").iter().any(|n| lit(&n.join("chronologies"))))));
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(vu.get(), Some(false), "dossier neuf ouvert à un lecteur avant sa mise en place");
+    for p in ["chronologies", r"chronologies\a.json"] {
+        assert!(lit(&e.racine.join(p)), "{p} : lecture rendue");
+    }
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// Câblage de la reprise : lecture qui distingue absent et illisible, examen qui échoue au lieu de remplacer, reprise dite à
+/// son début, essais espacés, dossier maj recréé
+#[test]
+fn donnees_reprise_cablage() {
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let corps = |debut: &str| {
+        let f = &p[p.find(debut).unwrap_or_else(|| panic!("{debut}"))..];
+        f[..f.find("\n}\n").unwrap()].to_string()
+    };
+    assert!(!corps("fn prendre_racine(").contains("lire_fichier_proprietaire("), "absent et illisible confondus");
+    assert!(p.contains("fn examiner_racine(racine: &Path, o: &OutilsPrise) -> Result<EtatRacine, String>"));
+    assert!(!corps("pub fn identite_racine(").contains("identite_par_handle("), "seuls volume et FILE_ID");
+    assert!(p.contains("fn supprimer_neuf(neuf: &Path, id: IdentiteRacine) -> Result<(), String>"));
+    let a = corps("pub fn prendre_racine_avec(");
+    assert!(a.find("(o.dire)(\"reprise").unwrap() < a.find("recopier(racine").unwrap(), "dite avant la copie");
+    assert!(a.find("espace_suffisant(").unwrap() < a.find("recopier(racine").unwrap());
+    assert!(corps("fn imposer(").contains("creer_dossiers(racine.join(\"maj\"))"));
+    assert!(include_str!("main.rs").contains("protection::delai_avant_essai(essais)"));
+}
+
 /// Câblage : identité relue à chaque pose de droits et par les actions du MSI, désinstallation, essais rapprochés
 #[test]
 fn donnees_preuve_cablage() {
