@@ -3719,10 +3719,11 @@ fn d3_lecture_impossible_retient_la_reecriture() {
     assert!(attente.lock().unwrap().is_some_and(|(_, copie)| !copie), "réécriture retenue jusqu'à une mise de côté (déplacement)");
     assert_eq!(n, ESSAIS_LECTURE, "nouvel essai borné");
     // Présence du fichier impossible à établir (nom refusé par Windows) : ce n'est pas une absence
-    assert!(!ecriture_alertes_permise_de(&d.join("al\0ertes.json"), &attente), "illisible pris pour absent");
+    let mut rien = Vec::new();
+    assert!(!ecriture_alertes_permise_de(&d.join("al\0ertes.json"), &mut rien, &mut || Lecture::Erreur("nom".into()), &attente), "illisible pris pour absent");
     assert!(attente.lock().unwrap().is_some());
     // Témoin : fichier disparu entre-temps, rien à perdre
-    assert!(ecriture_alertes_permise_de(&f, &attente) && attente.lock().unwrap().is_none(), "absent : écriture permise");
+    assert!(ecriture_alertes_permise_de(&f, &mut rien, &mut || Lecture::Absent, &attente) && rien.is_empty() && attente.lock().unwrap().is_none(), "absent : écriture permise");
     // Témoins : verrou passager, absent, refusé
     let attente = MiseDeCoteEnAttente::default();
     let mut n = 0;
@@ -3734,39 +3735,185 @@ fn d3_lecture_impossible_retient_la_reecriture() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// D-3 : alertes.json de trois alertes tenu sans partage pendant la lecture du démarrage, puis relâché ; une alerte est
-/// ajoutée et écrite : le fichier d'origine existe encore, mis de côté (avant : remplacé par la liste en mémoire)
+/// D-3 : alertes.json tenu sans partage pendant la lecture du démarrage : rien n'est écrit tant qu'il est tenu, et l'échec
+/// est rendu (S-02). Relâché : relu et fusionné en tête, sans doublon d'Id, sans mise de côté (S-03) ; toujours illisible,
+/// ou lu en partie : mis de côté, intact (avant : remplacé par la liste en mémoire)
 #[test]
 fn d3_alertes_tenues_au_demarrage_jamais_perdues() {
-    use crate::commun::{ecrire_dans, ecriture_alertes_permise_de, lire_alertes_de, lire_controle_avec, Alerte, MiseDeCoteEnAttente, TAILLE_MAX_ALERTES};
+    use crate::commun::{ecrire_alertes_de, lire_alertes_de, lire_controle_avec, Alerte, Lecture, MiseDeCoteEnAttente, TAILLE_MAX_ALERTES};
     use std::os::windows::fs::OpenOptionsExt;
-    let d = dossier_test("d3-alertes-tenues");
-    let f = d.join("alertes.json");
-    let origine = br#"[{"Id":"a"},{"Id":"b"},{"Id":"c"}]"#;
-    std::fs::write(&f, origine).unwrap();
-    let mut lire = || lire_controle_avec(&f, false, false, false, TAILLE_MAX_ALERTES, &|_| true);
-    // Témoin : sans verrou, les trois alertes sont lues
-    let attente = MiseDeCoteEnAttente::default();
-    assert_eq!(lire_alertes_de(&f, &mut lire, &attente).len(), 3);
-    assert!(ecriture_alertes_permise_de(&f, &attente) && f.exists());
-    let mut alertes;
-    {
-        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
-        alertes = lire_alertes_de(&f, &mut lire, &attente);
-        assert!(alertes.is_empty(), "fichier tenu : rien n'est lu");
-        alertes.push(Alerte { id: "nouvelle".into(), ..Default::default() });
-        assert!(!ecriture_alertes_permise_de(&f, &attente), "fichier tenu : réécriture retenue");
+    let alerte = |id: &str| Alerte { id: id.into(), ..Default::default() };
+    let ids = |l: &[Alerte]| l.iter().map(|a| a.id.clone()).collect::<Vec<_>>();
+    // (nom, contenu d'origine, lecture rendue illisible après le relâchement, fusion attendue)
+    for (cas, origine, illisible, fusion) in [
+        ("fusion", &br#"[{"Id":"a"},{"Id":"b"},{"Id":"nouvelle"},{"Id":""},{"Id":""}]"#[..], false, true),
+        ("illisible", &br#"[{"Id":"a"},{"Id":"b"}]"#[..], true, false),
+        ("partiel", &br#"[{"Id":"a"},{"Score":"x"}]"#[..], false, false),
+        ("mal-forme", &b"{"[..], false, false),
+    ] {
+        let d = dossier_test(&format!("d3-alertes-{cas}"));
+        let f = d.join("alertes.json");
+        std::fs::write(&f, origine).unwrap();
+        let mut lire = || lire_controle_avec(&f, false, false, false, TAILLE_MAX_ALERTES, &|_| true);
+        let attente = MiseDeCoteEnAttente::default();
+        let mut alertes;
+        {
+            let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+            alertes = lire_alertes_de(&f, &mut lire, &attente);
+            assert!(alertes.is_empty(), "{cas} : fichier tenu, rien n'est lu");
+            alertes.push(alerte("nouvelle"));
+            assert!(!ecrire_alertes_de(&f, &mut alertes, &mut lire, &attente), "{cas} : fichier tenu, échec rendu");
+            assert_eq!(ids(&alertes), ["nouvelle"], "{cas} : gardée en mémoire");
+        }
+        assert_eq!(std::fs::read(&f).unwrap(), origine, "{cas} : réécriture retenue");
+        // Relâché, sans alerte neuve
+        let ecrit = if illisible {
+            ecrire_alertes_de(&f, &mut alertes, &mut || Lecture::Erreur("verrou".into()), &attente)
+        } else {
+            ecrire_alertes_de(&f, &mut alertes, &mut lire, &attente)
+        };
+        assert!(ecrit && attente.lock().unwrap().is_none(), "{cas} : relâché, écrit");
+        let attendus: &[&str] = if fusion { &["a", "b", "", "", "nouvelle"] } else { &["nouvelle"] };
+        assert_eq!(ids(&alertes), attendus, "{cas}");
+        assert_eq!(ids(&serde_json::from_slice::<Vec<Alerte>>(&std::fs::read(&f).unwrap()).unwrap()), attendus, "{cas} : fichier");
+        let cote: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()).filter(|p| *p != f).collect();
+        assert_eq!(cote.len(), usize::from(!fusion), "{cas} : {cote:?}");
+        if let Some(c) = cote.first() {
+            assert_eq!(std::fs::read(c).unwrap(), origine, "{cas} : historique d'origine intact");
+            let nom = c.file_name().unwrap().to_string_lossy().to_string();
+            assert!(crate::commun::historique_alertes_existe(&[nom.clone()]), "{nom} compte comme historique");
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
-    // Relâché : la mise de côté réussit, puis l'écriture
-    assert!(ecriture_alertes_permise_de(&f, &attente), "relâché : mise de côté, puis écriture permise");
-    ecrire_dans(&f, &alertes).unwrap();
-    let cote: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()).filter(|p| *p != f).collect();
-    assert_eq!(cote.len(), 1, "fichier d'origine gardé : {cote:?}");
-    assert_eq!(std::fs::read(&cote[0]).unwrap(), origine, "historique d'origine intact");
-    let nom = cote[0].file_name().unwrap().to_string_lossy().to_string();
-    assert!(crate::commun::historique_alertes_existe(&[nom.clone()]), "{nom} compte comme historique");
-    assert_eq!(lire_alertes_de(&f, &mut lire, &attente).len(), 1, "nouvelle alerte écrite");
+}
+
+/// S-03 : l'historique relu ne dépasse pas la borne de 1000 (les plus anciennes partent) ; sans attente, aucune relecture
+#[test]
+fn d3_historique_relu_borne() {
+    use crate::commun::{ecrire_alertes_de, Alerte, Lecture, MiseDeCoteEnAttente};
+    let d = dossier_test("d3-borne");
+    let f = d.join("alertes.json");
+    let vieilles: Vec<Alerte> = (0..1000).map(|i| Alerte { id: format!("v{i}"), ..Default::default() }).collect();
+    let octets = serde_json::to_vec(&vieilles).unwrap();
+    std::fs::write(&f, &octets).unwrap();
+    let attente: MiseDeCoteEnAttente = std::sync::Mutex::new(Some(("non-lu", false)));
+    let mut alertes = vec![Alerte { id: "n".into(), ..Default::default() }];
+    assert!(ecrire_alertes_de(&f, &mut alertes, &mut || Lecture::Octets(octets.clone()), &attente));
+    assert_eq!((alertes.len(), alertes[0].id.as_str(), alertes[999].id.as_str()), (1000, "v1", "n"));
+    let mut lectures = 0;
+    assert!(ecrire_alertes_de(&f, &mut alertes, &mut || { lectures += 1; Lecture::Absent }, &attente));
+    assert_eq!(lectures, 0, "pas d'attente : pas de relecture");
+    // Remplacement impossible (tenu sans partage de suppression) : échec rendu, à retenter
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(&f).unwrap();
+        assert!(!ecrire_alertes_de(&f, &mut alertes, &mut || Lecture::Absent, &attente), "remplacement impossible : échec rendu");
+    }
+    assert!(ecrire_alertes_de(&f, &mut alertes, &mut || Lecture::Absent, &attente), "relâché : écrit");
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// S-02 : alertes non écrites retentées sans alerte neuve, à cadence bornée, et à l'arrêt ; le drapeau n'est levé qu'après
+/// un succès
+#[test]
+fn d3_alertes_non_ecrites_retentees() {
+    use crate::moniteur::essai_alertes_du;
+    use std::time::Duration;
+    let (zero, long) = (Duration::ZERO, Duration::from_secs(30));
+    assert!(essai_alertes_du(true, false, zero) && essai_alertes_du(true, true, zero), "alerte neuve : aussitôt");
+    assert!(!essai_alertes_du(false, false, long), "rien à écrire");
+    assert!(!essai_alertes_du(false, true, long - Duration::from_secs(1)), "cadence bornée");
+    assert!(essai_alertes_du(false, true, long), "nouvel essai sans alerte neuve");
+    let m = include_str!("moniteur.rs").replace("\r\n", "\n");
+    let corps = |debut: &str| {
+        let c = &m[m.find(debut).unwrap_or_else(|| panic!("{debut}"))..];
+        c[..c.find("\n    }\n").unwrap()].to_string()
+    };
+    assert!(corps("    fn passage(&mut self) {").contains("if essai_alertes_du(alertes_modifiees, self.alertes_a_ecrire, self.dernier_essai_alertes.elapsed()) {\n            self.ecrire_alertes();"));
+    assert!(corps("    pub fn arreter(&mut self) {").contains("if modifiees || self.alertes_a_ecrire {\n            self.ecrire_alertes();"));
+    assert!(corps("    fn ecrire_alertes(&mut self) {").contains("self.alertes_a_ecrire = !commun::ecrire_alertes(&mut self.alertes);\n        self.dernier_essai_alertes = Instant::now();"));
+    assert_eq!(m.matches("self.alertes_a_ecrire = ").count(), 1);
+}
+
+/// S-06 : la mise de côté, renommage compris, passe par la garde de la racine
+#[test]
+fn d3_mise_de_cote_par_la_garde_de_la_racine() {
+    let c = include_str!("commun.rs").replace("\r\n", "\n");
+    let c = &c[c.find("fn mettre_alertes_de_cote(").unwrap()..];
+    let c = &c[..c.find("\n}\n").unwrap()];
+    let garde = c.find("if garde_racine(f).is_err() {\n        return false;").expect("garde absente");
+    assert!(garde < c.find("fs::rename(f, &dest)").unwrap());
+}
+
+/// S-04 : lecteurs.json lisible mais pas remplaçable (tenu sans partage de suppression) : l'échec est rendu, aucun droit
+/// n'est posé
+#[test]
+fn d8_liste_non_enregistree_aucun_droit_pose() {
+    use crate::protection::{autoriser_dans, Lecteur};
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = dossier_test("d8-non-enregistree");
+    let nom = "d8-non-enregistree.json";
+    let f = d.join(nom);
+    let un = serde_json::to_vec(&[lecteur_test(1)]).unwrap();
+    std::fs::write(&f, &un).unwrap();
+    let poses = std::cell::Cell::new(0);
+    let poser = |_: Option<&[Lecteur]>| {
+        poses.set(poses.get() + 1);
+        Ok::<(), String>(())
+    };
+    let compte = |_: &str| "compte".to_string();
+    {
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(&f).unwrap();
+        let e = autoriser_dans(nom, &f, &lecteur_test(2).sid, &compte, &poser).unwrap_err();
+        assert!(e.contains("non enregistrée"), "{e}");
+        assert_eq!(poses.get(), 0, "aucun droit posé");
+        // Témoin : compte déjà inscrit, rien à enregistrer, droits reposés
+        assert!(autoriser_dans(nom, &f, &lecteur_test(1).sid, &compte, &poser).is_ok() && poses.get() == 1);
+    }
+    assert_eq!(std::fs::read(&f).unwrap(), un, "liste intacte");
+    assert!(autoriser_dans(nom, &f, &lecteur_test(2).sid, &compte, &poser).is_ok() && poses.get() == 2, "relâché : enregistré");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// S-01 : comptes autorisés non chargés au démarrage : les lecteurs sont retirés d'un sous-dossier à droits propres
+/// (chronologies), fichiers déjà présents compris ; absent, il n'est pas créé
+#[test]
+fn d8_lecteurs_retires_des_chronologies_au_demarrage() {
+    use crate::natif::{lire_securite, poser_droits};
+    use crate::protection::{droits_conformes_pour, retirer_lecteurs_avec, SID_ADMINISTRATEURS as BA, SID_SYSTEME as SY};
+    let d = dossier_test("d8-chronologies");
+    let (moi, _) = sddl_test(&d);
+    let lecteur = "S-1-5-32-546";
+    let sans = format!("O:{moi}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{moi})");
+    let conforme = |s: &crate::natif::Securite| droits_conformes_pour(s, &|o: &str| o == moi, &[SY, BA, moi.as_str()], &[]);
+    let retirer = || retirer_lecteurs_avec(&d, "chronologies", &sans, &conforme);
+    let c = d.join("chronologies");
+    assert!(retirer().is_ok() && !c.exists(), "absent : rien n'est créé");
+    std::fs::create_dir(&c).unwrap();
+    poser_droits(&c, &format!("{sans}(A;OICI;0x1200a9;;;{lecteur})")).unwrap();
+    std::fs::write(c.join("a.json"), b"{}").unwrap();
+    let lu = |p: &std::path::Path| lire_securite(p).unwrap().aces.iter().any(|a| a.autorise && a.sid == lecteur);
+    assert!(lu(&c) && lu(&c.join("a.json")), "témoin : le lecteur a l'accès");
+    retirer().unwrap();
+    assert!(!lu(&c), "dossier : lecteur retiré");
+    assert!(!lu(&c.join("a.json")), "fichier déjà présent : lecteur retiré");
+    assert!(conforme(&lire_securite(&c).unwrap()).is_ok() && c.join("a.json").exists());
+    // Jonction à la place : refus, la cible n'est pas touchée
+    std::fs::remove_dir_all(&c).unwrap();
+    let cible = d.join("cible");
+    std::fs::create_dir(&cible).unwrap();
+    let avant = lire_securite(&cible).unwrap().aces;
+    jonction(&c, &cible);
+    assert!(retirer().is_err());
+    assert_eq!(lire_securite(&cible).unwrap().aces, avant);
+    std::fs::remove_dir(&c).unwrap();
+    let _ = std::fs::remove_dir_all(&d);
+    // Câblage : au démarrage seulement, quand la liste n'est pas chargée, avant la fin de la prise en charge
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let i = &p[p.find("fn imposer(").unwrap()..];
+    let i = &i[..i.find("\n}\n").unwrap()];
+    assert!(i.contains("let lecteurs = lecteurs();\n    if lecteurs.is_none() {\n        retirer_lecteurs(racine, crate::incidents::DOSSIER_CHRONOLOGIES)?;\n    }\n    poser_lecteurs(lecteurs.as_deref())"), "{i}");
+    assert_eq!(p.matches("retirer_lecteurs(racine, ").count(), 1);
 }
 
 /// D-3 : alertes.json retenu ne retient pas le suivi des incidents (un compte lecteur qui tient alertes.json ne doit pas
@@ -3776,8 +3923,8 @@ fn d3_suivi_des_incidents_ecrit_meme_si_les_alertes_sont_retenues() {
     let m = include_str!("moniteur.rs").replace("\r\n", "\n");
     let e = &m[m.find("    fn ecrire_alertes(&mut self) {").unwrap()..];
     let e = &e[..e.find("\n    }\n").unwrap()];
-    assert!(e.contains("if commun::ecriture_alertes_permise() {\n            let _ = commun::ecrire(\"alertes.json\", &self.alertes);\n        }\n        self.ecrire_suivi();"), "{e}");
-    assert!(!e.contains("return"), "{e}");
+    assert!(e.trim_end().ends_with("self.ecrire_suivi();") && e.contains("commun::ecrire_alertes("), "{e}");
+    assert!(!e.contains("return") && !e.contains("if "), "{e}");
 }
 
 /// Comptes d'essai de lecteurs.json (D-8)
@@ -3880,7 +4027,6 @@ fn d8_droits_en_place_gardes_si_lecteurs_non_charges() {
         c[..c.find("\n}\n").unwrap()].to_string()
     };
     assert!(corps("fn poser_lecteurs(").contains("Some(l) => appliquer(l),\n        None => relire_racine(),"), "non chargés : rien n'est posé, la racine est relue");
-    assert!(corps("fn imposer(").trim_end().ends_with("poser_lecteurs(lecteurs().as_deref())"));
     let boucle = corps("pub fn demarrer(");
     assert!(boucle.contains("passage_lecteurs(LECTEURS, &commun::dossier().join(LECTEURS), &utilisateur_console, &poser_lecteurs)") && !boucle.contains("appliquer("));
     assert!(corps("pub fn autoriser(").contains("autoriser_dans(LECTEURS, &commun::dossier().join(LECTEURS), sid, &nom_de, &poser_lecteurs)"));
@@ -7640,8 +7786,11 @@ fn phase3_alerte_bornee() {
     let corps = &source[debut..debut + 1200];
     let (b, f) = (corps.find("commun::borner_alerte(&mut a)").expect("bornage absent"), corps.find("apprentissage::filtrer(&mut a)").expect("filtrer"));
     assert!(corps.find("mitre::enrichir(&mut a)").unwrap() < b && f < b, "bornage avant les décisions sur le texte entier (S72-06)");
-    let e = source.find("fn ecrire_alertes").unwrap();
-    assert!(source[e..e + 600].contains("commun::ecriture_alertes_permise()"), "écriture d'alertes.json non retenue");
+    // Écriture d'alertes.json : un seul chemin, qui passe par la retenue
+    assert!(source.contains("commun::ecrire_alertes(&mut self.alertes)") && !source.contains("ecrire(\"alertes.json\""), "écriture d'alertes.json non retenue");
+    let c = include_str!("commun.rs").replace("\r\n", "\n");
+    let c = &c[c.find("pub fn ecrire_alertes_de(").unwrap()..];
+    assert!(c[..c.find("\n}\n").unwrap()].contains("ecriture_alertes_permise_de(f, alertes, lire, attente)"), "écriture d'alertes.json non retenue");
 }
 
 /// Audit de sécurité de #72, S72-06 : une persistance malveillante rallongée (motif après 1100 espaces) garde son signal

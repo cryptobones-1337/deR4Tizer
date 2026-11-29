@@ -101,6 +101,11 @@ pub fn vider_a_l_arret(en_cours: &AtomicBool, persistance: &Mutex<Vec<Alerte>>, 
     (sans_cle, avec_cle)
 }
 
+/// Décision pure : alertes.json à écrire à ce cycle ?
+pub fn essai_alertes_du(modifiees: bool, _a_ecrire: bool, _depuis_essai: Duration) -> bool {
+    modifiees
+}
+
 pub struct Moniteur {
     partage: Arc<Partage>,
     console: bool,
@@ -735,15 +740,9 @@ impl Moniteur {
 
     /// alertes.json, borné aux 1000 dernières (cycle et arrêt)
     fn ecrire_alertes(&mut self) {
-        if self.alertes.len() > 1000 {
-            let surplus = self.alertes.len() - 1000;
-            self.alertes.drain(..surplus);
-        }
         // Mise de côté d'un historique illisible encore en attente : rien n'est réécrit (relecture de #72, S72-02). Le suivi
         // des incidents, lui, s'écrit : un compte qui tient alertes.json ouvert ne doit pas l'empêcher (D-3)
-        if commun::ecriture_alertes_permise() {
-            let _ = commun::ecrire("alertes.json", &self.alertes);
-        }
+        let _ = commun::ecrire_alertes(&mut self.alertes);
         self.ecrire_suivi();
     }
 
@@ -1084,7 +1083,7 @@ impl Moniteur {
         }
 
         let t = mesure::noter("cycle.chaines", t);
-        if alertes_modifiees {
+        if essai_alertes_du(alertes_modifiees, false, Duration::ZERO) {
             self.ecrire_alertes();
         }
         if exes_modifies {

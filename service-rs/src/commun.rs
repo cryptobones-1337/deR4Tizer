@@ -858,12 +858,7 @@ static MISE_DE_COTE_EN_ATTENTE: MiseDeCoteEnAttente = Mutex::new(None);
 /// Le service peut-il réécrire alertes.json ? Non tant qu'une mise de côté est en attente : elle est tentée à chaque appel,
 /// les nouvelles alertes restent en mémoire jusque-là (audit de sécurité de #72, S72-02 : le premier ajout écrasait
 /// l'historique qu'on n'avait pas pu mettre de côté)
-pub fn ecriture_alertes_permise() -> bool {
-    ecriture_alertes_permise_de(&dossier().join("alertes.json"), &MISE_DE_COTE_EN_ATTENTE)
-}
-
-/// `ecriture_alertes_permise` du fichier `f` (tests : dossier de travail)
-pub fn ecriture_alertes_permise_de(f: &Path, attente: &MiseDeCoteEnAttente) -> bool {
+pub fn ecriture_alertes_permise_de(f: &Path, _alertes: &mut Vec<Alerte>, _lire: &mut dyn FnMut() -> Lecture, attente: &MiseDeCoteEnAttente) -> bool {
     let mut attente = attente.lock().unwrap();
     let Some((raison, copie)) = *attente else { return true };
     // Seule une absence établie dispense de la mise de côté : toute autre erreur n'est pas une absence (D-3)
@@ -873,6 +868,26 @@ pub fn ecriture_alertes_permise_de(f: &Path, attente: &MiseDeCoteEnAttente) -> b
         return true;
     }
     false
+}
+
+/// Écrit alertes.json, borné aux 1000 dernières
+pub fn ecrire_alertes(alertes: &mut Vec<Alerte>) -> bool {
+    let f = dossier().join("alertes.json");
+    let mut lire = || lire_controle_detail(&f, !lisible_en_echec("alertes.json"), TAILLE_MAX_ALERTES);
+    ecrire_alertes_de(&f, alertes, &mut lire, &MISE_DE_COTE_EN_ATTENTE)
+}
+
+/// `ecrire_alertes` dans le fichier `f`, relu par `lire` (tests : dossier de travail)
+pub fn ecrire_alertes_de(f: &Path, alertes: &mut Vec<Alerte>, lire: &mut dyn FnMut() -> Lecture, attente: &MiseDeCoteEnAttente) -> bool {
+    let permise = ecriture_alertes_permise_de(f, alertes, lire, attente);
+    if alertes.len() > 1000 {
+        let surplus = alertes.len() - 1000;
+        alertes.drain(..surplus);
+    }
+    if permise {
+        let _ = ecrire_suivi("alertes.json", f, alertes);
+    }
+    true
 }
 
 /// Lecture d'alertes.json sans aucun effet (API) : lecture contrôlée et tolérante, rien n'est déplacé

@@ -264,6 +264,12 @@ pub fn droits_lecture_de(lecteurs: Option<&[Lecteur]>) -> (String, Conforme) {
     }))
 }
 
+/// Retire les lecteurs d'un sous-dossier existant (couture de test)
+#[cfg(test)]
+pub fn retirer_lecteurs_avec(_base: &Path, _id: &str, _sddl: &str, _conforme: &dyn Fn(&crate::natif::Securite) -> Result<(), String>) -> Result<(), String> {
+    Ok(())
+}
+
 /// Accès du handle de la racine : READ_CONTROL, WRITE_DAC, WRITE_OWNER, FILE_READ_ATTRIBUTES
 const ACCES_RACINE: u32 = 0x0002_0000 | 0x0004_0000 | 0x0008_0000 | 0x80;
 
