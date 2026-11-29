@@ -569,7 +569,7 @@ public class SourceSimulee : RealProxy
     $lc = New-Object "Collections.Generic.List[$($collT.FullName)]"; $lc.Add((& $nouv $collT @{ Id = 'Connexions'; Etat = 'Indisponible'; Raison = 'r' + [char]0x202E }))
     $etatP = & $nouv $etatT @{ Collectes = $lc }
     $panne = [string](& $t 'VueReseauFluent').GetMethod('Panne').Invoke($null, @($etatP, 'Connexions'))
-    Cas 'Connexions : collecte en panne trouvée et neutralisée, aucune pour une autre collecte' ($panne.Contains('Connexions') -and -not ($panne -match "\u202E") -and $null -eq (& $t 'VueReseauFluent').GetMethod('Panne').Invoke($null, @($etatP, 'Processus'))) $panne
+    Cas 'Connexions : collecte en panne trouvée et neutralisée, aucune pour une autre collecte' ($panne.Contains([string](& $t 'Couverture').GetMethod('Nom').Invoke($null, @('Connexions'))) -and -not ($panne -match "\u202E") -and $null -eq (& $t 'VueReseauFluent').GetMethod('Panne').Invoke($null, @($etatP, 'Processus'))) $panne
 
     # T-4 : sous-titre de Connexions au même seuil que l'onglet « Suspectes » et la pastille (cause 1 de la PR #308)
     $rT4 = & $res $lf $true $false $null
