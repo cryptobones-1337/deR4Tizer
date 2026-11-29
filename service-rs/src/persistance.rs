@@ -96,19 +96,29 @@ pub(crate) fn reference_relue(entrees: Vec<EntreeDemarrage>, cle_neuve: bool) ->
     }).collect()
 }
 
-/// Décision pure (testée) : signataire de la cible d'une entrée. Cible relative : « ? » (un nom non résolu serait cherché
-/// dans le dossier courant du service). La cible est jugée sur son texte AVANT tout accès (audit du 2026-11-29, D-5 : une
-/// valeur Run d'un compte standard faisait ouvrir un chemin réseau en SYSTEM) : chemin réseau jamais ouvert, lu comme non
-/// signé ; autre chemin que le service n'ouvre pas (lecteur mappé, absent) ou fichier absent : « ? »
-pub(crate) fn signataire_de_cible(cible: &str, lisible: &dyn Fn(&str) -> bool, present: &dyn Fn(&str) -> bool,
+/// Décision pure (testée) : signataire de la cible d'une entrée, à barres obliques inverses (`normaliser`). Cible relative :
+/// « ? » (un nom non résolu serait cherché dans le dossier courant du service). La cible est jugée sur son texte AVANT tout
+/// accès (audit du 2026-11-29, D-5 : une valeur Run d'un compte standard faisait ouvrir un chemin réseau en SYSTEM) : chemin
+/// réseau jamais ouvert, lu comme non signé ; lecteur à lettre que le service n'ouvre pas (mappé, absent) : « ? ». Fichier
+/// ou dossier introuvable : « ? » ; toute autre réponse (lien, accès refusé, dossier) n'est jamais prise pour une absence :
+/// la lecture décide et la rend non signée si elle est impossible (sens méfiant)
+pub(crate) fn signataire_de_cible(cible: &str, lisible: &dyn Fn(&str) -> bool, presence: &dyn Fn(&str) -> natif::Presence,
                                   signataire: &mut dyn FnMut(&str) -> String) -> String {
     if !Path::new(cible).is_absolute() {
         return "?".into();
     }
     if !lisible(cible) {
-        return if cible.replace('/', r"\").starts_with(r"\\") { String::new() } else { "?".into() };
+        return if cible.starts_with(r"\\") { String::new() } else { "?".into() };
     }
-    if present(cible) { signataire(cible) } else { "?".into() }
+    match presence(cible) {
+        natif::Presence::Absent => "?".into(),
+        natif::Presence::Fichier | natif::Presence::Lien | natif::Presence::Autre => signataire(cible),
+    }
+}
+
+/// Barres obliques d'un chemin ramenées à la barre inverse : Windows lance `C:/x/y.exe` comme `C:\x\y.exe` (D-5)
+fn normaliser(chemin: &str) -> String {
+    chemin.replace('/', r"\")
 }
 
 /// Cible, signataire et remarques d'une entrée du relevé (testée). Lus sur la commande et la cible non masquées (audit de
@@ -116,7 +126,7 @@ pub(crate) fn signataire_de_cible(cible: &str, lisible: &dyn Fn(&str) -> bool, p
 /// masquée reste en mémoire (revue de #328, S328-01)
 pub(crate) fn evaluer_entree(e: &mut EntreeDemarrage, signataire: &mut dyn FnMut(&str) -> String) {
     let brute = cible(e.commande_pour_analyse());
-    e.signataire = signataire_de_cible(&brute, &natif::lisible_en_systeme, &natif::present_sans_lien, signataire);
+    e.signataire = signataire_de_cible(&normaliser(&brute), &natif::lisible_en_systeme, &natif::presence, signataire);
     let publiee = commun::masquer_secrets(&brute);
     e.cible_analysee = (publiee != brute).then_some(brute);
     e.cible = publiee;
@@ -272,7 +282,7 @@ pub(crate) fn evaluer(e: &EntreeDemarrage) -> String {
     if let Some(s) = crate::processus::suspicion(commande) {
         r.push(s.to_string());
     }
-    if dossier_suspect().is_match(cible) {
+    if dossier_suspect().is_match(&normaliser(cible)) {
         r.push("dossier suspect".into());
     }
     if matches!(e.categorie.as_str(), "IFEO" | "AppInit" | "WMI") {
@@ -294,7 +304,7 @@ pub(crate) fn evaluer(e: &EntreeDemarrage) -> String {
     // cas du détournement COM par le profil d'un utilisateur (HKCU, non lu ici), signalé plutôt que tu
     // Préfixe « COM » seul (pas le format exact) : un ClassId mal formé ne doit pas faire taire la remarque
     if !tache_windows && e.categorie == "Tâche planifiée" && commande.starts_with("COM ")
-        && !(natif::lisible_en_systeme(cible) && Path::new(cible).is_file()) {
+        && natif::presence(cible) != natif::Presence::Fichier {
         r.push("serveur COM non enregistré pour la machine".into());
     }
     r.join(", ")
@@ -364,15 +374,17 @@ pub fn cible(commande: &str) -> String {
         let dossiers = std::iter::once(natif::dossier_systeme()).chain(path.split(';').filter(|d| !d.is_empty()).map(developper));
         for d in dossiers {
             let mut candidat = Path::new(&d).join(&chemin).to_string_lossy().to_string();
-            // Un nom d'hôte seul (« \\hote ») remplace le dossier dans `join` : jamais ouvert (D-5)
-            if !natif::lisible_en_systeme(&candidat) {
+            // Aucun lien suivi, aucun dossier réseau du PATH ouvert (D-5) : un candidat derrière un lien est retenu sans être
+            // ouvert, sa lecture est ensuite refusée (non signé)
+            let trouve = |c: &str| matches!(natif::presence(&normaliser(c)), natif::Presence::Fichier | natif::Presence::Lien);
+            if !natif::lisible_en_systeme(&normaliser(&candidat)) {
                 continue;
             }
-            if !candidat.to_lowercase().ends_with(".exe") && Path::new(&format!("{candidat}.exe")).is_file() {
+            if !candidat.to_lowercase().ends_with(".exe") && trouve(&format!("{candidat}.exe")) {
                 candidat.push_str(".exe");
             }
             // Un fichier seulement : un dossier du même nom (System32\COM…) n'est pas lancé
-            if Path::new(&candidat).is_file() {
+            if trouve(&candidat) {
                 chemin = candidat;
                 break;
             }
