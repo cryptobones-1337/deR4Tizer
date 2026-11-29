@@ -5,7 +5,8 @@
 //! Échec fermé (audit du 2026-11-23, A-2-2) : ces fichiers portent aussi les stratégies machine d'autres outils
 //! (Defender, Windows Update, restrictions). Seul « fichier introuvable » vaut « vide » ; un fichier présent mais
 //! illisible, tronqué ou d'un format non compris arrête l'opération avant toute écriture. Chaque fichier est écrit
-//! d'un bloc (fichier voisin puis remplacement), sans changer ses droits.
+//! d'un bloc (fichier voisin puis remplacement), sans changer ses droits ; si ses droits ne sont pas ceux qu'hérite un
+//! fichier neuf, il est réécrit en place, non atomique, après une copie relue de l'original (audit du 2026-11-29, D-17).
 
 use std::fs;
 use std::io::Write;
@@ -105,7 +106,7 @@ pub fn mode_ecriture(original: Option<&crate::natif::Securite>, voisin: Option<&
 
 /// Écrit un fichier de la GPO d'un bloc : fichier voisin dans le même dossier, relu, puis remplacement
 /// (MoveFileExW, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) si les droits restent les mêmes ; sinon
-/// réécriture en place relue. Le chemin doit être un fichier ordinaire (jamais un lien) ou absent.
+/// réécriture en place relue, l'original copié avant (D-17). Le chemin doit être un fichier ordinaire (jamais un lien) ou absent.
 pub fn ecrire_d_un_bloc(chemin: &Path, contenu: &[u8]) -> Result<(), String> {
     let nom = nom_court(chemin);
     let dossier = chemin.parent().ok_or_else(|| format!("{nom} : dossier introuvable"))?;
@@ -148,15 +149,71 @@ pub fn ecrire_d_un_bloc(chemin: &Path, contenu: &[u8]) -> Result<(), String> {
         }),
         ModeEcriture::EnPlace => {
             let _ = fs::remove_file(&voisin);
-            let r = (|| -> std::io::Result<()> {
-                // Sans création : le fichier existe, et ses droits restent les siens
-                let mut f = fs::OpenOptions::new().write(true).truncate(true).open(chemin)?;
-                f.write_all(contenu)?;
-                f.sync_all()
-            })();
-            r.map_err(|e| e.to_string()).and_then(|_| relire_identique(chemin, contenu)).map_err(|e| format!("{nom} : réécriture en place en échec ({e})"))
+            reecrire_en_place(chemin, contenu)
         }
     }
+}
+
+/// Droits de la copie de l'original : SYSTEM, administrateurs et son propriétaire (« OW »), sans rien hériter du dossier,
+/// les droits de l'original pouvant être plus stricts que ceux du dossier
+const DROITS_COPIE: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)";
+
+/// Réécriture en place (D-17) : l'original est copié à côté (« <nom>.d4t.orig »), vidé sur le disque et relu avant la
+/// troncature, puis remis si l'écriture ou la relecture échoue. La copie n'est retirée qu'une fois le fichier relu bon ;
+/// elle reste après un arrêt brutal ou une remise en échec, et n'est jamais écrasée tant qu'elle diffère du fichier
+fn reecrire_en_place(chemin: &Path, contenu: &[u8]) -> Result<(), String> {
+    let nom = nom_court(chemin);
+    let original = fs::read(chemin).map_err(|e| format!("{nom} illisible ({e}) : rien n'est modifié"))?;
+    let copie = chemin.with_file_name(format!("{nom}.d4t.orig"));
+    let nom_copie = nom_court(&copie);
+    match lire_ou_absent(&copie) {
+        Ok(None) => {}
+        Ok(Some(o)) if o == original => {}
+        Ok(Some(_)) => {
+            return Err(format!(
+                "{nom} : la copie « {nom_copie} » d'une réécriture interrompue est dans le même dossier, différente du fichier : rien n'est modifié (en administrateur, la remettre à la place de {nom} ou la retirer)"
+            ))
+        }
+        Err(e) => return Err(format!("{e} : rien n'est modifié")),
+    }
+    let preparee = crate::natif::ecrire_fichier_protege(&copie, &original, DROITS_COPIE)
+        .and_then(|_| fs::OpenOptions::new().write(true).open(&copie).and_then(|f| f.sync_all()).map_err(|e| e.to_string()))
+        .and_then(|_| relire_identique(&copie, &original));
+    if let Err(e) = preparee {
+        let _ = fs::remove_file(&copie);
+        return Err(format!("{nom} : copie de l'original non écrite ({e}) : rien n'est modifié"));
+    }
+    let retirer_copie = || {
+        if let Err(e) = fs::remove_file(&copie) {
+            crate::commun::journal(&format!("GPO locale : copie « {nom_copie} » non retirée ({e})"));
+        }
+    };
+    let Err(e) = remplir_en_place(chemin, contenu) else {
+        retirer_copie();
+        return Ok(());
+    };
+    if relire_identique(chemin, &original).is_ok() {
+        retirer_copie();
+        return Err(format!("{nom} : réécriture en place en échec ({e}) : rien n'est modifié"));
+    }
+    match remplir_en_place(chemin, &original) {
+        Ok(()) => {
+            retirer_copie();
+            Err(format!("{nom} : réécriture en place en échec ({e}) : contenu d'origine remis et relu"))
+        }
+        Err(r) => Err(format!("{nom} : réécriture en place en échec ({e}), et contenu d'origine non remis ({r}) : il est gardé dans la copie « {nom_copie} » du même dossier")),
+    }
+}
+
+/// Vide puis écrit le fichier lui-même, et le relit
+fn remplir_en_place(chemin: &Path, contenu: &[u8]) -> Result<(), String> {
+    let r = (|| -> std::io::Result<()> {
+        // Sans création : le fichier existe, et ses droits restent les siens
+        let mut f = fs::OpenOptions::new().write(true).truncate(true).open(chemin)?;
+        f.write_all(contenu)?;
+        f.sync_all()
+    })();
+    r.map_err(|e| e.to_string()).and_then(|_| relire_identique(chemin, contenu))
 }
 
 /// Décision pure : nom d'un fichier voisin de deR4Tizer pour ce fichier, motif exact « <nom>.d4t-<chiffres>.tmp »
