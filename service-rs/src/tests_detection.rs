@@ -2722,3 +2722,18 @@ fn bas_001_s217_04_et_05_regroupement_et_dernier_etat_connu() {
     // câblage
     assert!(include_str!("moniteur.rs").contains("baseline_avant = Some(baseline::retenir(baseline_avant.as_ref(), &b));"));
 }
+
+/// RES-004 : une adresse publique ne compte que sur une carte qui a une passerelle par défaut (vu sur le poste en v4.4 :
+/// lien d'admin du labo sur un commutateur Hyper-V interne, sans passerelle, « PC exposé » en permanence)
+#[test]
+fn adresse_publique_exposee_seulement_avec_passerelle() {
+    use crate::parefeu::exposee_par_la_carte_test as exposee;
+    let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+    assert!(exposee(&ip("198.51.100.1"), true));
+    assert!(!exposee(&ip("198.51.100.1"), false));
+    assert!(exposee(&ip("2001:db8:1::10"), true));
+    assert!(!exposee(&ip("2001:db8:1::10"), false));
+    // Adresse privée : jamais, passerelle ou non
+    assert!(!exposee(&ip("172.16.5.4"), true));
+    assert!(!exposee(&ip("10.0.0.5"), true));
+}

@@ -284,33 +284,47 @@ pub fn publique(ip: &IpAddr) -> bool {
     }
 }
 
-/// Adresses publiques portées directement par une carte réseau (GetAdaptersAddresses)
+/// Adresses publiques portées directement par une carte réseau qui a une passerelle par défaut (GetAdaptersAddresses)
 pub fn adresses_publiques() -> Vec<String> {
     let mut l = Vec::new();
-    for (ip, _, nom) in adresses_cartes() {
-        if publique(&ip) {
+    for (ip, _, nom, passerelle) in adresses_cartes() {
+        if exposee_par_la_carte(&ip, passerelle) {
             l.push(format!("{ip} ({nom})"));
         }
     }
     l
 }
 
+/// Décision pure (testée) : une adresse publique ne rend le PC joignable depuis Internet que sur une carte qui a une
+/// passerelle par défaut. Sans passerelle (commutateur Hyper-V interne ou privé, lien direct vers une VM), aucun trafic
+/// d'Internet ne peut y arriver ni en repartir : vu sur le poste du mainteneur en v4.4, l'adresse du lien d'admin du
+/// labo (198.51.100.1, plage de documentation gardée publique pour le banc, #326) donnait « PC exposé » en permanence
+fn exposee_par_la_carte(ip: &IpAddr, passerelle: bool) -> bool {
+    publique(ip) && passerelle
+}
+
+#[cfg(test)]
+pub(crate) fn exposee_par_la_carte_test(ip: &IpAddr, passerelle: bool) -> bool {
+    exposee_par_la_carte(ip, passerelle)
+}
+
 /// Toutes les adresses du poste, toutes cartes et toutes plages confondues, avec la longueur du préfixe de leur réseau
 /// local (GetAdaptersAddresses, `OnLinkPrefixLength`) ; vide si la lecture échoue : rien n'est alors écarté par
 /// `diffusion_du_poste`, l'alerte reste (échec vers l'alerte)
 pub fn adresses_du_poste() -> Vec<(IpAddr, u8)> {
-    adresses_cartes().into_iter().map(|(ip, prefixe, _)| (ip, prefixe)).collect()
+    adresses_cartes().into_iter().map(|(ip, prefixe, _, _)| (ip, prefixe)).collect()
 }
 
-/// Adresses de monodiffusion de chaque carte réseau, avec la longueur du préfixe du réseau local et le nom de la carte
-fn adresses_cartes() -> Vec<(IpAddr, u8, String)> {
-    use windows::Win32::NetworkManagement::IpHelper::{GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH};
+/// Adresses de monodiffusion de chaque carte réseau, avec la longueur du préfixe du réseau local, le nom de la carte et
+/// la présence d'une passerelle par défaut sur cette carte (une adresse 0.0.0.0, celle d'un VPN, compte comme passerelle)
+fn adresses_cartes() -> Vec<(IpAddr, u8, String, bool)> {
+    use windows::Win32::NetworkManagement::IpHelper::{GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH};
     use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6};
     let mut l = Vec::new();
     unsafe {
         let mut taille: u32 = 32 * 1024;
         let mut tampon = vec![0u8; taille as usize];
-        let drapeaux = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        let drapeaux = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_INCLUDE_GATEWAYS;
         let mut r = GetAdaptersAddresses(AF_UNSPEC.0 as u32, drapeaux, None, Some(tampon.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH), &mut taille);
         if r == 111 {
             tampon = vec![0u8; taille as usize];
@@ -322,6 +336,7 @@ fn adresses_cartes() -> Vec<(IpAddr, u8, String)> {
         let mut a = tampon.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
         while !a.is_null() {
             let nom = (*a).FriendlyName.to_string().unwrap_or_default();
+            let passerelle = !(*a).FirstGatewayAddress.is_null();
             let mut u = (*a).FirstUnicastAddress;
             while !u.is_null() {
                 let sa = (*u).Address.lpSockaddr;
@@ -336,7 +351,7 @@ fn adresses_cartes() -> Vec<(IpAddr, u8, String)> {
                         None
                     };
                     if let Some(ip) = ip {
-                        l.push((ip, (*u).OnLinkPrefixLength, nom.clone()));
+                        l.push((ip, (*u).OnLinkPrefixLength, nom.clone(), passerelle));
                     }
                 }
                 u = (*u).Next;
