@@ -60,7 +60,7 @@ read access. Main content:
 | `mesures.json` | Measurements of the monitoring cycle (`mesure.rs`). |
 | `filtrage-etat.json`, `filtrage-origine.json` | Published state of domain name filtering; original DNS settings of the adapters, to give them back (phase 7). |
 | `lecteurs.json` | Accounts authorized to read. |
-| `etat.json`, `alertes.json`, `incidents.json`, `journal.txt` | Published state, alerts, incidents, service log (2 MB, then `journal.1.txt` to `journal.5.txt`, audit of 2026-11-23, A-8-3; rotation refused by a held file: one pending generation `journal.0.txt`, `journal.txt` capped at 4 MB, lines not written counted (SAN-013; number and reason only in the Windows event log), audit of 2026-11-29, D-7 and D-22). |
+| `etat.json`, `alertes.json`, `incidents.json`, `journal.txt` | Published state, alerts, incidents, service log (2 MB, then `journal.1.txt` to `journal.5.txt`, audit of 2026-11-23, A-8-3; rotation refused by a held file (`journal.txt` or a generation): one pending generation `journal.0.txt`, `journal.txt` capped at 4 MB, lines not written counted (SAN-013; number and reason only in the Windows event log), audit of 2026-11-29, D-7 and D-22). |
 | `siem\` | Normalized events, one NDJSON file per day (30 days, 1 GB at most, 1 GB / 30 per day; the current day's file is never deleted, audit of 2026-11-23, A-6-3). Secrets in command lines masked (A-6-1). |
 | `trafic.json`, `dpi.json`, `ids.json`, `reseau.json`, `exposition.json`, `dns.json` | Results of the network analysis (`dpi.json`: path of cleartext HTTP requests without the query string, secrets masked). |
 | `menaces\`, `menaces.json`, `regles\`, `geoip\` | Threat lists, IDS rules, GeoIP data. |
