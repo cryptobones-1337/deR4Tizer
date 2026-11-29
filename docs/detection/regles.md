@@ -215,7 +215,9 @@ experimental modules.
 - **Rationale**: a PC with no router or NAT in front of it is reachable from the Internet.
 - **Conditions**: check every 100 passes of the cycle; the alert fires when a public network appears on a network
   adapter since the previous inventory: a public IPv4 address, or a global IPv6 /64 prefix, regardless of the
-  adapter name. Temporary IPv6 addresses, which Windows renews every day within the same prefix, do not count
+  adapter name, on an adapter that has a default gateway (an address on an adapter without one, such as a Hyper-V
+  internal or private switch, cannot be reached from the Internet; seen on v4.4 on the maintainer's machine: the lab's
+  admin link in the documentation range kept the PC "exposed" permanently; the same list feeds the exposure badge). Temporary IPv6 addresses, which Windows renews every day within the same prefix, do not count
   (review of #87, D1 and R2-D1). Before
   PR 3.8, only a rising **number** of addresses raised an alert. A PC already exposed when the service starts triggers no
   alert (addresses recorded at startup). Unchanged limit: an inventory that fails returns an empty list, and the addresses
@@ -228,7 +230,7 @@ experimental modules.
   #87).
   False positives measured in a VM (`mesure` scenario, 22 min of synthetic activity, service in learning mode): none; the VM has no public address. The
   measurement underestimates them: new account, few programs, local connections only.
-- **Tests**: `res_004_positif` (address appeared; address that replaces another one; new IPv6 prefix),
+- **Tests**: `adresse_publique_exposee_seulement_avec_passerelle` (pure decision on the adapter's gateway), `res_004_positif` (address appeared; address that replaces another one; new IPv6 prefix),
   `res_004_negatif` (same addresses; address gone; temporary IPv6 address renewed within the same prefix; same
   address on another adapter), on the recorded form "address (adapter)", which `res_004_forme_du_releve` ties to the code that
   produces it; pure decision `moniteur::alerte_adresses_publiques`. PR 3.8: address-by-address comparison;
