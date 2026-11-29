@@ -909,9 +909,10 @@ fn ecrire_sauvegarde(sauvegarde: &Sauvegarde) -> Result<(), String> {
 
 /// Lecture vérifiée des fichiers de la GPO locale avant toute écriture (audit du 2026-11-23, A-2-2) : Registry.pol,
 /// gpt.ini (version comprise) et audit.csv ; rend la stratégie d'audit. Un fichier présent mais illisible ou non
-/// compris arrête l'opération, et le message le dit
-fn lire_gpo_avant_ecriture() -> Result<gpo::AuditCsv, String> {
-    gpo::lire_pol()
+/// compris, ou vide alors que des règles sont appliquées (D-17), arrête l'opération, et le message le dit
+fn lire_gpo_avant_ecriture(sauvegarde: &Sauvegarde) -> Result<gpo::AuditCsv, String> {
+    refus_si_vide(&gpo::racine(), !sauvegarde.regles.is_empty())
+        .and_then(|_| gpo::lire_pol())
         .and_then(|_| gpo::lire_gpt())
         .and_then(|g| gpo::maj_gpt(&g, false))
         .and_then(|_| gpo::lire_audit())
@@ -963,30 +964,54 @@ pub fn decision_annulation(posees: &[String], origine: Option<&str>, actuelle: O
     posees.iter().map(|p| a_remettre(p, origine, actuelle)).find(|d| *d != Decision::Laisser).unwrap_or(Decision::Laisser)
 }
 
-// Coutures de test (D-17, D-18), hors du binaire : le comportement actuel, que les tests doivent refuser. Remplacées par
-// le correctif qui suit.
-#[cfg(test)]
-pub fn refus_si_vide(_racine: &std::path::Path, _regles_appliquees: bool) -> Result<(), String> {
+/// Décision pure (audit du 2026-11-29, D-17) : deR4Tizer n'écrit jamais un fichier de la GPO vide (0 octet). Vide alors
+/// que des règles sont appliquées, il a pu être tronqué par une réécriture en place interrompue : le lire « aucune
+/// stratégie » effacerait celles des autres outils
+pub fn refus_si_vide(racine: &std::path::Path, regles_appliquees: bool) -> Result<(), String> {
+    for (src, nom) in FICHIERS_GPO {
+        if regles_appliquees && gpo::lire_ou_absent(&racine.join(src))?.is_some_and(|o| o.is_empty()) {
+            return Err(format!("{nom} vide alors que des règles de la baseline sont appliquées (contenu perdu ? copie « {nom}.d4t.orig » du même dossier, si elle existe)"));
+        }
+    }
     Ok(())
 }
 
-#[cfg(test)]
-pub fn decision_annulation_audit(_reglage: u32, _origine: u32, _actuelle: u32) -> Decision {
-    Decision::RemettreOrigine
+/// Décision pure (audit du 2026-11-29, D-18) : même règle que decision_annulation pour une sous-catégorie d'audit ; la
+/// valeur posée est l'origine plus le réglage de la règle
+pub fn decision_annulation_audit(reglage: u32, origine: u32, actuelle: u32) -> Decision {
+    decision_annulation(&[(origine | reglage).to_string()], Some(&origine.to_string()), Some(&actuelle.to_string()))
 }
 
-#[cfg(test)]
-pub fn annuler_ligne_audit(lignes: &mut Vec<(String, String, u32)>, guid: &str, _reglage: u32, origine: u32) -> Option<u32> {
-    if let Some(l) = lignes.iter_mut().find(|l| l.0 == guid.to_uppercase()) {
-        l.2 = origine;
+/// Ligne d'audit.csv de la règle annulée : remise à l'origine (retirée si l'origine est « aucun ») si elle vaut encore la
+/// valeur posée ou l'origine ; sinon laissée telle quelle, et sa valeur est rendue (D-18). Les autres lignes, même à 0,
+/// restent
+pub fn annuler_ligne_audit(lignes: &mut Vec<(String, String, u32)>, guid: &str, reglage: u32, origine: u32) -> Option<u32> {
+    let guid = guid.to_uppercase();
+    let l = lignes.iter_mut().find(|l| l.0 == guid)?;
+    if decision_annulation_audit(reglage, origine, l.2) == Decision::Laisser {
+        return Some(l.2);
     }
-    lignes.retain(|l| l.2 != 0);
+    l.2 = origine;
+    lignes.retain(|l| l.0 != guid || l.2 != 0);
     None
 }
 
-#[cfg(test)]
-pub fn decision_annulation_taille(_cible_ko: u32, _origine: u64, _actuelle: u64, _strategie_tiers_ko: Option<u64>) -> Decision {
-    Decision::RemettreOrigine
+/// Décision pure (D-18) : la taille d'origine d'un journal n'est remise que si la taille actuelle est celle de la règle ou
+/// déjà l'origine ; une taille plus grande que celle de la règle, journal ou stratégie d'un tiers laissée en place (que
+/// Windows ne relit qu'au redémarrage du service Journal d'événements), n'est jamais réduite
+pub fn decision_annulation_taille(cible_ko: u32, origine: u64, actuelle: u64, strategie_tiers_ko: Option<u64>) -> Decision {
+    if strategie_tiers_ko.is_some_and(|ko| ko > cible_ko as u64) {
+        return Decision::Laisser;
+    }
+    decision_annulation(&[(cible_ko as u64 * 1024).to_string()], Some(&origine.to_string()), Some(&actuelle.to_string()))
+}
+
+/// Sous-catégorie d'audit de la règle pour un GUID lu dans la sauvegarde (nom, réglage) ; None si étranger à la règle
+fn audit_de(r: &Regle, guid: &str) -> Option<(&'static str, u32)> {
+    r.mecanismes.iter().find_map(|m| match m {
+        Audit { guid: g, nom, reglage } if g.eq_ignore_ascii_case(guid) => Some((*nom, *reglage)),
+        _ => None,
+    })
 }
 
 fn entree(cle: &str, nom: &str, v: &Valeur) -> EntreePol {
@@ -1110,7 +1135,7 @@ pub fn appliquer(regles_demandees: &[&Regle]) -> Result<String, String> {
     let regles: &[&Regle] = &regles;
     // GPO locale lue en échec fermé avant toute écriture : un fichier présent mais illisible ou non compris arrête
     // tout, au lieu d'être lu vide puis réécrit sans les stratégies d'autres outils (audit du 2026-11-23, A-2-2)
-    let mut audit = lire_gpo_avant_ecriture()?;
+    let mut audit = lire_gpo_avant_ecriture(&sauvegarde)?;
     note.push_str(&sauvegarder_fichiers_gpo().map_err(|e| format!("{e} : rien n'a été modifié."))?);
     let mut ajouts = Vec::new();
     let mut audit_modifie = false;
@@ -1239,7 +1264,7 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
     }
     let mut retraits = Vec::new();
     // Lue avant toute écriture, registre compris (A-2-2)
-    let mut audit = lire_gpo_avant_ecriture()?;
+    let mut audit = lire_gpo_avant_ecriture(&sauvegarde)?;
     // Valeurs changées depuis par un tiers, laissées en place et citées dans le message (A-2-3)
     let mut laissees: Vec<String> = Vec::new();
     // Règles appliquées avant l'annulation : leurs valeurs sont celles posées par deR4Tizer, jamais « un tiers »
@@ -1249,6 +1274,9 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
     let mut tiers: Vec<(String, String, Option<String>, bool, &str)> = Vec::new();
     // Valeurs actuelles illisibles : rien n'est touché, la règle reste dans la sauvegarde (S270-03)
     let mut illisibles: Vec<String> = Vec::new();
+    // Réglages d'audit changés par un tiers, lus avant l'annulation (GUID, nom, valeur, règle) : relus après gpupdate, et
+    // rétablis au besoin (D-18)
+    let mut audit_tiers: Vec<(String, &str, u32, &str)> = Vec::new();
     let mut audit_modifie = false;
     let mut n = 0;
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
@@ -1325,18 +1353,29 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
                     remise &= ok;
                 }
                 ["audit", guid, _] => {
+                    // Sous-catégorie recoupée avec la règle, comme une clé de registre (S220-01)
+                    let Some((nom, reglage)) = audit_de(r, guid) else {
+                        remise = false;
+                        etrangeres.push(commun::borner_texte(&format!("{} : audit {guid}", r.id), 200));
+                        continue;
+                    };
                     let avant: u32 = valeur.as_deref().and_then(|v| v.parse().ok()).unwrap_or(0);
-                    if let Some(l) = audit.lignes.iter_mut().find(|l| l.0 == guid.to_uppercase()) {
-                        l.2 = avant;
+                    // Réglage actuel illisible : rien n'est touché, la règle reste dans la sauvegarde (D-18, comme S270-03)
+                    let Some(actuelle) = gpo::audit_effectif(guid) else {
+                        remise = false;
+                        illisibles.push(commun::borner_texte(&format!("{} : audit « {nom} »", r.id), 200));
+                        continue;
+                    };
+                    // Changé depuis par un tiers (ni posé, ni d'origine) : laissé, et rétabli après gpupdate au besoin
+                    // (D-18) ; une ligne d'audit.csv changée par un tiers est laissée aussi, gpupdate l'appliquera
+                    let ligne_laissee = annuler_ligne_audit(&mut audit.lignes, guid, reglage, avant);
+                    if decision_annulation_audit(reglage, avant, actuelle) == Decision::Laisser {
+                        audit_tiers.push((guid.to_string(), nom, actuelle, r.id));
+                    } else if let Some(v) = ligne_laissee {
+                        laissees.push(commun::borner_texte(&format!("{} : audit.csv, « {nom} » = {}", r.id, nom_audit(v)), 200));
+                    } else {
+                        remise &= poser_audit(guid, avant);
                     }
-                    let ok = std::process::Command::new(gpo::outil_systeme("auditpol.exe"))
-                        .args(["/set", &format!("/subcategory:{guid}"),
-                            &format!("/success:{}", if avant & 1 != 0 { "enable" } else { "disable" }),
-                            &format!("/failure:{}", if avant & 2 != 0 { "enable" } else { "disable" })])
-                        .output()
-                        .map(|o| o.status.success())
-                        .unwrap_or(false);
-                    remise &= ok;
                     audit_modifie = true;
                 }
                 ["journal", canal] => {
@@ -1346,13 +1385,31 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
                 }
                 ["taille", canal] => {
                     // Taille effective d'origine remise (B5), seulement pour un canal de la règle elle-même (S218-03)
-                    let canal_de_la_regle = r.mecanismes.iter().any(|m| matches!(m, Registre { cle, nom, .. } if canal_taille(cle, nom).map(|c| c.eq_ignore_ascii_case(canal)).unwrap_or(false)));
-                    let ok = match valeur.as_deref().and_then(|v| v.parse::<u64>().ok()).filter(|_| canal_de_la_regle) {
-                        Some(t) => std::process::Command::new(gpo::outil_systeme("wevtutil.exe")).args(["sl", canal, &format!("/ms:{t}")]).output()
-                            .map(|o| o.status.success()).unwrap_or(false),
-                        None => false,
+                    let du_canal = |cle: &str, nom: &str| canal_taille(cle, nom).map(|c| c.eq_ignore_ascii_case(canal)).unwrap_or(false);
+                    let cible = r.mecanismes.iter().find_map(|m| match m {
+                        Registre { cle, nom, valeur: Dword(ko) } if du_canal(cle, nom) => Some(*ko),
+                        _ => None,
+                    });
+                    let canal_de_la_regle = cible.is_some();
+                    let (Some(t), Some(ko)) = (valeur.as_deref().and_then(|v| v.parse::<u64>().ok()).filter(|_| canal_de_la_regle), cible) else {
+                        remise = false;
+                        continue;
                     };
-                    remise &= ok;
+                    // Taille actuelle illisible : rien n'est touché, la règle reste dans la sauvegarde (D-18)
+                    let Some(actuelle) = lire_taille_journal(canal) else {
+                        remise = false;
+                        illisibles.push(commun::borner_texte(&format!("{} : taille du journal « {canal} »", r.id), 200));
+                        continue;
+                    };
+                    // Changée depuis par un tiers, ou stratégie d'un tiers plus grande (relevée par la branche « reg ») :
+                    // jamais réduite (D-18)
+                    let strategie = tiers.iter().find(|t| du_canal(&t.0, &t.1)).and_then(|t| t.2.as_deref()).and_then(|v| v.trim().parse::<u64>().ok());
+                    if decision_annulation_taille(ko, t, actuelle, strategie) == Decision::Laisser {
+                        laissees.push(commun::borner_texte(&format!("{} : taille du journal « {canal} » = {actuelle} octets", r.id), 200));
+                        continue;
+                    }
+                    remise &= std::process::Command::new(gpo::outil_systeme("wevtutil.exe")).args(["sl", canal, &format!("/ms:{t}")]).output()
+                        .map(|o| o.status.success()).unwrap_or(false);
                 }
                 _ => {}
             }
@@ -1381,9 +1438,6 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
     }
     // Clé partagée encore utilisée par une règle appliquée : c'est sa valeur qui est posée
     tiers.retain(|(c, nm, _, _, _)| !ajouts.iter().any(|e: &EntreePol| e.cle.eq_ignore_ascii_case(c) && e.nom.eq_ignore_ascii_case(nm)));
-    if audit_modifie {
-        audit.lignes.retain(|l| l.2 != 0);
-    }
     // Valeurs d'origine déjà remises dans le registre ci-dessus ; une étape en échec est dite, jamais masquée
     // (relecture de la baseline du 2026-11-20, B1) : si la sauvegarde ne peut pas être mise à jour, les règles
     // annulées restent marquées appliquées et le message le dit
@@ -1425,6 +1479,15 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
             tiers_echecs.push((commun::borner_texte(&format!("{c}\\{nm} = {affiche}"), 200), *id));
         }
     }
+    // Même chose pour l'audit : gpupdate a pu appliquer l'ancienne ligne d'audit.csv (D-18)
+    for (guid, nom, v, id) in &audit_tiers {
+        let texte = commun::borner_texte(&format!("{id} : audit « {nom} » = {}", nom_audit(*v)), 200);
+        if gpo::audit_effectif(guid) == Some(*v) || (poser_audit(guid, *v) && gpo::audit_effectif(guid) == Some(*v)) {
+            laissees.push(texte);
+        } else {
+            tiers_echecs.push((texte, *id));
+        }
+    }
     let laissees_txt = message_laissees(&laissees);
     let pas_remises = remettre_valeurs(&valeurs_a_remettre);
     if !pas_remises.is_empty() || !tiers_echecs.is_empty() {
@@ -1462,6 +1525,17 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
         return Err(e);
     }
     Ok(format!("{n} règle(s) annulée(s) : valeurs d'origine restaurées.{laissees_txt}"))
+}
+
+/// Pose le réglage d'audit effectif d'une sous-catégorie (auditpol), 0..3
+fn poser_audit(guid: &str, v: u32) -> bool {
+    std::process::Command::new(gpo::outil_systeme("auditpol.exe"))
+        .args(["/set", &format!("/subcategory:{guid}"),
+            &format!("/success:{}", if v & 1 != 0 { "enable" } else { "disable" }),
+            &format!("/failure:{}", if v & 2 != 0 { "enable" } else { "disable" })])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
 /// Rétablit la valeur d'un tiers lue avant l'annulation (ou la laisse absente) et la relit (prérelecture de #270, D1)
