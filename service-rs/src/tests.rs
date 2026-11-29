@@ -1645,6 +1645,27 @@ fn audit_a_2_3_entree_pol_retiree_seulement_si_encore_posee() {
 }
 
 #[test]
+fn audit_n_2_valeur_partagee_retiree_si_posee_par_une_des_regles() {
+    // N-2 : deux règles annulées ensemble partagent la valeur (accès contrôlé aux dossiers, audit 2 et blocage 1) :
+    // l'entrée en place est retirée si elle vaut l'une des valeurs posées, quel que soit l'ordre des retraits
+    use crate::gpo::{fusionner_pol, EntreePol};
+    let cle = r"SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\Controlled Folder Access";
+    let nom = "EnableControlledFolderAccess";
+    let v = |n: u32| EntreePol::dword(cle, nom, n);
+    for retraits in [[v(2), v(1)], [v(1), v(2)]] {
+        for posee in [1, 2] {
+            assert_eq!(fusionner_pol(vec![v(posee)], &[], &retraits), (vec![], vec![]), "{posee} posée : retirée");
+        }
+        // Témoins : changée par un tiers (autre valeur, ou même nombre en texte), gardée et signalée une seule fois
+        for tiers in [v(0), v(3), EntreePol::texte(cle, nom, "1")] {
+            assert_eq!(fusionner_pol(vec![tiers.clone()], &[], &retraits), (vec![tiers.clone()], vec![tiers.clone()]), "changée par un tiers : gardée");
+        }
+    }
+    // Témoin : une seule règle annulée, la valeur de l'autre n'est pas la sienne
+    assert_eq!(fusionner_pol(vec![v(1)], &[], &[v(2)]), (vec![v(1)], vec![v(1)]));
+}
+
+#[test]
 fn audit_a_2_2_audit_csv_lu_en_echec_ferme() {
     // A-2-2 : audit.csv est en UTF-8 ([MS-GPAC] 2.2) ; UTF-16, octets non UTF-8, en-tête inconnu ou valeur hors
     // 0..3 : erreur, jamais « vide » ; les lignes d'options d'audit et d'audit global sont gardées telles quelles
