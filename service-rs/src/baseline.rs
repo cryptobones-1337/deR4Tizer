@@ -1030,7 +1030,9 @@ fn citer(l: &[String]) -> String {
 
 /// Décision pure (S-D1) : sans gpupdate réussi, une règle de registre ou d'audit annulée n'est pas vérifiée (la mise à
 /// jour suivante peut changer la valeur remise) : elle revient dans la sauvegarde. Sauf une règle de taille de journal,
-/// que forcer_tailles reposerait au démarrage suivant (R-3)
+/// que forcer_tailles reposerait au démarrage suivant (R-3). Limite : elle sort alors de la sauvegarde sans vérification ;
+/// une mise à jour suivante peut effacer la valeur MaxSize d'origine remise, que deR4Tizer ne connaît plus ; le message la
+/// cite
 pub fn a_reverifier(origine: &[(String, Option<String>)]) -> bool {
     let de = |p: &str| origine.iter().any(|(m, _)| m.starts_with(p));
     !de("taille|") && (de("reg|") || de("audit|"))

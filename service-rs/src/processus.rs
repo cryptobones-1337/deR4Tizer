@@ -922,8 +922,7 @@ impl Processus {
                     Note::Desactivee => collectes::desactivee(Collecte::AuditProcessus, &raison),
                     _ => collectes::echec(Collecte::AuditProcessus, &raison),
                 }
-                // 5 min, ou plus tôt si un 4688 contredit l'état noté (une relecture par minute au plus : auditpol est un
-                // processus lancé à chaque relevé)
+                // 5 min, ou plus tôt si un 4688 contredit l'état noté (une relecture par minute au plus)
                 let debut = Instant::now();
                 while debut.elapsed() < Duration::from_secs(300) {
                     std::thread::sleep(Duration::from_secs(5));
