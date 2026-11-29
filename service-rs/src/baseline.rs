@@ -917,7 +917,9 @@ fn lire_gpo_avant_ecriture(sauvegarde: &Sauvegarde) -> Result<GpoLue, String> {
         let vide = vides_admis(&dossier_gpo_origine(), sauvegarde.regles.values().map(Vec::as_slice));
         let pol = gpo::lire_pol(vide.pol)?;
         gpo::maj_gpt(&gpo::lire_gpt(vide.gpt)?, false)?;
-        Ok(GpoLue { pol, audit: gpo::lire_audit(vide.audit)?, vide })
+        let audit = gpo::lire_audit(vide.audit)?;
+        retirer_copies(&gpo::racine());
+        Ok(GpoLue { pol, audit, vide })
     };
     lire().map_err(|e| format!("GPO locale : {e} : rien n'a été modifié."))
 }
@@ -934,9 +936,15 @@ pub fn refus_copies(racine: &std::path::Path) -> Result<(), String> {
     FICHIERS_GPO.iter().try_for_each(|(src, _)| gpo::controler_copie(&racine.join(src)).map(|_| ()))
 }
 
-// Couture de test (R-4), hors du binaire, remplacée par le correctif qui suit
-#[cfg(test)]
-pub fn retirer_copies(_racine: &std::path::Path) {}
+/// Copies identiques à leur fichier retirées dès l'opération suivante, même si ce fichier n'est pas réécrit (R-4) : un
+/// changement ultérieur par un tiers les rendrait différentes. Échec : journalisé, la copie reste identique
+pub fn retirer_copies(racine: &std::path::Path) {
+    for (src, nom) in FICHIERS_GPO {
+        if let Err(e) = gpo::retirer_copie_identique(&racine.join(src)) {
+            commun::journal(&format!("GPO locale : copie identique de {nom} non retirée ({e})"));
+        }
+    }
+}
 
 /// Fichiers dont un contenu vide est admis (D-01) : celui que deR4Tizer n'a pas écrit (aucune règle appliquée ; pour
 /// audit.csv, aucune règle d'audit), et celui qui était déjà vide dans la copie d'origine (une première application
@@ -1021,9 +1029,11 @@ fn citer(l: &[String]) -> String {
 }
 
 /// Décision pure (S-D1) : sans gpupdate réussi, une règle de registre ou d'audit annulée n'est pas vérifiée (la mise à
-/// jour suivante peut changer la valeur remise) : elle revient dans la sauvegarde
+/// jour suivante peut changer la valeur remise) : elle revient dans la sauvegarde. Sauf une règle de taille de journal,
+/// que forcer_tailles reposerait au démarrage suivant (R-3)
 pub fn a_reverifier(origine: &[(String, Option<String>)]) -> bool {
-    origine.iter().any(|(m, _)| m.starts_with("reg|") || m.starts_with("audit|"))
+    let de = |p: &str| origine.iter().any(|(m, _)| m.starts_with(p));
+    !de("taille|") && (de("reg|") || de("audit|"))
 }
 
 /// Décision pure (audit du 2026-11-29, D-18) : même règle que decision_annulation pour une sous-catégorie d'audit ; la
@@ -1440,9 +1450,9 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
                         origines.push(commun::borner_texte(&format!("{} : audit « {nom} »", r.id), 200));
                         continue;
                     };
-                    // Réglage actuel illisible (libellé inconnu compris, D-08) : rien n'est touché, la règle reste dans la
+                    // Réglage actuel illisible (échec ou bits inattendus, R-1) : rien n'est touché, la règle reste dans la
                     // sauvegarde (D-18, comme S270-03)
-                    let Some(actuelle) = gpo::audit_effectif_sur(guid) else {
+                    let Some(actuelle) = gpo::audit_effectif(guid) else {
                         remise = false;
                         illisibles.push(commun::borner_texte(&format!("{} : audit « {nom} »", r.id), 200));
                         continue;
@@ -1640,7 +1650,7 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
 
 /// Réglage d'audit relu ; posé de nouveau au besoin, puis relu
 fn audit_tenu(guid: &str, v: u32) -> bool {
-    gpo::audit_effectif_sur(guid) == Some(v) || (poser_audit(guid, v) && gpo::audit_effectif_sur(guid) == Some(v))
+    gpo::audit_effectif(guid) == Some(v) || (poser_audit(guid, v) && gpo::audit_effectif(guid) == Some(v))
 }
 
 /// Pose le réglage d'audit effectif d'une sous-catégorie (auditpol), 0..3

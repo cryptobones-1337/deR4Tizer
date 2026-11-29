@@ -178,6 +178,14 @@ pub fn controler_copie(chemin: &Path) -> Result<bool, String> {
     ))
 }
 
+/// Retire la copie si elle est identique au fichier (rien n'est perdu) ; différente ou illisible : gardée (R-4)
+pub fn retirer_copie_identique(chemin: &Path) -> Result<(), String> {
+    match controler_copie(chemin) {
+        Ok(true) => fs::remove_file(chemin_copie(chemin)).map_err(|e| e.to_string()),
+        _ => Ok(()),
+    }
+}
+
 /// Lecture qui précède une fusion (S-D5) : un fichier vide (0 octet) n'est « aucune stratégie » que s'il est admis
 fn lire_pour_fusion(chemin: &Path, vide_admis: bool) -> Result<Option<Vec<u8>>, String> {
     match lire_ou_absent(chemin)? {
@@ -605,46 +613,27 @@ pub fn gpupdate() -> Result<(), String> {
     if s.status.success() { Ok(()) } else { Err(crate::commun::sortie_publiee(&s.stdout, usize::MAX)) }
 }
 
-// Coutures de test (R-1), hors du binaire, remplacées par le correctif qui suit
-#[cfg(test)]
-pub fn valeur_audit(bits: u32) -> Option<u32> {
-    Some(bits & 3)
-}
-
-#[cfg(test)]
-pub fn guid_u128(_guid: &str) -> Option<u128> {
-    None
-}
-
-/// Réglage d'audit effectif d'une sous-catégorie (auditpol, droits administrateur requis) : 0..3
+/// Réglage d'audit effectif d'une sous-catégorie, 0..3, lu en bits (AuditQuerySystemPolicy) et non dans le texte traduit
+/// d'auditpol (R-1) ; droits insuffisants, échec ou bits inattendus : illisible, jamais « aucun »
 pub fn audit_effectif(guid: &str) -> Option<u32> {
-    lire_audit_effectif(guid).map(|l| libelle_audit(&l).unwrap_or(0))
+    crate::natif::politique_audit(guid_u128(guid)?).and_then(valeur_audit)
 }
 
-/// Comme audit_effectif, mais un libellé inconnu (autre langue) est illisible, jamais « aucun » (D-08) : annulation
-pub fn audit_effectif_sur(guid: &str) -> Option<u32> {
-    lire_audit_effectif(guid).and_then(|l| libelle_audit(&l))
-}
-
-/// Décision pure : libellé du réglage d'audit, anglais ou français (Success / Succès, Failure / Échec) ; « No Auditing »
-/// et ses équivalents nomment l'audit sans succès ni échec ; tout autre libellé est inconnu (D-08)
-pub fn libelle_audit(libelle: &str) -> Option<u32> {
-    let l = libelle.to_lowercase();
-    match (l.contains("succ"), l.contains("fail") || l.contains("chec")) {
-        (true, true) => Some(3),
-        (true, false) => Some(1),
-        (false, true) => Some(2),
-        (false, false) if l.contains("audit") || l.contains("aucun") => Some(0),
+/// Décision pure : bits de AUDIT_POLICY_INFORMATION. 1 succès, 2 échec, 4 aucun (POLICY_AUDIT_EVENT_NONE), 0 aucun des
+/// deux ; toute autre valeur, « aucun » avec succès ou échec compris, est illisible
+pub fn valeur_audit(bits: u32) -> Option<u32> {
+    match bits {
+        0..=3 => Some(bits),
+        4 => Some(0),
         _ => None,
     }
 }
 
-fn lire_audit_effectif(guid: &str) -> Option<String> {
-    let s = Command::new(outil_systeme("auditpol.exe")).args(["/get", &format!("/subcategory:{guid}"), "/r"]).creation_flags(0x0800_0000).output().ok()?;
-    if !s.status.success() {
+/// GUID « {8-4-4-4-12} » en nombre ; None s'il est mal formé
+pub fn guid_u128(guid: &str) -> Option<u128> {
+    if !est_guid(guid) {
         return None;
     }
-    let t = String::from_utf8_lossy(&s.stdout);
-    let ligne = t.lines().nth(1)?;
-    ligne.split(',').nth(4).map(str::to_string)
+    let hexa: String = guid.chars().filter(char::is_ascii_hexdigit).collect();
+    u128::from_str_radix(&hexa, 16).ok()
 }
