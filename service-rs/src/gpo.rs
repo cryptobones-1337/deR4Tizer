@@ -113,10 +113,12 @@ pub fn ecrire_d_un_bloc(chemin: &Path, contenu: &[u8]) -> Result<(), String> {
     crate::commun::creer_dossiers(dossier).map_err(|e| format!("{nom} : dossier non créé ({e})"))?;
     let existe = match fs::symlink_metadata(chemin) {
         Ok(m) if m.file_type().is_file() => true,
-        Ok(_) => return Err(format!("{nom} n'est pas un fichier ordinaire : rien n'est écrit")),
+        Ok(_) => return Err(format!("{nom} n'est pas un fichier ordinaire : fichier inchangé")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(format!("{nom} illisible ({e}) : rien n'est écrit")),
+        Err(e) => return Err(format!("{nom} illisible ({e}) : fichier inchangé")),
     };
+    // Copie d'une réécriture interrompue différente du fichier, ou fichier absent : refus, dans tous les modes (S-D3)
+    let copie_identique = controler_copie(chemin)?;
     // Fichiers voisins laissés par un arrêt brutal (même motif exact, autre PID) : retirés avant l'écriture (S270-02)
     if let Ok(l) = fs::read_dir(dossier) {
         for x in l.flatten() {
@@ -135,7 +137,7 @@ pub fn ecrire_d_un_bloc(chemin: &Path, contenu: &[u8]) -> Result<(), String> {
     })();
     if let Err(e) = ecrit.map_err(|e| e.to_string()).and_then(|_| relire_identique(&voisin, contenu)) {
         let _ = fs::remove_file(&voisin);
-        return Err(format!("{nom} : fichier voisin non écrit ({e}) : rien n'est modifié"));
+        return Err(format!("{nom} : fichier voisin non écrit ({e}) : fichier inchangé"));
     }
     let mode = if existe {
         mode_ecriture(crate::natif::lire_securite(chemin).as_ref(), crate::natif::lire_securite(&voisin).as_ref())
@@ -143,10 +145,14 @@ pub fn ecrire_d_un_bloc(chemin: &Path, contenu: &[u8]) -> Result<(), String> {
         ModeEcriture::Remplacer
     };
     match mode {
-        ModeEcriture::Remplacer => remplacer(&voisin, chemin).map_err(|e| {
-            let _ = fs::remove_file(&voisin);
-            format!("{nom} : remplacement impossible ({e}) : rien n'est modifié")
-        }),
+        ModeEcriture::Remplacer => {
+            // Copie identique au fichier encore en place : retirée avant, elle différerait du nouveau contenu
+            let retiree = if copie_identique { fs::remove_file(chemin_copie(chemin)).map_err(|e| format!("copie d'avant non retirée : {e}")) } else { Ok(()) };
+            retiree.and_then(|_| remplacer(&voisin, chemin)).map_err(|e| {
+                let _ = fs::remove_file(&voisin);
+                format!("{nom} : remplacement impossible ({e}) : fichier inchangé")
+            })
+        }
         ModeEcriture::EnPlace => {
             let _ = fs::remove_file(&voisin);
             reecrire_en_place(chemin, contenu)
@@ -154,45 +160,43 @@ pub fn ecrire_d_un_bloc(chemin: &Path, contenu: &[u8]) -> Result<(), String> {
     }
 }
 
-// Coutures de test (relecture et audit du lot D), hors du binaire : le comportement actuel, que les tests doivent
-// refuser. Remplacées par le correctif qui suit.
-#[cfg(test)]
+fn chemin_copie(chemin: &Path) -> PathBuf {
+    chemin.with_file_name(format!("{}.d4t.orig", nom_court(chemin)))
+}
+
+/// Copie laissée par une réécriture en place interrompue (S-D2, S-D3) : absente (Ok(false)), identique au fichier
+/// (Ok(true)) ; différente, illisible, ou fichier absent : refus, avec la façon d'en sortir. Aucune écriture
+pub fn controler_copie(chemin: &Path) -> Result<bool, String> {
+    let (nom, copie) = (nom_court(chemin), chemin_copie(chemin));
+    let Some(gardee) = lire_ou_absent(&copie)? else { return Ok(false) };
+    if lire_ou_absent(chemin).ok().flatten().is_some_and(|o| o == gardee) {
+        return Ok(true);
+    }
+    Err(format!(
+        "{nom} : la copie « {} » (état d'avant une réécriture interrompue) est dans le même dossier et diffère de {nom}, ou {nom} est absent ou illisible : fichier inchangé. En administrateur : si {nom} est vide, absent ou illisible, y recopier le CONTENU de la copie (ne pas la déplacer : ses droits suivraient) ; s'il est lisible, retirer la copie",
+        nom_court(&copie)
+    ))
+}
+
+/// Lecture qui précède une fusion (S-D5) : un fichier vide (0 octet) n'est « aucune stratégie » que s'il est admis
+fn lire_pour_fusion(chemin: &Path, vide_admis: bool) -> Result<Option<Vec<u8>>, String> {
+    match lire_ou_absent(chemin)? {
+        Some(o) if o.is_empty() && !vide_admis => Err(message_vide(&nom_court(chemin))),
+        o => Ok(o),
+    }
+}
+
+/// Texte du refus d'un fichier vide, avec la façon d'en sortir (D-01)
+pub fn message_vide(nom: &str) -> String {
+    format!("{nom} vide alors que deR4Tizer l'a écrit pour des règles appliquées (contenu perdu ?). En administrateur : y recopier un contenu sûr (copie « {nom}.d4t.orig » du même dossier si elle existe, ou sauvegarde de ce poste) ; si ses stratégies n'ont plus à être gardées, retirer le fichier vide")
+}
+
+/// Fichiers de la GPO dont un contenu vide est admis (D-01, S-D5)
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VideAdmis {
     pub pol: bool,
     pub gpt: bool,
     pub audit: bool,
-}
-
-#[cfg(test)]
-pub fn modifier_pol_si(f: &Path, ajouts: &[EntreePol], retraits: &[EntreePol], _vide_admis: bool) -> Result<Vec<EntreePol>, String> {
-    modifier_pol_de(f, ajouts, retraits)
-}
-
-#[cfg(test)]
-pub fn marquer_gpt_si(f: &Path, audit: bool, _vide_admis: bool) -> Result<(), String> {
-    marquer_gpt_de(f, audit)
-}
-
-#[cfg(test)]
-pub fn lire_gpt_si(f: &Path, _vide_admis: bool) -> Result<String, String> {
-    lire_gpt_de(f)
-}
-
-#[cfg(test)]
-pub fn lire_audit_si(f: &Path, _vide_admis: bool) -> Result<AuditCsv, String> {
-    lire_audit_de(f)
-}
-
-#[cfg(test)]
-pub fn libelle_audit(libelle: &str) -> Option<u32> {
-    let l = libelle.to_lowercase();
-    Some(match (l.contains("succ"), l.contains("fail") || l.contains("chec")) {
-        (true, true) => 3,
-        (true, false) => 1,
-        (false, true) => 2,
-        _ => 0,
-    })
 }
 
 /// Droits de la copie de l'original : SYSTEM, administrateurs et son propriétaire (« OW »), sans rien hériter du dossier,
@@ -204,25 +208,16 @@ const DROITS_COPIE: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)";
 /// elle reste après un arrêt brutal ou une remise en échec, et n'est jamais écrasée tant qu'elle diffère du fichier
 fn reecrire_en_place(chemin: &Path, contenu: &[u8]) -> Result<(), String> {
     let nom = nom_court(chemin);
-    let original = fs::read(chemin).map_err(|e| format!("{nom} illisible ({e}) : rien n'est modifié"))?;
-    let copie = chemin.with_file_name(format!("{nom}.d4t.orig"));
+    let original = fs::read(chemin).map_err(|e| format!("{nom} illisible ({e}) : fichier inchangé"))?;
+    let copie = chemin_copie(chemin);
     let nom_copie = nom_court(&copie);
-    match lire_ou_absent(&copie) {
-        Ok(None) => {}
-        Ok(Some(o)) if o == original => {}
-        Ok(Some(_)) => {
-            return Err(format!(
-                "{nom} : la copie « {nom_copie} » d'une réécriture interrompue est dans le même dossier, différente du fichier : rien n'est modifié (en administrateur, la remettre à la place de {nom} ou la retirer)"
-            ))
-        }
-        Err(e) => return Err(format!("{e} : rien n'est modifié")),
-    }
+    // Déjà contrôlée par ecrire_d_un_bloc : absente, ou identique au fichier (réécrite à l'identique)
     let preparee = crate::natif::ecrire_fichier_protege(&copie, &original, DROITS_COPIE)
         .and_then(|_| fs::OpenOptions::new().write(true).open(&copie).and_then(|f| f.sync_all()).map_err(|e| e.to_string()))
         .and_then(|_| relire_identique(&copie, &original));
     if let Err(e) = preparee {
         let _ = fs::remove_file(&copie);
-        return Err(format!("{nom} : copie de l'original non écrite ({e}) : rien n'est modifié"));
+        return Err(format!("{nom} : copie de l'original non écrite ({e}) : fichier inchangé"));
     }
     let retirer_copie = || {
         if let Err(e) = fs::remove_file(&copie) {
@@ -235,7 +230,7 @@ fn reecrire_en_place(chemin: &Path, contenu: &[u8]) -> Result<(), String> {
     };
     if relire_identique(chemin, &original).is_ok() {
         retirer_copie();
-        return Err(format!("{nom} : réécriture en place en échec ({e}) : rien n'est modifié"));
+        return Err(format!("{nom} : réécriture en place en échec ({e}) : fichier inchangé"));
     }
     match remplir_en_place(chemin, &original) {
         Ok(()) => {
@@ -257,12 +252,12 @@ fn remplir_en_place(chemin: &Path, contenu: &[u8]) -> Result<(), String> {
     r.map_err(|e| e.to_string()).and_then(|_| relire_identique(chemin, contenu))
 }
 
-/// Décision pure : nom d'un fichier voisin de deR4Tizer pour ce fichier, motif exact « <nom>.d4t-<chiffres>.tmp »
+/// Décision pure : nom d'un fichier voisin de deR4Tizer pour ce fichier, motifs exacts « <nom>.d4t-<chiffres>.tmp » et
+/// « <nom>.d4t.tmp-<chiffres> » (temporaire de la copie de l'original, S-D9)
 pub fn est_voisin_orphelin(fichier: &str, nom: &str) -> bool {
     fichier
         .strip_prefix(nom)
-        .and_then(|r| r.strip_prefix(".d4t-"))
-        .and_then(|r| r.strip_suffix(".tmp"))
+        .and_then(|r| r.strip_prefix(".d4t-").and_then(|r| r.strip_suffix(".tmp")).or_else(|| r.strip_prefix(".d4t.tmp-")))
         .map(|pid| !pid.is_empty() && pid.len() <= 10 && pid.bytes().all(|b| b.is_ascii_digit()))
         .unwrap_or(false)
 }
@@ -285,12 +280,17 @@ fn remplacer(source: &Path, cible: &Path) -> Result<(), String> {
 // ------------------------------------------------------------ Registry.pol (PReg)
 
 /// Lit Registry.pol : "PReg", version 1, puis des entrées [clé;nom;type;taille;données] en UTF-16
-pub fn lire_pol() -> Result<Vec<EntreePol>, String> {
-    lire_pol_de(&fichier_pol())
+pub fn lire_pol(vide_admis: bool) -> Result<Vec<EntreePol>, String> {
+    lire_pol_si(&fichier_pol(), vide_admis)
 }
 
+#[cfg(test)]
 pub fn lire_pol_de(f: &Path) -> Result<Vec<EntreePol>, String> {
-    match lire_ou_absent(f)? {
+    lire_pol_si(f, true)
+}
+
+pub fn lire_pol_si(f: &Path, vide_admis: bool) -> Result<Vec<EntreePol>, String> {
+    match lire_pour_fusion(f, vide_admis)? {
         None => Ok(Vec::new()),
         Some(o) => decoder_pol(&o).map_err(|e| format!("Registry.pol non compris ({e})")),
     }
@@ -410,13 +410,18 @@ pub fn fusionner_pol(entrees: Vec<EntreePol>, ajouts: &[EntreePol], retraits: &[
 }
 
 /// Modifie Registry.pol ; rend les entrées gardées parce qu'un tiers les a changées depuis (A-2-3)
-pub fn modifier_pol(ajouts: &[EntreePol], retraits: &[EntreePol]) -> Result<Vec<EntreePol>, String> {
-    modifier_pol_de(&fichier_pol(), ajouts, retraits)
+pub fn modifier_pol(ajouts: &[EntreePol], retraits: &[EntreePol], vide_admis: bool) -> Result<Vec<EntreePol>, String> {
+    modifier_pol_si(&fichier_pol(), ajouts, retraits, vide_admis)
+}
+
+#[cfg(test)]
+pub fn modifier_pol_de(f: &Path, ajouts: &[EntreePol], retraits: &[EntreePol]) -> Result<Vec<EntreePol>, String> {
+    modifier_pol_si(f, ajouts, retraits, true)
 }
 
 /// Lecture vérifiée d'abord : un fichier présent mais illisible ou non compris arrête tout, rien n'est écrit (A-2-2)
-pub fn modifier_pol_de(f: &Path, ajouts: &[EntreePol], retraits: &[EntreePol]) -> Result<Vec<EntreePol>, String> {
-    let entrees = lire_pol_de(f)?;
+pub fn modifier_pol_si(f: &Path, ajouts: &[EntreePol], retraits: &[EntreePol], vide_admis: bool) -> Result<Vec<EntreePol>, String> {
+    let entrees = lire_pol_si(f, vide_admis)?;
     let (entrees, gardees) = fusionner_pol(entrees, ajouts, retraits);
     ecrire_d_un_bloc(f, &serialiser_pol(&entrees))?;
     Ok(gardees)
@@ -432,12 +437,17 @@ pub struct AuditCsv {
     pub autres: Vec<String>,
 }
 
-pub fn lire_audit() -> Result<AuditCsv, String> {
-    lire_audit_de(&fichier_audit())
+pub fn lire_audit(vide_admis: bool) -> Result<AuditCsv, String> {
+    lire_audit_si(&fichier_audit(), vide_admis)
 }
 
+#[cfg(test)]
 pub fn lire_audit_de(f: &Path) -> Result<AuditCsv, String> {
-    match lire_ou_absent(f)? {
+    lire_audit_si(f, true)
+}
+
+pub fn lire_audit_si(f: &Path, vide_admis: bool) -> Result<AuditCsv, String> {
+    match lire_pour_fusion(f, vide_admis)? {
         None => Ok(AuditCsv::default()),
         Some(o) => decoder_audit(&o).map_err(|e| format!("audit.csv non compris ({e})")),
     }
@@ -520,12 +530,12 @@ pub fn ecrire_audit(a: &AuditCsv) -> Result<(), String> {
 // ------------------------------------------------------------ gpt.ini et application
 
 /// gpt.ini tel qu'il est : absent = vide ; illisible ou pas en UTF-8 (ASCII attendu) = erreur (A-2-2)
-pub fn lire_gpt() -> Result<String, String> {
-    lire_gpt_de(&fichier_gpt())
+pub fn lire_gpt(vide_admis: bool) -> Result<String, String> {
+    lire_gpt_si(&fichier_gpt(), vide_admis)
 }
 
-pub fn lire_gpt_de(f: &Path) -> Result<String, String> {
-    match lire_ou_absent(f)? {
+pub fn lire_gpt_si(f: &Path, vide_admis: bool) -> Result<String, String> {
+    match lire_pour_fusion(f, vide_admis)? {
         None => Ok(String::new()),
         Some(o) => {
             let o = o.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&o[..]).to_vec();
@@ -571,12 +581,17 @@ pub fn maj_gpt(existant: &str, audit: bool) -> Result<String, String> {
 }
 
 /// Déclare les extensions utilisées et incrémente la version machine, pour que gpupdate relise la GPO
-pub fn marquer_gpt(audit: bool) -> Result<(), String> {
-    marquer_gpt_de(&fichier_gpt(), audit)
+pub fn marquer_gpt(audit: bool, vide_admis: bool) -> Result<(), String> {
+    marquer_gpt_si(&fichier_gpt(), audit, vide_admis)
 }
 
+#[cfg(test)]
 pub fn marquer_gpt_de(f: &Path, audit: bool) -> Result<(), String> {
-    let t = maj_gpt(&lire_gpt_de(f)?, audit)?;
+    marquer_gpt_si(f, audit, true)
+}
+
+pub fn marquer_gpt_si(f: &Path, audit: bool, vide_admis: bool) -> Result<(), String> {
+    let t = maj_gpt(&lire_gpt_si(f, vide_admis)?, audit)?;
     ecrire_d_un_bloc(f, t.as_bytes())
 }
 
@@ -592,18 +607,33 @@ pub fn gpupdate() -> Result<(), String> {
 
 /// Réglage d'audit effectif d'une sous-catégorie (auditpol, droits administrateur requis) : 0..3
 pub fn audit_effectif(guid: &str) -> Option<u32> {
+    lire_audit_effectif(guid).map(|l| libelle_audit(&l).unwrap_or(0))
+}
+
+/// Comme audit_effectif, mais un libellé inconnu (autre langue) est illisible, jamais « aucun » (D-08) : annulation
+pub fn audit_effectif_sur(guid: &str) -> Option<u32> {
+    lire_audit_effectif(guid).and_then(|l| libelle_audit(&l))
+}
+
+/// Décision pure : libellé du réglage d'audit, anglais ou français (Success / Succès, Failure / Échec) ; « No Auditing »
+/// et ses équivalents nomment l'audit sans succès ni échec ; tout autre libellé est inconnu (D-08)
+pub fn libelle_audit(libelle: &str) -> Option<u32> {
+    let l = libelle.to_lowercase();
+    match (l.contains("succ"), l.contains("fail") || l.contains("chec")) {
+        (true, true) => Some(3),
+        (true, false) => Some(1),
+        (false, true) => Some(2),
+        (false, false) if l.contains("audit") || l.contains("aucun") => Some(0),
+        _ => None,
+    }
+}
+
+fn lire_audit_effectif(guid: &str) -> Option<String> {
     let s = Command::new(outil_systeme("auditpol.exe")).args(["/get", &format!("/subcategory:{guid}"), "/r"]).creation_flags(0x0800_0000).output().ok()?;
     if !s.status.success() {
         return None;
     }
     let t = String::from_utf8_lossy(&s.stdout);
     let ligne = t.lines().nth(1)?;
-    let inclusion = ligne.split(',').nth(4)?.to_lowercase();
-    // Libellés anglais ou français selon la langue de Windows (Success / Succès, Failure / Échec)
-    Some(match (inclusion.contains("succ"), inclusion.contains("fail") || inclusion.contains("chec")) {
-        (true, true) => 3,
-        (true, false) => 1,
-        (false, true) => 2,
-        _ => 0,
-    })
+    ligne.split(',').nth(4).map(str::to_string)
 }
