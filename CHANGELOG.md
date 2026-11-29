@@ -15,8 +15,8 @@
   make them miss it; the original text is kept in memory only,
   never written nor published; the service name itself, shown as before, is not masked. (#338)
 - Security: masking extended to quoted `Authorization:` headers, to the word after an unknown scheme and to quoted
-  values with blanks, designed and tested not to mask less than before (D-6, D-20); a little more of a command line can
-  therefore be hidden from the reader. Text already stored is not rewritten; known remaining readable forms: README and
+  values with blanks, designed and tested not to mask less than before (D-6, D-20); more of a command line can be hidden
+  from the reader (inside a closed quote, up to that quote). Text already stored is not rewritten; known remaining readable forms: README and
   threat model. (#337)
 - Security: the startup survey (PER-001, PER-002) no longer opens the network target named by a startup entry: a value set by a
   standard account no longer makes the SYSTEM service connect to the address it names (D-5). Such a target now reads
