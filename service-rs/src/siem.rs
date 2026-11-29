@@ -64,6 +64,28 @@ pub struct Evenement {
     /// jamais écrit ni relu (audit du 2026-11-23, B-5-02)
     #[serde(skip)]
     pub sid: String,
+    /// Texte non masqué d'un service installé, pour COR-R5 et COR-R10 seulement : jamais écrit, relu ni publié (audit de
+    /// #337, S337-02). Ses champs sont privés : aucun autre module ne peut les lire
+    #[serde(skip)]
+    pub origine: Option<Box<TexteOrigine>>,
+}
+
+/// Message et destination d'un événement avant masquage ; sans `Serialize` ni `Debug`, pour qu'il ne puisse pas être écrit
+/// par mégarde (S337-02)
+#[derive(Clone)]
+pub struct TexteOrigine {
+    message: String,
+    destination: String,
+}
+
+impl Evenement {
+    fn message_pour_analyse(&self) -> &str {
+        self.origine.as_ref().map_or(&self.message, |o| &o.message)
+    }
+
+    fn destination_pour_analyse(&self) -> &str {
+        self.origine.as_ref().map_or(&self.destination, |o| &o.destination)
+    }
 }
 
 fn est_nul(n: &u64) -> bool {
@@ -102,7 +124,7 @@ static PERTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 
 /// Ajoute un événement (perdu si la file est pleine : la surveillance passe avant ; la perte est comptée). Point d'entrée
 /// unique du SIEM : secrets des lignes de commande masqués dans le message et la destination (audit du 2026-11-23, A-6-1),
-/// avant le stockage, la recherche, l'API et la corrélation (qui ne lit aucune valeur secrète)
+/// avant le stockage, la recherche et l'API ; COR-R5 et COR-R10 lisent le texte d'origine, jamais publié (S337-02)
 pub fn enregistrer(e: Evenement) {
     let e = preparer(e);
     if let Some(f) = FILE.get() {
@@ -110,10 +132,16 @@ pub fn enregistrer(e: Evenement) {
     }
 }
 
-/// Événement tel qu'il entre dans la file (testé) : masqué, daté, numéroté
+/// Événement tel qu'il entre dans la file (testé) : masqué, daté, numéroté. Pour un service installé, le texte d'origine est
+/// gardé en mémoire pour la corrélation si le masquage l'a changé (`TexteOrigine`)
 pub(crate) fn preparer(mut e: Evenement) -> Evenement {
-    e.message = commun::masquer_secrets(&e.message);
-    e.destination = commun::masquer_secrets(&e.destination);
+    let masque = (commun::masquer_secrets(&e.message), commun::masquer_secrets(&e.destination));
+    let origine = TexteOrigine {
+        message: std::mem::replace(&mut e.message, masque.0),
+        destination: std::mem::replace(&mut e.destination, masque.1),
+    };
+    let change = origine.message != e.message || origine.destination != e.destination;
+    e.origine = (e.type_ == "service-installe" && change).then(|| Box::new(origine));
     if e.modele == 0 {
         e.modele = commun::MODELE_ALERTE;
     }
@@ -760,7 +788,7 @@ fn compte_de(u: &str) -> String {
 
 /// Image du service ou du pilote installé, lue par COR-R10 (testé)
 pub(crate) fn image_installee(e: &Evenement) -> PathBuf {
-    crate::hygiene::chemin_image(&e.destination)
+    crate::hygiene::chemin_image(e.destination_pour_analyse())
 }
 
 impl Correlation {
@@ -892,7 +920,8 @@ impl Correlation {
                         }
                     }
                 }
-                let m = e.message.to_lowercase();
+                // Texte d'origine : le masquage d'un nom de service fabriqué peut cacher le chemin (S337-02)
+                let m = e.message_pour_analyse().to_lowercase();
                 let suspect = [r"\temp\", r"\appdata\", r"\users\public\", r"\downloads\", r"\téléchargements\", r"\programdata\"]
                     .iter().any(|d| m.contains(d)) || m.contains("powershell") || m.contains("cmd.exe /c") || m.contains("cmd /c");
                 if suspect && self.une_fois(format!("R5|{}", e.processus)) {
