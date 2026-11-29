@@ -129,12 +129,12 @@ pub fn diagnostiquer(e: &EntreesDiagnostic) -> Diagnostic {
     let ipv6: Vec<&String> = e.adresses.iter().filter(|a| matches!(adresse(a), Some(IpAddr::V6(_)))).collect();
     let join = |l: &[&String]| l.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
     if ipv4.is_empty() {
-        ajout("adresse_ipv4", "pas_constate", "aucune adresse IPv4 publique sur ce PC".into());
+        ajout("adresse_ipv4", "pas_constate", "aucune adresse IPv4 publique sur une carte avec passerelle par défaut".into());
     } else {
-        ajout("adresse_ipv4", "constate", format!("adresse IPv4 publique sur ce PC, sans box ni NAT devant : {}", join(&ipv4)));
+        ajout("adresse_ipv4", "constate", format!("adresse IPv4 publique sur une carte avec passerelle par défaut, sans box ni NAT devant : {}", join(&ipv4)));
     }
     if ipv6.is_empty() {
-        ajout("adresse_ipv6", "pas_constate", "aucune adresse IPv6 globale sur ce PC".into());
+        ajout("adresse_ipv6", "pas_constate", "aucune adresse IPv6 globale sur une carte avec passerelle par défaut".into());
     } else {
         ajout("adresse_ipv6", "constate", format!("adresse IPv6 globale : {} ; joignable ou non selon le pare-feu IPv6 de la box, que le PC ne peut pas vérifier", join(&ipv6)));
     }

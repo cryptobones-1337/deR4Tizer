@@ -209,9 +209,13 @@ experimental modules.
 - **Rationale**: a PC with no router or NAT in front of it is reachable from the Internet.
 - **Conditions**: check every 100 passes of the cycle; the alert fires when a public network appears on a network
   adapter since the previous inventory: a public IPv4 address, or a global IPv6 /64 prefix, regardless of the
-  adapter name, on an adapter that has a default gateway (an address on an adapter without one, such as a Hyper-V
-  internal or private switch, cannot be reached from the Internet; seen on v4.4 on the maintainer's machine: the lab's
-  admin link in the documentation range kept the PC "exposed" permanently; the same list feeds the exposure badge). Temporary IPv6 addresses, which Windows renews every day within the same prefix, do not count
+  adapter name, on an adapter that has a default gateway. An address on an adapter without one (Hyper-V internal or
+  private switch) is treated as not reachable from the Internet. Seen on v4.4 on the maintainer's machine: the lab's
+  admin link in the documentation range kept the PC "exposed" permanently. The same list feeds the exposure badge
+  and the diagnostic, which now says "on an adapter with a default gateway". Limits: an adapter with only partial
+  routes (OpenVPN `def1`: 0/1 and 128/1) and no default route, or a segment to which the upstream routes a public
+  prefix, is not counted; a PPPoE link or a VPN with a 0.0.0.0 default route counts only if Windows reports that
+  gateway on the adapter (not yet checked in a VM). Temporary IPv6 addresses, which Windows renews every day within the same prefix, do not count
   (review of #87, D1 and R2-D1). Before
   PR 3.8, only a rising **number** of addresses raised an alert. A PC already exposed when the service starts triggers no
   alert (addresses recorded at startup). Unchanged limit: an inventory that fails returns an empty list, and the addresses

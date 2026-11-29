@@ -6547,7 +6547,7 @@ namespace DeR4Tizer
             var nonVus = new List<string>();
             if (x.JournalPaquets) vus.Add(en ? "no packet from the Internet in the last 24 h" : "aucun paquet venu d'Internet ces dernières 24 h");
             else nonVus.Add(en ? "packets from the Internet (firewall packet log off)" : "paquets venus d'Internet (journal des paquets du pare-feu inactif)");
-            vus.Add(en ? "no public address on this computer" : "aucune adresse publique sur ce PC");
+            vus.Add(en ? "no public address on an adapter with a default gateway" : "aucune adresse publique sur une carte avec passerelle par défaut");
             if (UpnpVerifie(x.Base)) vus.Add(en ? "no UPnP redirection from the router to this computer" : "aucune redirection UPnP de la box vers ce PC");
             else nonVus.Add(en ? "UPnP redirections of the router (not checked)" : "redirections UPnP de la box (non vérifiées)");
             string s = nonVus.Count == 0
