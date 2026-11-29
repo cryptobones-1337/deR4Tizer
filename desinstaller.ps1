@@ -24,5 +24,9 @@ if (Test-Path $svc) {
 if (Get-Service deR4Tizer -ErrorAction SilentlyContinue) { sc.exe delete deR4Tizer | Out-Null }
 Remove-Item (Join-Path $menu 'deR4Tizer.lnk'), (Join-Path $menu 'Startup\deR4Tizer.lnk') -ErrorAction SilentlyContinue
 Remove-Item $dest -Recurse -Force -ErrorAction SilentlyContinue
-if (-not $GarderDonnees) { Remove-Item $donnees -Recurse -Force -ErrorAction SilentlyContinue }
+# Données retirées : la preuve de création de leur dossier (protection.rs) part avec elles
+if (-not $GarderDonnees) {
+    Remove-Item $donnees -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item 'HKLM:\SOFTWARE\deR4Tizer' -Recurse -Force -ErrorAction SilentlyContinue
+}
 Write-Host 'deR4Tizer désinstallé.' -ForegroundColor Green

@@ -3843,8 +3843,8 @@ fn lot1_tri_au_demarrage_proprietaire_non_verifie_ecarte() {
     }
 }
 
-/// C-2 : au tri, un fichier à plusieurs liens physiques est écarté quel que soit son propriétaire ; première prise en
-/// charge : tout est mis de côté
+/// C-2 : au tri, un fichier à plusieurs liens physiques est écarté quel que soit son propriétaire ; dossier jamais pris en
+/// charge par une version précédente
 #[test]
 fn lot_a_tri_liens_physiques_et_premiere_prise_en_charge() {
     use crate::protection::{premiere_prise_en_charge, trier_element_liens, Tri};
@@ -3852,18 +3852,13 @@ fn lot_a_tri_liens_physiques_et_premiere_prise_en_charge() {
     assert_eq!(trier_element_liens(false, Some(true), Some(2)), Tri::Ecarter, "lien dur");
     assert_eq!(trier_element_liens(false, Some(true), None), Tri::Ecarter, "nombre de liens illisible");
     assert_eq!(trier_element_liens(true, Some(true), Some(2)), Tri::SupprimerLien);
-    // Marqueur absent : etat.json de confiance (version précédente) : reprise ; sinon première prise en charge
+    // Marqueur absent : etat.json de confiance (version précédente) ; sinon jamais pris en charge, rien n'en est repris
     assert!(premiere_prise_en_charge(None, false));
     assert!(!premiere_prise_en_charge(None, true));
-    assert!(premiere_prise_en_charge(Some(false), true), "démarrage interrompu : reprise de la première prise en charge");
+    assert!(premiere_prise_en_charge(Some(false), true), "prise en charge d'une version précédente jamais finie");
     assert!(!premiere_prise_en_charge(Some(true), false));
-    // « ecartes » : mis de côté à la première prise en charge sans marqueur ; à la reprise (marqueur « à faire »), créé par le
-    // service, jugé sur son propriétaire et gardé (CI de #288 : contenu remis de côté, imbriqué)
-    use crate::protection::ecartes_juge_au_proprietaire;
-    assert!(!ecartes_juge_au_proprietaire(true, None));
-    assert!(ecartes_juge_au_proprietaire(true, Some(false)), "reprise : ecartes du premier passage gardé");
-    assert!(ecartes_juge_au_proprietaire(false, None) && ecartes_juge_au_proprietaire(false, Some(true)));
-    assert!(include_str!("protection.rs").contains("preparer_quarantaine_avec(&quarantaine, if ecartes_juge_au_proprietaire(premiere, marqueur) { proprietaire } else { de_confiance })?;"));
+    // « ecartes » de la racine prise (créée par le service) : jugé sur son propriétaire
+    assert!(include_str!("protection.rs").contains("preparer_quarantaine_avec(&quarantaine, &crate::natif::proprietaire_de_confiance)?;"));
     // Vrai dossier : fichier à deux liens physiques (propriétaire de confiance) écarté, fichier à un lien gardé
     let d = dossier_test("lot-a-tri-liens");
     std::fs::write(d.join("seul.json"), b"1").unwrap();
@@ -3939,6 +3934,382 @@ fn donnees_racine_jamais_adoptee_structure() {
     let ps = include_str!("../../installer.ps1");
     assert!(ps.contains("New-Service"), "témoin");
     assert!(!ps.contains("Set-Acl"), "installer.ps1 pose des droits sur le dossier de données");
+}
+
+/// Preuve de création : lecture stricte de la clé (identité, dossier en attente), droits exigés de la clé
+#[test]
+fn donnees_preuve_lecture_stricte_et_droits_de_la_cle() {
+    use crate::natif::{Ace, Securite};
+    use crate::protection::{cle_conforme, lire_attente, IdentiteRacine, SID_ADMINISTRATEURS, SID_SYSTEME};
+    let id = IdentiteRacine { volume: 0x1234_5678_9abc_def0, id: [7; 16] };
+    assert_eq!(IdentiteRacine::lire(&id.texte()), Some(id));
+    for t in ["", ":", "0:0", "1234567812345678:", &id.texte()[1..], &format!("{}0", id.texte()), &id.texte().replace('7', "g"),
+        "1234567812345678:00000000000000000000000000000000", "1234567812345678:ffffffffffffffffffffffffffffffff", "+234567812345678:07070707070707070707070707070707"] {
+        assert_eq!(IdentiteRacine::lire(t), None, "{t}");
+    }
+    let nom = format!("deR4Tizer.neuf-{}", crate::commun::nouvel_id());
+    assert_eq!(lire_attente(&format!("{nom}|{}", id.texte())), Some((nom.clone(), id)));
+    for n in ["deR4Tizer.neuf-", "deR4Tizer", r"deR4Tizer.neuf-a\b", "deR4Tizer.neuf-../x", "deR4Tizer.neuf-a:b", "deR4Tizer.neuf-a.", "", r"..\deR4Tizer.neuf-a"] {
+        assert_eq!(lire_attente(&format!("{n}|{}", id.texte())), None, "{n}");
+    }
+    assert_eq!(lire_attente(&nom), None);
+    torturer_texte(&id.texte(), &mut |t| { let _ = IdentiteRacine::lire(t); });
+    torturer_texte(&format!("{nom}|{}", id.texte()), &mut |t| { let _ = lire_attente(t); });
+    // Clé : SYSTEM ou Administrateurs propriétaire, aucun autre compte n'y écrit ; la lecture est permise
+    let ace = |sid: &str, masque: u32| Ace { autorise: true, masque, sid: sid.into(), heritage_seul: false };
+    let s = |proprietaire: &str, autres: Vec<Ace>| {
+        let mut aces = vec![ace(SID_SYSTEME, 0xf003f), ace(SID_ADMINISTRATEURS, 0xf003f), ace("S-1-5-32-545", 0x20019)];
+        aces.extend(autres);
+        Securite { proprietaire: proprietaire.into(), protege: true, aces, ace_inconnue: false }
+    };
+    assert!(cle_conforme(&s(SID_ADMINISTRATEURS, vec![])).is_ok() && cle_conforme(&s(SID_SYSTEME, vec![])).is_ok());
+    assert!(cle_conforme(&s("S-1-5-21-1-2-3-1001", vec![])).is_err(), "propriétaire");
+    for m in [0x2u32, 0x4, 0x20, 0x1_0000, 0x4_0000, 0x8_0000, 0x1000_0000, 0x4000_0000, 0x0200_0000] {
+        assert!(cle_conforme(&s(SID_SYSTEME, vec![ace("S-1-5-32-545", m)])).is_err(), "{m:#x}");
+    }
+    assert!(cle_conforme(&s(SID_SYSTEME, vec![Ace { heritage_seul: true, ..ace("S-1-3-0", 0xf003f) }])).is_ok(), "héritage seul : aucun droit sur la clé");
+    assert!(cle_conforme(&Securite { ace_inconnue: true, ..s(SID_SYSTEME, vec![]) }).is_err());
+}
+
+/// Décision sur la racine : gardée seulement reconnue par la preuve ET conforme ; reprise seulement sans racine enregistrée,
+/// droits conformes et dossier d'une version précédente ; dossier en attente jamais périmé
+#[test]
+fn donnees_decision_de_prise_de_la_racine() {
+    use crate::protection::{decider_prise, EtatRacine, IdentiteRacine, Preuve, Prise};
+    let a = IdentiteRacine { volume: 1, id: [1; 16] };
+    let b = IdentiteRacine { volume: 1, id: [2; 16] };
+    let autre_volume = IdentiteRacine { volume: 2, id: [1; 16] };
+    let d = |conforme: bool, i: Option<IdentiteRacine>| EtatRacine::Dossier { conforme, identite: i };
+    let vide = Preuve::default();
+    let connue = Preuve { enregistree: true, identite: Some(a), attente: None };
+    let illisible = Preuve { enregistree: true, identite: None, attente: None };
+    let en_attente = Preuve { attente: Some(("deR4Tizer.neuf-x".into(), b)), ..Preuve::default() };
+    let neuf = |reprise: bool, attente: bool| Prise::Remplacer { reprise, attente };
+    assert_eq!(decider_prise(&d(true, Some(a)), &connue, false, false, false), Prise::Garder);
+    for (etat, quoi) in [(d(true, Some(b)), "autre dossier"), (d(false, Some(a)), "droits changés"), (d(true, Some(autre_volume)), "autre volume"), (d(true, None), "identité illisible")] {
+        assert_eq!(decider_prise(&etat, &connue, false, false, true), neuf(false, false), "{quoi} : écarté, rien de repris");
+    }
+    // Version d'avant la preuve : les deux conditions
+    assert_eq!(decider_prise(&d(true, Some(a)), &vide, false, false, true), neuf(true, false));
+    assert_eq!(decider_prise(&d(true, Some(a)), &vide, false, false, false), neuf(false, false), "jamais pris en charge");
+    assert_eq!(decider_prise(&d(false, Some(a)), &vide, false, false, true), neuf(false, false), "droits non conformes avant toute pose");
+    assert_eq!(decider_prise(&d(true, None), &vide, false, false, false), neuf(false, false), "une identité illisible n'est reconnue par aucune preuve");
+    assert_eq!(decider_prise(&d(true, None), &illisible, false, false, true), neuf(false, false), "valeur illisible : racine enregistrée, jamais reprise");
+    // Absente, fichier, lien : jamais de reprise
+    for etat in [EtatRacine::Absente, EtatRacine::Autre, EtatRacine::Lien] {
+        assert_eq!(decider_prise(&etat, &vide, false, false, true), neuf(false, false));
+        assert_eq!(decider_prise(&etat, &en_attente, true, false, true), neuf(false, true), "arrêt entre les deux renommages : fini");
+    }
+    // Dossier en attente
+    assert_eq!(decider_prise(&d(true, Some(b)), &en_attente, false, false, true), Prise::Garder, "mis en place, preuve finale pas encore écrite");
+    assert_eq!(decider_prise(&d(true, Some(a)), &en_attente, true, true, true), neuf(false, true), "même processus : copie réutilisée");
+    assert_eq!(decider_prise(&d(true, Some(a)), &en_attente, true, false, true), neuf(true, false), "autre processus : l'ancien dossier a pu changer, copie refaite");
+    assert_eq!(decider_prise(&d(false, Some(a)), &en_attente, true, false, true), neuf(false, true), "chemin repris par un autre compte : la copie prête n'est pas perdue");
+}
+
+/// Reprise élément par élément : propriétaire, entrées, écriture d'un tiers, liens physiques
+#[test]
+fn donnees_decision_de_reprise_d_un_element() {
+    use crate::natif::{Ace, Securite};
+    use crate::protection::{decider_reprise, proprietaire_acceptable, SID_ADMINISTRATEURS, SID_SYSTEME};
+    let ace = |sid: &str, masque: u32| Ace { autorise: true, masque, sid: sid.into(), heritage_seul: false };
+    let s = |p: &str, aces: Vec<Ace>| Securite { proprietaire: p.into(), protege: false, aces, ace_inconnue: false };
+    let juger = |s: Option<&Securite>, dossier: bool, liens: Option<u32>| decider_reprise(s, dossier, liens, &proprietaire_acceptable);
+    let lecteur = s(SID_ADMINISTRATEURS, vec![ace(SID_SYSTEME, 0x1f01ff), ace("S-1-5-21-1-2-3-1001", 0x1200a9)]);
+    assert!(juger(Some(&lecteur), false, Some(1)).is_ok() && juger(Some(&lecteur), true, None).is_ok());
+    assert!(juger(None, false, Some(1)).is_err(), "droits illisibles");
+    assert!(juger(Some(&lecteur), false, Some(2)).is_err() && juger(Some(&lecteur), false, None).is_err());
+    assert!(juger(Some(&s("S-1-5-21-1-2-3-1001", vec![])), false, Some(1)).is_err(), "propriétaire");
+    assert!(juger(Some(&s("", vec![])), false, Some(1)).is_err(), "propriétaire vide");
+    let ecrit = s(SID_SYSTEME, vec![ace("S-1-5-32-545", 0x2)]);
+    assert!(juger(Some(&ecrit), false, Some(1)).is_err(), "écriture d'un autre compte");
+    let herite = s(SID_SYSTEME, vec![Ace { heritage_seul: true, ..ace("S-1-3-0", 0x1000_0000) }]);
+    assert!(juger(Some(&herite), true, None).is_ok(), "entrée qui ne vaut que pour les enfants");
+    assert!(juger(Some(&Securite { ace_inconnue: true, ..lecteur.clone() }), false, Some(1)).is_err());
+}
+
+/// Preuve en mémoire, pour les prises de racine d'essai ; `refus` : écriture refusée
+#[derive(Default)]
+struct PreuveEssai {
+    preuve: std::cell::RefCell<crate::protection::Preuve>,
+    refus: std::cell::Cell<bool>,
+}
+
+impl crate::protection::RegistrePreuve for PreuveEssai {
+    fn lire(&self) -> Result<crate::protection::Preuve, String> {
+        Ok(self.preuve.borrow().clone())
+    }
+    fn ecrire(&self, p: &crate::protection::Preuve) -> Result<(), String> {
+        if self.refus.get() {
+            return Err("écriture refusée (essai)".into());
+        }
+        *self.preuve.borrow_mut() = p.clone();
+        Ok(())
+    }
+}
+
+/// Prise de racine sur de vrais dossiers : l'essai est à côté de `base`, avec le compte du test à la place de SYSTEM
+struct EssaiPrise {
+    base: std::path::PathBuf,
+    racine: std::path::PathBuf,
+    moi: String,
+    sddl: String,
+    preuve: PreuveEssai,
+    prete: crate::protection::AttentePrete,
+}
+
+impl EssaiPrise {
+    fn nouveau(nom: &str) -> EssaiPrise {
+        let base = dossier_test(nom);
+        let moi = crate::natif::lire_securite(&base).unwrap().proprietaire;
+        let sddl = format!("O:{moi}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{moi})");
+        EssaiPrise { racine: base.join("deR4Tizer"), base, moi, sddl, preuve: PreuveEssai::default(), prete: Default::default() }
+    }
+
+    fn prendre(&self, ancienne: bool, avant: &dyn Fn()) -> (Result<crate::protection::IdentiteRacine, String>, Vec<String>) {
+        use crate::natif::Securite;
+        let moi = self.moi.clone();
+        let ok = move |sid: &str| sid == moi || crate::protection::proprietaire_acceptable(sid);
+        let conforme = |s: &Securite| -> Result<(), String> {
+            let tiers = s.aces.iter().any(|a| a.autorise && !ok(&a.sid));
+            if s.protege && ok(&s.proprietaire) && !s.ace_inconnue && !tiers { Ok(()) } else { Err("droits non conformes".into()) }
+        };
+        let mut messages = Vec::new();
+        let r = crate::protection::prendre_racine_avec(&self.racine, &crate::protection::OutilsPrise {
+            registre: &self.preuve,
+            sddl: &self.sddl,
+            conforme: &conforme,
+            proprietaire_ok: &ok,
+            ancienne_version: &move |_| ancienne,
+            prete: &self.prete,
+            avant_mise_en_place: avant,
+            arret: &|| false,
+        }, &mut messages);
+        (r, messages)
+    }
+
+    fn identite(&self) -> Option<crate::protection::IdentiteRacine> {
+        let f = crate::natif::ouvrir_sans_lien(&self.racine, 0x80, 0x7, true).ok()?;
+        crate::protection::identite_racine(&f)
+    }
+
+    /// Dossiers à côté de la racine dont le nom commence par `prefixe`
+    fn voisins(&self, prefixe: &str) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(&self.base).unwrap().flatten().map(|e| e.path())
+            .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(prefixe))).collect()
+    }
+
+    /// Racine d'une version précédente : protégée, jamais enregistrée
+    fn ancienne(&self) {
+        assert!(crate::natif::creer_dossier_protege(&self.racine, &self.sddl));
+    }
+}
+
+/// Racine absente : créée, protégée, preuve écrite ; gardée ensuite, sans rien écarter
+#[test]
+fn donnees_racine_absente_creee_puis_gardee() {
+    let e = EssaiPrise::nouveau("prise-absente");
+    let id = e.prendre(false, &|| {}).0.expect("créée");
+    assert_eq!(e.identite(), Some(id));
+    assert!(crate::natif::lire_securite(&e.racine).unwrap().protege);
+    assert_eq!(*e.preuve.preuve.borrow(), crate::protection::Preuve { enregistree: true, identite: Some(id), attente: None });
+    std::fs::write(e.racine.join("config.json"), b"{}").unwrap();
+    let (r, messages) = e.prendre(false, &|| {});
+    assert_eq!(r, Ok(id));
+    assert!(messages.is_empty(), "{messages:?}");
+    assert!(e.racine.join("config.json").exists());
+    assert!(e.voisins("deR4Tizer.").is_empty(), "ni écarté ni neuf laissé : {:?}", e.voisins("deR4Tizer."));
+    // Preuve non écrite : échec, rien n'est adopté ni laissé
+    let f = EssaiPrise::nouveau("prise-sans-preuve");
+    f.preuve.refus.set(true);
+    assert!(f.prendre(false, &|| {}).0.is_err());
+    assert!(!f.racine.exists() && f.voisins("deR4Tizer.").is_empty());
+    let _ = std::fs::remove_dir_all(&e.base);
+    let _ = std::fs::remove_dir_all(&f.base);
+}
+
+/// Dossier déjà là, aux droits conformes et au bon propriétaire, mais non créé par le service : jamais adopté ; un handle
+/// ouvert dessus avant désigne ensuite le dossier écarté, pas la racine
+#[test]
+fn donnees_racine_preexistante_jamais_adoptee() {
+    for enregistree in [false, true] {
+        let e = EssaiPrise::nouveau("prise-precreee");
+        e.ancienne();
+        std::fs::write(e.racine.join("etat.json"), b"{}").unwrap();
+        if enregistree {
+            *e.preuve.preuve.borrow_mut() = crate::protection::Preuve {
+                enregistree: true, identite: Some(crate::protection::IdentiteRacine { volume: 1, id: [1; 16] }), attente: None };
+        }
+        // WRITE_DAC et READ_CONTROL : ouvert avant la prise, comme par un autre programme
+        let tenu = crate::natif::ouvrir_sans_lien(&e.racine, 0x0006_0080, 0x7, true).unwrap();
+        let avant = crate::protection::identite_racine(&tenu);
+        // Racine enregistrée : même un dossier d'une « version précédente » n'est pas repris
+        let (r, messages) = e.prendre(enregistree, &|| {});
+        let id = r.expect("prise");
+        assert_ne!(Some(id), avant, "l'objet du handle n'est pas la racine");
+        assert_eq!(e.identite(), Some(id));
+        assert_eq!(crate::protection::identite_racine(&tenu), avant);
+        assert!(!e.racine.join("etat.json").exists(), "rien de repris");
+        let ecartes = e.voisins("deR4Tizer.ecarte-");
+        assert_eq!(ecartes.len(), 1);
+        assert!(ecartes[0].join("etat.json").exists(), "jamais supprimé");
+        assert!(messages.iter().any(|m| m.contains("écarté vers")), "{messages:?}");
+        let _ = std::fs::remove_dir_all(&e.base);
+    }
+}
+
+/// Chemin réapparu entre la mise à l'écart et la mise en place : échec, le dossier réapparu n'est ni adopté ni complété, et
+/// l'essai suivant finit avec le dossier neuf déjà prêt
+#[test]
+fn donnees_racine_reapparue_echec_ferme_puis_reprise() {
+    let e = EssaiPrise::nouveau("prise-reapparue");
+    e.ancienne();
+    std::fs::write(e.racine.join("config.json"), b"legitime").unwrap();
+    let racine = e.racine.clone();
+    let (r, _) = e.prendre(true, &|| {
+        std::fs::create_dir(&racine).unwrap();
+        std::fs::write(racine.join("config.json"), b"autre").unwrap();
+    });
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(std::fs::read(e.racine.join("config.json")).unwrap(), b"autre", "dossier réapparu intact, non adopté");
+    let attente = e.preuve.preuve.borrow().attente.clone().expect("dossier neuf en attente");
+    assert!(!e.preuve.preuve.borrow().enregistree);
+    let (r, _) = e.prendre(true, &|| {});
+    assert_eq!(r, Ok(attente.1), "le dossier prêt, pas un autre");
+    assert_eq!(std::fs::read(e.racine.join("config.json")).unwrap(), b"legitime");
+    assert_eq!(e.voisins("deR4Tizer.ecarte-").len(), 2);
+    assert!(e.voisins("deR4Tizer.neuf-").is_empty());
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// Arrêt entre les deux renommages (racine absente, dossier prêt, autre processus) : fini au démarrage suivant. Copie
+/// périmée (l'ancien dossier a continué de servir) : refaite
+#[test]
+fn donnees_racine_mise_en_place_interrompue() {
+    let e = EssaiPrise::nouveau("prise-interrompue");
+    e.ancienne();
+    std::fs::write(e.racine.join("config.json"), b"1").unwrap();
+    let racine = e.racine.clone();
+    let (r, _) = e.prendre(true, &|| std::fs::create_dir(&racine).unwrap());
+    assert!(r.is_err());
+    std::fs::remove_dir(&e.racine).unwrap();
+    *e.prete.lock().unwrap() = None; // autre processus
+    let (r, messages) = e.prendre(true, &|| {});
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(std::fs::read(e.racine.join("config.json")).unwrap(), b"1");
+    assert!(messages.iter().any(|m| m.contains("interrompue")), "{messages:?}");
+    let _ = std::fs::remove_dir_all(&e.base);
+    // Copie prête, puis retour à la version précédente, qui change son fichier
+    let f = EssaiPrise::nouveau("prise-perimee");
+    f.ancienne();
+    std::fs::write(f.racine.join("config.json"), b"avant").unwrap();
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Tenu ouvert en partage total : la copie réussit, le renommage du dossier non
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0x7).open(f.racine.join("config.json")).unwrap();
+        let (r, _) = f.prendre(true, &|| {});
+        assert!(r.is_err(), "un fichier ouvert dedans empêche de renommer le dossier : {r:?}");
+        assert!(f.racine.join("config.json").exists(), "ancien dossier en place");
+        assert_eq!(f.voisins("deR4Tizer.neuf-").len(), 1, "copie prête");
+    }
+    *f.prete.lock().unwrap() = None;
+    std::fs::write(f.racine.join("config.json"), b"apres").unwrap();
+    assert!(f.prendre(true, &|| {}).0.is_ok());
+    assert_eq!(std::fs::read(f.racine.join("config.json")).unwrap(), b"apres", "copie périmée jamais mise en place");
+    assert!(f.voisins("deR4Tizer.neuf-").is_empty());
+    let _ = std::fs::remove_dir_all(&f.base);
+}
+
+/// Reprise par copie d'une version précédente : fichiers et sous-dossiers recopiés, droits propres gardés, originaux
+/// intacts ; lien dur, jonction et « ecartes » laissés et dits ; fichier illisible : rien ne change
+#[test]
+fn donnees_reprise_par_copie() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let e = EssaiPrise::nouveau("prise-reprise");
+    e.ancienne();
+    let r = &e.racine;
+    std::fs::create_dir_all(r.join("siem")).unwrap();
+    std::fs::write(r.join("siem").join("a.ndjson"), vec![b'x'; 200_000]).unwrap();
+    std::fs::write(r.join("config.json"), b"{}").unwrap();
+    std::fs::create_dir_all(r.join("ecartes")).unwrap();
+    std::fs::write(r.join("ecartes").join("piege"), b"1").unwrap();
+    std::fs::write(r.join("double.json"), b"2").unwrap();
+    std::fs::hard_link(r.join("double.json"), e.base.join("ailleurs.json")).unwrap();
+    let canari = e.base.join("canari");
+    std::fs::create_dir(&canari).unwrap();
+    std::fs::write(canari.join("temoin.txt"), b"canari").unwrap();
+    let mk = std::process::Command::new("cmd.exe").args(["/c", "mklink", "/J"]).arg(r.join("lien")).arg(&canari).output().unwrap();
+    assert!(mk.status.success(), "{}", String::from_utf8_lossy(&mk.stderr));
+    // Fichier et dossier aux droits propres (sans le compte Administrateurs : se distinguent des droits hérités)
+    let propre = format!("O:{0}D:P(A;;FA;;;SY)(A;;FA;;;{0})", e.moi);
+    crate::natif::ecrire_fichier_protege(&r.join("jeton"), b"secret", &propre).unwrap();
+    assert!(crate::natif::creer_dossier_protege(&r.join("secrets"), &format!("O:{0}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{0})", e.moi)));
+    std::fs::write(r.join("secrets").join("s"), b"s").unwrap();
+    // Fichier tenu sans partage : la reprise s'interrompt, rien n'a changé
+    let avant = e.identite();
+    {
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0).open(r.join("config.json")).unwrap();
+        let (x, _) = e.prendre(true, &|| {});
+        assert!(x.as_ref().is_err_and(|m| m.contains("reprise")), "{x:?}");
+    }
+    assert_eq!(e.identite(), avant);
+    assert!(e.voisins("deR4Tizer.").is_empty(), "aucun dossier neuf laissé : {:?}", e.voisins("deR4Tizer."));
+    let (x, messages) = e.prendre(true, &|| {});
+    assert!(x.is_ok(), "{x:?}");
+    assert_ne!(e.identite(), avant);
+    assert_eq!(std::fs::read(r.join("config.json")).unwrap(), b"{}");
+    assert_eq!(std::fs::read(r.join("siem").join("a.ndjson")).unwrap().len(), 200_000);
+    assert_eq!(std::fs::read(r.join("jeton")).unwrap(), b"secret");
+    assert_eq!(std::fs::read(r.join("secrets").join("s")).unwrap(), b"s");
+    for absent in ["ecartes", "double.json", "lien"] {
+        assert!(std::fs::symlink_metadata(r.join(absent)).is_err(), "{absent} repris");
+    }
+    let texte = messages.join(" ");
+    assert!(texte.contains("4 fichier(s)") && texte.contains("double.json") && texte.contains("lien"), "{texte}");
+    // Droits : propres gardés, les autres hérités du dossier neuf
+    let lire = |p: &std::path::Path| crate::natif::lire_securite(p).unwrap();
+    let administrateurs = |s: &crate::natif::Securite| s.aces.iter().any(|a| a.sid == crate::protection::SID_ADMINISTRATEURS);
+    for p in ["jeton", "secrets"] {
+        let s = lire(&r.join(p));
+        assert!(s.protege, "{p} : héritage coupé gardé");
+        assert!(e.moi == crate::protection::SID_ADMINISTRATEURS || !administrateurs(&s), "{p} : droits propres gardés");
+    }
+    let s = lire(&r.join("config.json"));
+    assert!(!s.protege && administrateurs(&s), "droits hérités du dossier neuf");
+    // Originaux intacts, recopiés et non déplacés ; jonction jamais traversée
+    let ecarte = &e.voisins("deR4Tizer.ecarte-")[0];
+    for p in ["config.json", "jeton", "double.json", "ecartes"] {
+        assert!(ecarte.join(p).exists(), "{p}");
+    }
+    assert_eq!(std::fs::read(canari.join("temoin.txt")).unwrap(), b"canari");
+    let _ = std::fs::remove_dir(ecarte.join("lien"));
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// Câblage : identité relue à chaque pose de droits et par les actions du MSI, désinstallation, essais rapprochés
+#[test]
+fn donnees_preuve_cablage() {
+    use crate::protection::delai_essai;
+    assert_eq!(delai_essai(0).as_secs(), 2);
+    assert_eq!(delai_essai(29).as_secs(), 2);
+    assert_eq!(delai_essai(30).as_secs(), 60);
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let corps = |debut: &str| {
+        let f = &p[p.find(debut).unwrap_or_else(|| panic!("{debut}"))..];
+        f[..f.find("\n}\n").unwrap()].to_string()
+    };
+    let a = corps("fn appliquer(");
+    assert!(a.find("identite_racine(&f) != Some(prise)").unwrap() < a.find("poser_droits_handle(").unwrap(), "identité avant toute pose");
+    let v = corps("pub fn verifier_racine()");
+    assert!(v.contains("racine_conforme(&s)?;") && v.contains("racine_reconnue(&CleMachine.lire()?, identite_racine(&f))"));
+    let d = corps("pub fn vider_racine()");
+    assert!(d.find("!racine_reconnue(&preuve, identite)").unwrap() < d.find("poser_droits_handle(").unwrap());
+    assert!(!d.contains("RegKey") && !p.contains("delete_subkey"), "la preuve est gardée avec la racine");
+    let s = corps("pub fn securiser()");
+    assert!(s.find("= None;").unwrap() < s.find("prendre_racine(&racine").unwrap());
+    let m = include_str!("main.rs");
+    assert!(m.contains("protection::delai_essai(essais)") && m.contains("protection::demander_arret();"));
+    assert!(m.find("protection::reprise_a_prevoir()").unwrap() < m.find("if !protection::securiser() {").unwrap());
 }
 
 /// Audit du 2026-11-23, A-4-3 : la désinstallation sans GARDER_DONNEES garde une quarantaine non vide (copies, index,
