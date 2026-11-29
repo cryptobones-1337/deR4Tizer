@@ -719,11 +719,17 @@ namespace DeR4Tizer
         readonly Dictionary<string, Button> tuilesVue = new Dictionary<string, Button>();
 
         // Vue d'ensemble reconstruite à chaque état publié (2 s) : une tuile focalisée au clavier le reste (relecture de la
-        // refonte, défaut 6 ; prérelecture de #205, D1)
+        // refonte, défaut 6 ; prérelecture de #205, D1), et la position de défilement aussi (vu sur le poste en v4.4 : la
+        // page remontait en haut toutes les 2 s) ; le décalage est borné par la nouvelle hauteur au prochain agencement
         void ReconstruireVueEnsemble()
         {
             string cle = tuilesVue.Where(kv => kv.Value.IsKeyboardFocused).Select(kv => kv.Key).FirstOrDefault();
-            zone.Content = VueEnsemble();
+            var ancien = zone.Content as ScrollViewer;
+            double decalage = ancien != null ? ancien.VerticalOffset : 0;
+            var nouvelle = VueEnsemble();
+            zone.Content = nouvelle;
+            var defile = nouvelle as ScrollViewer;
+            if (defile != null && decalage > 0) defile.ScrollToVerticalOffset(decalage);
             Button b;
             if (cle != null && tuilesVue.TryGetValue(cle, out b)) b.Dispatcher.BeginInvoke(new Action(() => b.Focus()), System.Windows.Threading.DispatcherPriority.Input);
         }
