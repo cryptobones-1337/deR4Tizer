@@ -4232,9 +4232,25 @@ fn audit_d_5_nom_relatif_et_acces_refuse() {
     let reseau = |_: &str| { consulte.set(true); Presence::Fichier };
     assert_eq!(resoudre("x.exe", [r"\\h\p".to_string()].into_iter(), &lisible, &reseau), None);
     assert!(!consulte.get());
-    // Extension ajoutée avant le nom tel quel ; un dossier du même nom n'est pas lancé
+    // Extension ajoutée avant le nom tel quel ; un dossier du même nom n'est pas lancé, la recherche continue
     let presence = |c: &str| if c.ends_with(r"System32\com.exe") { Presence::Fichier } else { Presence::Autre };
     assert_eq!(resoudre("com", dossiers(), &lisible, &presence).as_deref(), Some(r"C:\Windows\System32\com.exe"));
+    let presence = |c: &str| if c == r"C:\Windows\com" { Presence::Fichier } else if c == r"C:\Windows\System32\com" { Presence::Autre } else { Presence::Absent };
+    assert_eq!(resoudre("com", dossiers(), &lisible, &presence).as_deref(), Some(r"C:\Windows\com"), "dossier homonyme passé");
+    // Lien ou refus posé dans un nom à séparateur : jamais supplanté par un fichier d'un autre dossier du PATH (relecture, B2)
+    for premier in [Presence::Detourne(r"C:\Windows\tracing\l".into()), Presence::Autre] {
+        let presence = |c: &str| if c.starts_with(r"C:\Windows\System32\..\tracing") { premier.clone() }
+            else if c.starts_with(r"C:\Windows\..\tracing") { Presence::Fichier } else { Presence::Absent };
+        let r = resoudre(r"..\tracing\l\x.exe", dossiers(), &lisible, &presence);
+        assert!(r.as_deref().is_some_and(|x| x.starts_with(r"C:\Windows\System32\")), "{premier:?} : {r:?}");
+    }
+    // Comparaison au dossier du PATH : casse ignorée, frontière de nom respectée, « .. » développé
+    for (d, lien, passe) in [(r"C:\JAVA\javapath", r"c:\java", true), (r"C:\Java2\bin", r"C:\Java", false), (r"C:\a\..\Java\bin", r"C:\Java", true)] {
+        // Rien d'autre à trouver : passé (None) si le lien est le dossier ou un parent, retenu à défaut sinon
+        let presence = |_: &str| Presence::Detourne(lien.into());
+        let r = resoudre("explorer.exe", [d.to_string()].into_iter(), &lisible, &presence);
+        assert_eq!(r.is_none(), passe, "{d} / {lien} : {r:?}");
+    }
     // Signature lue pour un fichier seulement
     for (p, attendu, lue_attendue) in [(Presence::Fichier, "É", true), (Presence::Absent, "?", false), (Presence::Lien, "", false),
                                        (Presence::Detourne("x".into()), "", false), (Presence::Autre, "", false)] {
