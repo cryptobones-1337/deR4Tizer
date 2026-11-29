@@ -177,7 +177,8 @@ pub fn pertes() -> u64 {
 /// parce que le total dépassait 1 Go, depuis le démarrage (audit du 2026-11-23, A-6-3)
 static PLAFONNES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static PURGES_TAILLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Événements non écrits parce que le fichier du jour ne s'ouvre ou ne s'écrit pas, depuis le démarrage (audit du 2026-11-29, D-21)
+/// Événements non écrits parce que le fichier du jour ne s'ouvre ou ne s'écrit pas, ou que leur heure est illisible, depuis le
+/// démarrage (audit du 2026-11-29, D-21)
 static NON_ECRITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Compteurs d'un historique incomplet, lus par le fil « sante » (SAN-013)
@@ -664,12 +665,12 @@ pub(crate) fn ecrire_evenement<W: Write>(fichier: &mut Option<FichierJour<W>>, e
     }
 }
 
-/// Événement non écrit, ouverture ou écriture du fichier du jour impossible : compté (SAN-013), une ligne de journal à la 1re,
-/// 10e, 100e… (testé)
-pub(crate) fn compter_non_ecrit(raison: &str) {
-    let n = NON_ECRITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+/// Événement non écrit (ouverture ou écriture du fichier du jour impossible, heure illisible) : compté dans `compteur` (SAN-013),
+/// une ligne dite par `dire` à la 1re, 10e, 100e… (testé)
+pub(crate) fn compter_non_ecrit(raison: &str, compteur: &std::sync::atomic::AtomicU64, dire: impl FnOnce(&str)) {
+    let n = compteur.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     if puissance_de_dix(n) {
-        commun::journal(&format!("mini-SIEM : fichier du jour ({raison}), {n} événement(s) non écrit(s) depuis le démarrage"));
+        dire(&format!("mini-SIEM : {n} événement(s) non écrit(s) depuis le démarrage, dernière raison : {raison}"));
     }
 }
 
@@ -703,7 +704,7 @@ fn boucle(rx: Receiver<Evenement>, alertes: Arc<Mutex<Vec<Alerte>>>) {
                     commun::journal(&format!("mini-SIEM : plafond du jour atteint ({} Mo), {n} événement(s) non écrit(s) depuis le démarrage", PLAFOND_JOUR / (1024 * 1024)));
                 }
             }
-            Ecriture::Echec(raison) => compter_non_ecrit(&raison),
+            Ecriture::Echec(raison) => compter_non_ecrit(&raison, &NON_ECRITS, commun::journal),
         }
         let nouveaux = correlation.analyser(&e);
         if !nouveaux.is_empty() {

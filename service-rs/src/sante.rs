@@ -226,7 +226,7 @@ impl Sante {
             parties.push(format!("{} événement(s) non écrit(s), plafond du jour atteint ({} Mo)", c.plafonnes, crate::siem::PLAFOND_JOUR / (1024 * 1024)));
         }
         if c.non_ecrits > 0 {
-            parties.push(format!("{} événement(s) non écrit(s), fichier du jour impossible à ouvrir ou à écrire (tenu ouvert, disque plein)", c.non_ecrits));
+            parties.push(format!("{} événement(s) non écrit(s), fichier du jour impossible à ouvrir ou à écrire (tenu ouvert, disque plein), ou heure de l'événement illisible", c.non_ecrits));
         }
         if c.purges_taille > 0 {
             parties.push(format!("{} fichier(s) d'un jour précédent supprimé(s) pour la taille totale (1 Go)", c.purges_taille));
@@ -255,7 +255,7 @@ impl Sante {
 }
 
 impl Sante {
-    /// SAN-014(pure, testée ; audit du 2026-11-23, C-3) : config.json présent mais non chargé (illisible, refusé ou mal
+    /// SAN-014 (pure, testée ; audit du 2026-11-23, C-3) : config.json présent mais non chargé (illisible, refusé ou mal
     /// formé) : le service tourne avec la configuration par défaut et ne la réécrit pas. Constat dès que l'état est vu, puis
     /// une fois par 24 h au plus tant qu'il dure ; revenu à la normale, un nouvel épisode est signalé aussitôt
     pub fn observer_config(&mut self, non_chargee: bool, t: i64) -> Option<Alerte> {

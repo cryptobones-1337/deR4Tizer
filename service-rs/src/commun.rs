@@ -1511,6 +1511,16 @@ struct OutilASecret {
 }
 
 fn outil_connu(nom: &str) -> Option<&'static OutilASecret> {
+    outils().iter().find(|o| o.nom == nom)
+}
+
+/// Noms de tous les outils de la table, dans son ordre (tests)
+#[cfg(test)]
+pub(crate) fn noms_des_outils() -> Vec<&'static str> {
+    outils().iter().map(|o| o.nom).collect()
+}
+
+fn outils() -> &'static [OutilASecret] {
     static OUTILS: OnceLock<Vec<OutilASecret>> = OnceLock::new();
     OUTILS.get_or_init(|| {
         let mut v: Vec<OutilASecret> = Vec::new();
@@ -1521,7 +1531,7 @@ fn outil_connu(nom: &str) -> Option<&'static OutilASecret> {
             }
         }
         v
-    }).iter().find(|o| o.nom == nom)
+    })
 }
 
 /// Outils actifs, partagés (jamais copiés tant qu'ils ne changent pas) entre les mots cités d'une ligne (D-23)
@@ -2344,7 +2354,8 @@ pub fn avec_echeance_unique<T: Send + 'static>(garde: &'static std::sync::atomic
 /// Taille au-delà de laquelle journal.txt tourne, et générations gardées : journal.1.txt (la plus récente) à journal.5.txt,
 /// 12 Mo environ en tout (audit du 2026-11-23, A-8-3 : une seule génération, un bruit provoqué effaçait l'historique en
 /// deux rotations) ; rotation empêchée par un fichier tenu ouvert : sept fichiers (une génération en attente, journal.0.txt,
-/// et journal.txt compris) de `PLAFOND_JOURNAL` au plus, 28 Mo
+/// et journal.txt compris) de `PLAFOND_JOURNAL` au plus, 28 Mo, sauf fichier déjà plus gros (écrit par une version d'avant
+/// le plafond), qui garde sa taille jusqu'à ce que la rotation le remplace
 pub const TAILLE_JOURNAL: u64 = 2 * 1024 * 1024;
 pub const GENERATIONS_JOURNAL: usize = 5;
 /// Plafond de journal.txt quand sa rotation échoue (fichier tenu ouvert sans partage de suppression par un compte lecteur ;
@@ -2408,29 +2419,63 @@ pub fn tourner_journal(d: &Path) -> Option<String> {
         TAILLE_JOURNAL / (1024 * 1024)))
 }
 
-/// Ce que `journal` garde d'une ligne à l'autre, sous son verrou : lignes non écrites depuis la dernière ligne écrite, et
-/// ligne de rotation pas encore écrite
+/// Ce que `journal` garde d'une ligne à l'autre, sous son verrou : lignes non écrites depuis la dernière ligne écrite, lignes
+/// de rotation pas encore écrites, et dernière écriture en échec, peut-être coupée (la suivante commence par une fin de ligne)
 #[derive(Default)]
 pub(crate) struct EtatJournal {
     pub(crate) non_ecrites: u64,
-    pub(crate) rotation: Option<String>,
+    pub(crate) rotations: Vec<String>,
+    pub(crate) coupee: bool,
 }
 
-/// Écrit une ligne dans journal.txt du dossier `d`, rotation comprise (essayée sous Windows par les tests). Échec (fichier tenu
-/// ouvert sans partage d'écriture, plafond atteint, disque plein) : la raison est rendue et la ligne comptée ; l'écriture
-/// suivante qui réussit dit d'abord combien de lignes manquent à cet endroit (audit du 2026-11-29, D-22)
+/// Essais d'ouverture de journal.txt après une violation de partage, et pause entre eux : une lecture passagère (export,
+/// sauvegarde, antivirus) ne doit pas perdre de ligne. Seulement pour la première ligne d'un épisode : un verrou qui dure
+/// ne ralentit pas les suivantes
+const ESSAIS_JOURNAL: u32 = 2;
+const PAUSE_JOURNAL: std::time::Duration = std::time::Duration::from_millis(15);
+
+/// `ouvrir`, puis `essais` essais de plus après une pause tant que l'erreur est une violation de partage (32) ; toute autre
+/// erreur est rendue aussitôt (testé)
+pub(crate) fn ouvrir_avec_essais<T>(essais: u32, pause: std::time::Duration, mut ouvrir: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 0..essais {
+        match ouvrir() {
+            Err(e) if e.raw_os_error() == Some(32) => std::thread::sleep(pause),
+            r => return r,
+        }
+    }
+    ouvrir()
+}
+
+/// Écrit une ligne dans journal.txt du dossier `d`, rotation comprise (essayée sous Windows par les tests)
 pub(crate) fn ecrire_ligne(d: &Path, ligne: &str, etat: &mut EtatJournal) -> Result<(), String> {
     let f = d.join("journal.txt");
     let taille = || fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
-    // Rotation : au-delà de 2 Mo, sur 5 générations (un bruit provoqué n'efface pas tout)
-    if rotation_due(taille()) {
-        if let Some(r) = tourner_journal(d) {
-            etat.rotation = Some(r);
+    // Rotation : au-delà de 2 Mo, sur 5 générations (un bruit provoqué n'efface pas tout). Deux tours au plus : le premier
+    // peut n'avoir terminé qu'une rotation en attente, journal.txt étant lui-même au plafond
+    for _ in 0..2 {
+        if !rotation_due(taille()) {
+            break;
         }
+        let Some(r) = tourner_journal(d) else { break };
+        etat.rotations.push(r);
     }
+    let octets = taille();
+    if octets == 0 {
+        etat.coupee = false;
+    }
+    ecrire_texte(ligne, etat, octets, || fs::OpenOptions::new().create(true).append(true).open(&f))
+}
+
+/// Écrit une ligne dans le journal de `taille` octets ouvert par `ouvrir` (testé avec un écrivain fourni). Échec (fichier tenu
+/// ouvert sans partage d'écriture, plafond atteint, disque plein) : la raison est rendue et la ligne comptée ; l'écriture
+/// suivante qui réussit dit d'abord combien de lignes manquent à cet endroit (audit du 2026-11-29, D-22)
+pub(crate) fn ecrire_texte<W: Write>(ligne: &str, etat: &mut EtatJournal, taille: u64, ouvrir: impl FnMut() -> std::io::Result<W>) -> Result<(), String> {
     let heure = maintenant();
     let mut texte = String::new();
-    if let Some(r) = &etat.rotation {
+    if etat.coupee {
+        texte.push_str("\r\n");
+    }
+    for r in &etat.rotations {
         texte.push_str(&format!("{heure}  {r}\r\n"));
     }
     if etat.non_ecrites > 0 {
@@ -2438,12 +2483,16 @@ pub(crate) fn ecrire_ligne(d: &Path, ligne: &str, etat: &mut EtatJournal) -> Res
             etat.non_ecrites));
     }
     texte.push_str(&format!("{heure}  {ligne}\r\n"));
-    let ecrit = (|| {
-        if taille().saturating_add(texte.len() as u64) > PLAFOND_JOURNAL {
-            return Err(std::io::Error::other(format!("plafond de {} Mo atteint, rotation impossible", PLAFOND_JOURNAL / (1024 * 1024))));
-        }
-        fs::OpenOptions::new().create(true).append(true).open(&f)?.write_all(texte.as_bytes())
-    })();
+    let essais = if etat.non_ecrites == 0 { ESSAIS_JOURNAL } else { 0 };
+    let ecrit = if taille.saturating_add(texte.len() as u64) > PLAFOND_JOURNAL {
+        Err(std::io::Error::other(format!("plafond de {} Mo atteint, rotation impossible", PLAFOND_JOURNAL / (1024 * 1024))))
+    } else {
+        ouvrir_avec_essais(essais, PAUSE_JOURNAL, ouvrir).and_then(|mut h| {
+            let r = h.write_all(texte.as_bytes());
+            etat.coupee |= r.is_err();
+            r
+        })
+    };
     match ecrit {
         Ok(()) => {
             *etat = EtatJournal::default();
@@ -2468,7 +2517,8 @@ pub(crate) const DELAI_EVENEMENT_PERTE: std::time::Duration = std::time::Duratio
 
 /// Événement à écrire au journal Application pour `total` lignes non écrites depuis le démarrage (pur, testé ; D-22) : le compte
 /// cumulé et la raison de la dernière, jamais le texte d'une ligne (ce journal est lisible par tout compte interactif) ;
-/// None tant qu'un événement date de moins d'une minute
+/// None tant qu'un événement date de moins d'une minute. Un indice, jamais une preuve : tout compte peut écrire au journal
+/// Application sous la même source
 pub(crate) fn evenement_de_perte(dernier: &mut Option<std::time::Instant>, total: u64, raison: &str, t: std::time::Instant) -> Option<String> {
     if dernier.is_some_and(|d| t.saturating_duration_since(d) < DELAI_EVENEMENT_PERTE) {
         return None;
@@ -2478,9 +2528,6 @@ pub(crate) fn evenement_de_perte(dernier: &mut Option<std::time::Instant>, total
 }
 
 pub fn journal(message: &str) {
-    // Un seul écrivain à la fois : deux fils ne font jamais tourner le journal deux fois de suite
-    static ETAT: Mutex<EtatJournal> = Mutex::new(EtatJournal { non_ecrites: 0, rotation: None });
-    let mut etat = ETAT.lock().unwrap_or_else(|e| e.into_inner());
     // Une ligne par message : caractères de contrôle et séparateurs de ligne Unicode remplacés par une espace (noms
     // DNS, NBNS, UPnP, lignes de commande venus du poste ou du réseau ajoutaient de fausses lignes horodatées,
     // audit AUD4-05)
@@ -2491,16 +2538,24 @@ pub fn journal(message: &str) {
         crate::natif::journal_evenements(&propre, false);
         return;
     }
-    // Ligne non écrite (D-22) : comptée, et en service dite au journal d'événements de Windows, sans son texte
-    if let Err(raison) = ecrire_ligne(dossier(), &propre, &mut etat) {
-        let total = LIGNES_NON_ECRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        if crate::natif::est_systeme() {
-            static DERNIER: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-            let mut dernier = DERNIER.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(texte) = evenement_de_perte(&mut dernier, total, &raison, std::time::Instant::now()) {
-                crate::natif::journal_evenements(&texte, false);
+    let mut evenement = None;
+    {
+        // Un seul écrivain à la fois : deux fils ne font jamais tourner le journal deux fois de suite
+        static ETAT: Mutex<EtatJournal> = Mutex::new(EtatJournal { non_ecrites: 0, rotations: Vec::new(), coupee: false });
+        let mut etat = ETAT.lock().unwrap_or_else(|e| e.into_inner());
+        // Ligne non écrite (D-22) : comptée, et en service dite au journal d'événements de Windows, sans son texte
+        if let Err(raison) = ecrire_ligne(dossier(), &propre, &mut etat) {
+            let total = LIGNES_NON_ECRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if crate::natif::est_systeme() {
+                static DERNIER: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+                let mut dernier = DERNIER.lock().unwrap_or_else(|e| e.into_inner());
+                evenement = evenement_de_perte(&mut dernier, total, &raison, std::time::Instant::now());
             }
         }
+    }
+    // Verrous relâchés : un journal Application lent ne retient pas les autres fils
+    if let Some(texte) = evenement {
+        crate::natif::journal_evenements(&texte, false);
     }
 }
 

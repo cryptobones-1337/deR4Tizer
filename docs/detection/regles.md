@@ -1117,7 +1117,7 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
 | SAN-010 | Interface absent from an active session for more than 15 min (after a grace period of 5 min at session opening or at service startup), despite the restart task | `sante.rs`, `natif.rs` | Critical (maintainer's decision, 2026-10-31: without an interface, a local finding is seen by no one) | aucune (none) |
 | SAN-011 | Interface repeatedly stopped: 3 disappearances within one hour in the same session | `sante.rs`, `natif.rs` | Alert | aucune (none) |
 | SAN-012 | Alerts not followed for lack of room: more than 500 unclosed incidents (the alert stays in `alertes.json`) | `sante.rs` | Critical | aucune (none) |
-| SAN-013 | Mini-SIEM history incomplete: events lost (queue of 20,000 full), events not written (file of the day at the cap of 1 GB / 30, about 34 MB, or impossible to open or to write), or file of a previous day deleted because of the total size (1 GB); or service log incomplete (lines not written to `journal.txt`) | `sante.rs`, `siem.rs`, `commun.rs` | Alert | aucune (none) |
+| SAN-013 | Mini-SIEM history incomplete: events lost (queue of 20,000 full), events not written (file of the day at the cap of 1 GB / 30, about 34 MB, or impossible to open or to write, or event with an unreadable time), or file of a previous day deleted because of the total size (1 GB); or service log incomplete (lines not written to `journal.txt`) | `sante.rs`, `siem.rs`, `commun.rs` | Alert | aucune (none) |
 | SAN-014 | Configuration present but not loaded: `config.json` unreadable, refused (owner, hard links) or malformed after three attempts; the service runs with the default configuration and does not rewrite the file | `sante.rs`, `moniteur.rs`, `commun.rs` | Critical | aucune (none) |
 
 - **Rationale**: a switched-off collection silences the rules that depend on it; without a finding, this silence looks like
@@ -1171,7 +1171,8 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   longer written to the SIEM, the alerts stay in `alertes.json`): that is what SAN-013 says; cap to be measured in a
   VM on an ordinary machine. Tests: `siem_purge_par_jour`, `sante_san013_historique_incomplet`.
   Audit of 2026-11-29, D-21: an event whose file of the day could not be opened (held open without write sharing by a
-  reader account, for example just after a restart of the service) or written (disk full) was lost without a counter
+  reader account, for example just after a restart of the service) or written (disk full), or whose time could not be
+  read, was lost without a counter
   and counted as recorded; it is now counted, a line of the service log says so (1st, 10th, 100th…) and SAN-013 is
   raised at the first one. The file is opened again at the next event; after a cut write, the next event starts on its
   own line. Unit tests added, not run yet (`siem_echec_d_ecriture_rendu`, `siem_non_ecrit_compte_et_san013`); the real
@@ -1182,10 +1183,18 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   (Application, source deR4Tizer), readable by any interactive account, receives only the running count and the reason,
   never the text of a line, at most one event per minute; finding at the first one (destination "journal du service"), then once per 24 h at
   most on a rise. The lock itself is not prevented: the text of the lines that fall during it is lost, and the
-  Application log can be pushed out by noise. A lock that makes the open
-  wait instead of failing (oplock) is not covered. Same counter when the rotation is refused and `journal.txt` reaches
-  4 MB (D-7). Unit tests added, not run yet (`journal_lignes_non_ecrites_comptees`,
-  `journal_evenement_de_perte_sans_texte_et_limite`, `sante_journal_du_service_incomplet`, `journal_plafond_quand_la_rotation_echoue`); the write to the event log by the
+  Application log can be pushed out by noise. An event there is a hint, never a proof: any account can write one under
+  the same source. A loss under a lock that lasts until the service stops is said neither by the catch-up line nor
+  by a later finding (counters in memory); outside the service (console), nothing goes to the Application log. A lock that makes the open
+  wait instead of failing (oplock) is not covered. A sharing violation is retried twice, 15 ms apart, for the first line
+  of an episode only, so that a passing read does not raise the finding; the export of the log from the interface
+  (copy of the file) may still hold it longer and raise SAN-013: to be tried in a VM. Same counter when the rotation
+  is refused (`journal.txt` or one of its generations held) and `journal.txt` reaches 4 MB (D-7); once released, the
+  pending rotation and that of `journal.txt` are both done before the next line. After a cut write (disk full), the
+  next line starts on its own line. Unit tests added, not run yet (`journal_lignes_non_ecrites_comptees`,
+  `journal_evenement_de_perte_sans_texte_et_limite`, `sante_journal_du_service_incomplet`, `journal_plafond_quand_la_rotation_echoue`,
+  `journal_relache_au_plafond_ligne_suivante_ecrite`, `journal_violation_passagere_essayee`,
+  `journal_ligne_coupee_puis_fin_de_ligne`); the write to the event log by the
   installed service has not been tried.
 - **SAN-014** (audit of 2026-11-23, C-3): a `config.json` present but unreadable (lock, rights, owner refused,
   several hard links) or malformed passed for absent: the service ran with the default configuration, and

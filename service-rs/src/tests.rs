@@ -1059,8 +1059,86 @@ fn journal_plafond_quand_la_rotation_echoue() {
     assert!(ecrire_ligne(&d, "apres le verrou", &mut etat).is_ok());
     let texte = std::fs::read_to_string(&journal).unwrap();
     assert!(texte.contains("journal : rotation") && texte.contains("1 ligne(s) non écrite(s)") && texte.contains("apres le verrou"), "{texte}");
-    assert!(texte.len() < 2000 && etat.non_ecrites == 0 && etat.rotation.is_none());
+    assert!(texte.len() < 2000 && etat.non_ecrites == 0 && etat.rotations.is_empty());
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Audit de F2, F2-2 : génération 5 tenue, une rotation en attente et journal.txt au plafond ; relâchée, la ligne suivante est
+/// écrite (la rotation en attente se termine, puis journal.txt tourne à son tour), avec les deux lignes de rotation
+#[test]
+fn journal_relache_au_plafond_ligne_suivante_ecrite() {
+    use crate::commun::{ecrire_ligne, EtatJournal, PLAFOND_JOURNAL, TAILLE_JOURNAL};
+    let d = dossier_test("journal-relache");
+    let journal = d.join("journal.txt");
+    let grossir = |n: u64| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&journal).unwrap().set_len(n).unwrap();
+    for g in 1..=5 {
+        std::fs::write(d.join(format!("journal.{g}.txt")), format!("generation {g}")).unwrap();
+    }
+    grossir(TAILLE_JOURNAL + 1);
+    let verrou = tenir(&d.join("journal.5.txt"), 0x3);
+    let mut etat = EtatJournal::default();
+    assert!(ecrire_ligne(&d, "en attente", &mut etat).is_ok());
+    assert!(d.join("journal.0.txt").exists() && etat.rotations.is_empty(), "témoin : rotation en attente");
+    grossir(PLAFOND_JOURNAL);
+    assert!(ecrire_ligne(&d, "perdue", &mut etat).is_err(), "témoin : au plafond, pas écrite");
+    drop(verrou);
+    assert!(ecrire_ligne(&d, "ligne suivante", &mut etat).is_ok(), "relâchée : écrite");
+    let texte = std::fs::read_to_string(&journal).unwrap();
+    assert_eq!(texte.matches("journal : rotation").count(), 2, "{texte}");
+    assert!(texte.contains("1 ligne(s) non écrite(s)") && texte.ends_with("  ligne suivante\r\n"), "{texte}");
+    assert!(!d.join("journal.0.txt").exists() && etat.rotations.is_empty());
+    assert_eq!(std::fs::metadata(d.join("journal.1.txt")).unwrap().len(), PLAFOND_JOURNAL);
+    assert_eq!(std::fs::read_to_string(d.join("journal.5.txt")).unwrap(), "generation 3");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Audit de F2, F2-4 : violation de partage passagère (erreur 32 seule) essayée de nouveau, deux fois au plus ; un verrou qui
+/// dure n'est attendu qu'à la première ligne perdue
+#[test]
+fn journal_violation_passagere_essayee() {
+    use crate::commun::{ecrire_texte, ouvrir_avec_essais, EtatJournal};
+    let pause = std::time::Duration::from_millis(1);
+    let essayer = |echecs: u32, code: i32| {
+        let mut appels = 0;
+        let r = ouvrir_avec_essais(2, pause, || {
+            appels += 1;
+            if appels <= echecs { Err(std::io::Error::from_raw_os_error(code)) } else { Ok(()) }
+        });
+        (r.is_ok(), appels)
+    };
+    assert_eq!(essayer(0, 32), (true, 1));
+    assert_eq!(essayer(1, 32), (true, 2));
+    assert_eq!(essayer(2, 32), (true, 3));
+    assert_eq!(essayer(9, 32), (false, 3), "borné");
+    assert_eq!(essayer(1, 5), (false, 1), "accès refusé : pas d'essai");
+    assert_eq!(essayer(1, 112), (false, 1), "disque plein : pas d'essai");
+    let mut etat = EtatJournal::default();
+    let mut appels = 0;
+    for attendu in [3, 4, 5] {
+        assert!(ecrire_texte("x", &mut etat, 0, || { appels += 1; Err::<Vec<u8>, _>(std::io::Error::from_raw_os_error(32)) }).is_err());
+        assert_eq!(appels, attendu, "trois ouvertures pour la première ligne, une ensuite");
+    }
+    assert!(etat.non_ecrites == 3 && !etat.coupee, "rien d'ouvert, rien de coupé");
+}
+
+/// Audit de F2, F2-5 : écriture coupée (disque plein) ; la ligne suivante commence sur sa propre ligne, sans ligne vide ensuite
+#[test]
+fn journal_ligne_coupee_puis_fin_de_ligne() {
+    use crate::commun::{ecrire_texte, EtatJournal};
+    let w = EcrivainEssai::default();
+    let mut etat = EtatJournal::default();
+    let ecrire = |ligne: &str, etat: &mut EtatJournal| ecrire_texte(ligne, etat, w.recu.borrow().len() as u64, || Ok(w.clone()));
+    assert!(ecrire("avant", &mut etat).is_ok());
+    w.panne.set(1);
+    assert!(ecrire("coupee", &mut etat).is_err() && etat.coupee);
+    w.panne.set(0);
+    assert!(ecrire("apres", &mut etat).is_ok() && !etat.coupee);
+    assert!(ecrire("ensuite", &mut etat).is_ok());
+    let texte = String::from_utf8_lossy(&w.recu.borrow()).into_owned();
+    let lignes: Vec<&str> = texte.lines().collect();
+    assert_eq!(lignes.len(), 5, "{texte}");
+    assert!(lignes[0].ends_with("  avant") && lignes[1].len() == 3, "{texte}");
+    assert!(lignes[2].contains("1 ligne(s) non écrite(s)") && lignes[3].ends_with("  apres") && lignes[4].ends_with("  ensuite"), "{texte}");
 }
 
 /// Audit du 2026-11-29, D-22 : journal.txt tenu ouvert sans partage d'écriture ; chaque ligne non écrite est rendue en échec et
@@ -1113,7 +1191,15 @@ fn journal_evenement_de_perte_sans_texte_et_limite() {
     let commun = include_str!("commun.rs").replace("\r\n", "\n");
     let i = commun.find("\npub fn journal(message: &str) {").unwrap();
     let corps = &commun[i..i + commun[i..].find("\n}\n").unwrap()];
-    assert!(corps.contains("evenement_de_perte(&mut dernier, total, &raison, std::time::Instant::now()) {\n                crate::natif::journal_evenements(&texte, false);"));
+    // Verrous relâchés avant l'écriture au journal Application (audit de F2, F2-3) : pris dans un bloc fermé avant elle, et
+    // après la sortie de la racine non vérifiée
+    let verrous = corps.find("\n    {\n").expect("bloc des verrous");
+    let fin = verrous + corps[verrous..].find("\n    }\n").expect("fin du bloc");
+    for v in ["ETAT.lock()", "DERNIER.lock()", "evenement = evenement_de_perte(&mut dernier, total, &raison, std::time::Instant::now());"] {
+        assert!(corps.find(v).is_some_and(|p| verrous < p && p < fin), "{v} hors du bloc");
+    }
+    assert!(!corps[verrous..fin].contains("journal_evenements("), "écriture au journal Application sous verrou");
+    assert!(corps[fin..].contains("if let Some(texte) = evenement {\n        crate::natif::journal_evenements(&texte, false);"));
     assert_eq!(corps.matches("journal_evenements(").count(), 2, "racine non vérifiée (C-1), perte");
     assert_eq!(corps.matches("&propre").count(), 2, "texte de la ligne : racine non vérifiée (C-1), journal.txt");
     assert!(!corps.contains("{propre}"));
@@ -7526,20 +7612,20 @@ fn masquer_secrets_retire_les_valeurs() {
 /// l'outil courant est remis à zéro par un séparateur de commandes
 #[test]
 fn masquer_secrets_options_par_outil() {
-    use crate::commun::{secret_d_option, Masque};
-    assert_eq!(secret_d_option("schtasks", "/P"), Some(Masque::Suivant(None)));
-    assert_eq!(secret_d_option("xcopy", "/p"), None);
-    assert_eq!(secret_d_option("", "/p"), None);
-    assert_eq!(secret_d_option("ssh", "-p"), None);
-    assert_eq!(secret_d_option("scp", "-P"), None);
-    assert_eq!(secret_d_option("psexec", "-p"), Some(Masque::Suivant(None)));
-    assert_eq!(secret_d_option("mysql", "-p"), None, "-p seul : invite");
-    assert_eq!(secret_d_option("mysql", "-pX"), Some(Masque::Dans(2)));
-    assert_eq!(secret_d_option("sqlcmd", "-p"), None, "casse exacte : -p n'est pas -P");
-    assert_eq!(secret_d_option("curl", "-u"), Some(Masque::Suivant(Some(':'))));
-    assert_eq!(secret_d_option("curl", "-ua:b"), Some(Masque::Dans(4)));
-    assert_eq!(secret_d_option("curl", "-ua"), None);
-    assert_eq!(secret_d_option("ssh", "--password=x"), Some(Masque::Dans(11)), "formes globales pour tout outil");
+    use crate::commun::{masque_par_noms, Masque};
+    assert_eq!(masque_par_noms(&["schtasks"], "/P"), Some(Masque::Suivant(None)));
+    assert_eq!(masque_par_noms(&["xcopy"], "/p"), None);
+    assert_eq!(masque_par_noms(&[""], "/p"), None);
+    assert_eq!(masque_par_noms(&["ssh"], "-p"), None);
+    assert_eq!(masque_par_noms(&["scp"], "-P"), None);
+    assert_eq!(masque_par_noms(&["psexec"], "-p"), Some(Masque::Suivant(None)));
+    assert_eq!(masque_par_noms(&["mysql"], "-p"), None, "-p seul : invite");
+    assert_eq!(masque_par_noms(&["mysql"], "-pX"), Some(Masque::Dans(2)));
+    assert_eq!(masque_par_noms(&["sqlcmd"], "-p"), None, "casse exacte : -p n'est pas -P");
+    assert_eq!(masque_par_noms(&["curl"], "-u"), Some(Masque::Suivant(Some(':'))));
+    assert_eq!(masque_par_noms(&["curl"], "-ua:b"), Some(Masque::Dans(4)));
+    assert_eq!(masque_par_noms(&["curl"], "-ua"), None);
+    assert_eq!(masque_par_noms(&["ssh"], "--password=x"), Some(Masque::Dans(11)), "formes globales pour tout outil");
     // Tête de commande (revue de #269, D2) : après un séparateur, « : », `cmd /c`, `powershell -c` ; commande d'un lanceur
     // direct : ni option, ni valeur d'option, ni poste, ni titre entre guillemets
     use crate::commun::{commande_lancee, tete_apres};
@@ -7747,19 +7833,16 @@ fn masquer_net_un_seul_passage() {
     }
 }
 
-/// Tous les outils de `OPTIONS_PAR_OUTIL`
-const OUTILS_A_SECRET: &str = "schtasks gpresult systeminfo tasklist taskkill eventcreate getmac openfiles driverquery eventtriggers waitfor \
-    mysql mysqldump mysqladmin mysqlimport mysqlshow mariadb mariadb-dump psexec psexec64 paexec sshpass rdesktop 7z 7za 7zr 7zg rar winrar \
-    unrar plink pscp psftp putty winscp unzip zip pkzipc sqlcmd osql isql bcp openssl curl smbclient rpcclient smbmap";
-
-/// Audit du 2026-11-29, D-23 (garde de coût, pas une mesure de temps) : ligne de 32 000 caractères qui nomme tous les outils à
-/// secret, puis des mots nus ou cités ; les tables communes sont lues moins de 4 fois par mot (une fois par outil actif et par
-/// mot avant), et les options d'outil examinées restent celles des outils actifs
+/// Audit du 2026-11-29, D-23 (garde de coût par compteur, pas une mesure de temps) : ligne de 32 000 caractères qui nomme tous
+/// les outils à secret (les quatre lanceurs, psexec, psexec64, paexec et sshpass, cessent d'être actifs au nom suivant), puis
+/// des mots nus ou cités. Les tables communes sont lues deux fois par mot au plus (un mot cité est lu, puis son contenu) ;
+/// avant, une fois de plus par outil actif, pour chaque lecture. Les options d'outil examinées sont bornées à 200 par mot : le
+/// total des options de la table (61) pour chaque lecture, pas la table entière par outil
 #[test]
 fn masquer_secrets_tables_communes_lues_une_fois_par_mot() {
     use crate::commun::{masquer_secrets, outil_a_secret, LECTURES_DES_TABLES};
-    let outils: Vec<&str> = OUTILS_A_SECRET.split_whitespace().collect();
-    assert_eq!(outils.len(), 47);
+    let outils = crate::commun::noms_des_outils();
+    assert!(outils.len() >= 47, "témoin : {} outils", outils.len());
     assert!(outils.iter().all(|o| outil_a_secret(o)), "témoin : chaque nom est un outil à secret");
     for mot in ["a ", "-a ", "\"a\" "] {
         let l: String = format!("{} {}", outils.join(" "), mot.repeat(16_384)).chars().take(32_000).collect();
@@ -7770,7 +7853,7 @@ fn masquer_secrets_tables_communes_lues_une_fois_par_mot() {
         eprintln!("masquer_secrets, {mot:?} : {mots} mots, {communes} lectures des tables communes, {options} options examinées");
         assert!(m == l, "{mot:?} : rien à masquer");
         assert!(communes >= mots, "{mot:?} : compteur non relevé ({communes})");
-        assert!(communes < 4 * mots, "{mot:?} : {communes} lectures des tables communes pour {mots} mots");
+        assert!(communes <= 2 * mots, "{mot:?} : {communes} lectures des tables communes pour {mots} mots");
         assert!(options < 200 * mots, "{mot:?} : {options} options examinées pour {mots} mots");
     }
 }
@@ -7780,7 +7863,8 @@ fn masquer_secrets_tables_communes_lues_une_fois_par_mot() {
 #[test]
 fn masquer_secrets_tables_communes_meme_resultat() {
     use crate::commun::{masque_par_noms, masquer_secrets, secret_d_option, Masque};
-    let outils: Vec<&str> = OUTILS_A_SECRET.split_whitespace().chain([""]).collect();
+    let outils: Vec<&str> = crate::commun::noms_des_outils().into_iter().chain([""]).collect();
+    assert!(outils.len() > 47, "témoin : {} outils", outils.len());
     let mots = ["/p", "/P", "/p:x", "/P:x", "/rp", "/RP", "-p", "-P", "-px", "-Px", "-pw", "-PW", "-p:x", "-pass", "-passin", "-passout", "-k", "-K",
         "-u", "-ua:b", "-ua", "-ua:", "-u:b", "-U", "-Ua%b", "--user", "--proxy-user", "--password", "--PASSWORD=x", "--password=", "-Password:x", "-pwd",
         "-Credential", "--token=x", "-token", "pgpassword=x", "a", "-", "/", "", "é", "-é", "/pé"];
@@ -7809,7 +7893,7 @@ fn masquer_secrets_tables_communes_meme_resultat() {
     ].into_iter().enumerate() {
         assert!(masquer_secrets(ligne) == attendu, "cas {i}");
     }
-    let l = format!("{OUTILS_A_SECRET} /p S6 -pwS7 --password S8 \"x --token=S9\"");
+    let l = format!("{} /p S6 -pwS7 --password S8 \"x --token=S9\"", crate::commun::noms_des_outils().join(" "));
     let m = masquer_secrets(&l);
     assert!(!["S6", "S7", "S8", "S9"].iter().any(|x| m.contains(x)), "{m}");
 }
@@ -8693,10 +8777,16 @@ fn siem_echec_d_ecriture_rendu() {
 /// « enregistré » que ce qui a été écrit
 #[test]
 fn siem_non_ecrit_compte_et_san013() {
-    use crate::siem::{compter_non_ecrit, compteurs, CompteursSiem};
-    let avant = compteurs().non_ecrits;
-    compter_non_ecrit("essai");
-    assert_eq!(compteurs().non_ecrits, avant + 1);
+    use crate::siem::{compter_non_ecrit, CompteursSiem};
+    // Compteur et journal de l'essai : rien n'est écrit dans le vrai dossier de données
+    let compteur = std::sync::atomic::AtomicU64::new(0);
+    let mut dites = Vec::new();
+    for _ in 0..11 {
+        compter_non_ecrit("essai", &compteur, |l| dites.push(l.to_string()));
+    }
+    assert_eq!(compteur.load(std::sync::atomic::Ordering::Relaxed), 11);
+    assert_eq!(dites.len(), 2, "1re et 10e : {dites:?}");
+    assert!(dites[0].contains(": 1 événement(s) non écrit(s)") && dites[1].contains(": 10 événement(s)") && dites[1].ends_with("essai"), "{dites:?}");
     let mut s = crate::sante::Sante::default();
     let t0 = 1_000_000;
     assert!(s.observer_siem(CompteursSiem::default(), t0).is_none(), "témoin : rien de perdu, rien");
@@ -8709,7 +8799,8 @@ fn siem_non_ecrit_compte_et_san013() {
     let siem = include_str!("siem.rs").replace("\r\n", "\n");
     let i = siem.find("\nfn boucle(").unwrap();
     let corps = &siem[i..i + siem[i..].find("\n}\n").unwrap()];
-    assert!(corps.contains("Ecriture::Echec(raison) => compter_non_ecrit(&raison),"));
+    assert!(corps.contains("Ecriture::Echec(raison) => compter_non_ecrit(&raison, &NON_ECRITS, commun::journal),"));
+    assert!(siem.contains("non_ecrits: NON_ECRITS.load(Relaxed)"), "compteur lu par le fil « sante »");
     let bras = corps.find("Ecriture::Ecrit => {").expect("bras de l'événement écrit");
     assert!(corps[bras..].find("ecrits += 1;").is_some() && corps.matches("ecrits += 1;").count() == 1, "compté seulement une fois écrit");
 }
