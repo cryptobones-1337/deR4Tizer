@@ -120,11 +120,13 @@ pub(crate) fn signataire_de_cible(cible: &str, lisible: &dyn Fn(&str) -> bool, p
 /// Décision pure (testée) : programme désigné par un nom relatif, cherché comme Windows dans une suite de dossiers (système
 /// puis PATH), sans suivre de lien ni ouvrir de dossier réseau (D-5). Un dossier du PATH placé derrière une jonction (Oracle
 /// Java, nvm) est passé : rien n'y est su, et un nom absent ne doit pas y être « trouvé ». Un lien qui vient du nom lui-même
-/// (`..\..\lien\x.exe`) ou un chemin du nom interdit au service est retenu à défaut de vrai fichier : sa lecture est ensuite refusée, l'entrée
-/// reste non signée
+/// (`..\..\lien\x.exe`) ou interdit au service est retenu tout de suite, sans chercher plus loin : sa lecture est ensuite refusée, l'entrée reste
+/// non signée. Le dernier élément, lien lui-même, est rendu tout de suite aussi. Un nom simple continue au-delà d'un dossier
+/// interdit (limite écrite)
 pub(crate) fn resoudre(nom: &str, dossiers: impl Iterator<Item = String>, lisible: &dyn Fn(&str) -> bool,
                        presence: &dyn Fn(&str) -> natif::Presence) -> Option<String> {
     let mut repli = None;
+    let a_separateur = nom.contains(['\\', '/']);
     for d in dossiers {
         let base = Path::new(&d).join(nom).to_string_lossy().to_string();
         if !lisible(&normaliser(&base)) {
@@ -136,12 +138,13 @@ pub(crate) fn resoudre(nom: &str, dossiers: impl Iterator<Item = String>, lisibl
                 // Un fichier seulement : un dossier du même nom (System32\COM…) n'est pas lancé
                 natif::Presence::Fichier | natif::Presence::Lien => return Some(e),
                 natif::Presence::Detourne(lien) if !dans_le_dossier(&normaliser(&d), &normaliser(&lien)) => {
+                    // Nom à séparateur : retenu tout de suite, jamais supplanté par un fichier d'un autre dossier (B2)
+                    if a_separateur {
+                        return Some(e);
+                    }
                     repli.get_or_insert(e);
                 }
-                // Chemin posé dans le nom, interdit au service : jamais pris pour absent (un nom simple, lui, continue)
-                natif::Presence::Autre if nom.contains(['\\', '/']) => {
-                    repli.get_or_insert(e);
-                }
+                natif::Presence::Autre if a_separateur => return Some(e),
                 _ => {}
             }
         }
@@ -149,9 +152,10 @@ pub(crate) fn resoudre(nom: &str, dossiers: impl Iterator<Item = String>, lisibl
     repli
 }
 
-/// Le lien est-il le dossier `d` lui-même ou l'un de ses parents ?
+/// Le lien est-il le dossier `d` lui-même ou l'un de ses parents ? `d` est rendu absolu comme le lien (« .. », préfixe)
 fn dans_le_dossier(d: &str, lien: &str) -> bool {
-    let (d, l) = (d.trim_end_matches('\\').to_lowercase(), lien.trim_end_matches('\\').to_lowercase());
+    let d = std::path::absolute(d).map_or_else(|_| d.to_string(), |p| p.to_string_lossy().to_string());
+    let (d, l) = (d.trim_start_matches(r"\\?\").trim_end_matches('\\').to_lowercase(), lien.trim_end_matches('\\').to_lowercase());
     d == l || d.starts_with(&format!(r"{l}\"))
 }
 

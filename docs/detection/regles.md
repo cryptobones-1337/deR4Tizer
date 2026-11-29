@@ -669,9 +669,10 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
 - **Network target** (D-5, audit of 2026-11-29): judged on its text, never opened by the service, read as unsigned (remark
   "NON SIGNÉ"); a mapped or absent drive letter reads "?". A start from a share that was not reachable used to read "?":
   one PER-002 "devenue suspecte" is possible after the update (also for an absent file behind a junction). Only an absent
-  file or folder reads "?"; a link, an access denied or a folder is never taken for an absence: read as unsigned, without reading
+  file or folder reads "?"; a link, an access denied or a folder in the target itself is never taken for an absence: read as unsigned, without reading
   the signature (removable drive without media included). No link is followed while resolving or judging the target; a
-  PATH folder behind a junction is skipped, so a program found only there reads "?"; a COM server behind a junction reads
+  PATH folder behind a junction, or forbidden to the service, is skipped for a plain name, so a program found only there
+  reads "?"; a COM server behind a junction reads
   as not registered; the Startup folders are still listed, and their shortcuts loaded, through links.
 - **Expected false positives**: installation of software; partial inventory (above); first session of an account
   (OneDrive, per-user Windows tasks).
