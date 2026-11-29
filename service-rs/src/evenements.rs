@@ -161,19 +161,28 @@ pub fn lire_fenetre(canal: &str, conditions: &str, dernier: u64, fin: u64, trait
         if let Some(l) = lire_apres_signet(canal, conditions, dernier, fin, traiter) {
             return l;
         }
+        // Une ligne par journal et par démarrage : le repli reste lent sur un gros journal (prérelecture de #332)
+        static SIGNALES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let mut s = SIGNALES.lock().unwrap_or_else(|e| e.into_inner());
+        if !s.iter().any(|c| c == canal) {
+            s.push(canal.to_string());
+            commun::journal(&format!("journal {canal} : lecture par signet refusée, repli sur la requête par plage de numéros (lente sur un gros journal)"));
+        }
     }
     let q = format!("*[System[(EventRecordID > {dernier}) and (EventRecordID <= {fin}) and ({conditions})]]");
     historique(canal, &q, traiter)
 }
 
 /// None : requête, signet ou placement refusés (repli sur la requête par plage)
-fn lire_apres_signet(canal: &str, conditions: &str, dernier: u64, fin: u64, traiter: &mut dyn FnMut(String)) -> Option<Lecture> {
+pub(crate) fn lire_apres_signet(canal: &str, conditions: &str, dernier: u64, fin: u64, traiter: &mut dyn FnMut(String)) -> Option<Lecture> {
     // Le nom du canal vient du code (Security, System, journaux Microsoft-Windows-…) : aucun caractère à échapper
     // dans l'attribut, refusé sinon
     if canal.contains(['\'', '"', '<', '>', '&']) {
         return None;
     }
-    let (c, q) = (large(canal), large(&format!("*[System[{conditions}]]")));
+    // Borne dans le filtre (audit de #332, S332-01) : avec une condition rare, la lecture s'arrête au premier numéro
+    // au-delà de `fin` (Place::Arreter) au lieu de balayer jusqu'au prochain événement retenu ou jusqu'à la fin
+    let (c, q) = (large(canal), large(&format!("*[System[(EventRecordID > {fin}) or ({conditions})]]")));
     let s = large(&format!("<BookmarkList><Bookmark Channel='{canal}' RecordId='{dernier}' IsCurrent='true'/></BookmarkList>"));
     unsafe {
         let resultats = EvtQuery(None, PCWSTR(c.as_ptr()), PCWSTR(q.as_ptr()), EvtQueryChannelPath.0 as u32).ok()?;
@@ -493,9 +502,12 @@ pub fn lisible(canal: &str) -> bool {
 }
 
 /// Numéro (EventRecordID) d'un événement rendu en XML
-fn numero_evenement(xml: &str) -> Option<u64> {
+/// Cherché dans le bloc <System> seulement (audit de #332, S332-02) : les données d'un événement, après ce bloc, ne
+/// peuvent pas fournir le numéro qui décide de la place dans la fenêtre
+pub(crate) fn numero_evenement(xml: &str) -> Option<u64> {
     static MOTIF: OnceLock<Regex> = OnceLock::new();
-    MOTIF.get_or_init(|| Regex::new(r"<EventRecordID>(\d+)</EventRecordID>").unwrap()).captures(xml).and_then(|m| m[1].parse().ok())
+    let systeme = xml.find("</System>").map_or(xml, |i| &xml[..i]);
+    MOTIF.get_or_init(|| Regex::new(r"<EventRecordID>(\d+)</EventRecordID>").unwrap()).captures(systeme).and_then(|m| m[1].parse().ok())
 }
 
 /// Décision pure (testée) : numéro à partir duquel relire au tour suivant. Lecture complète : `n`. Lecture interrompue :

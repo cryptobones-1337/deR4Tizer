@@ -13822,13 +13822,18 @@ fn fenetre_par_signet_place() {
     assert_eq!(place_dans_fenetre(Some(21), 10, 20), Place::Arreter);
     // Numéro illisible : traité, comme avec la requête par plage (rien n'est perdu)
     assert_eq!(place_dans_fenetre(None, 10, 20), Place::Traiter);
+    // Numéro lu dans le bloc System seulement, jamais dans les données (S332-02)
+    let x = "<Event><System><EventID>4663</EventID><EventRecordID>15</EventRecordID></System><EventData><Data Name='a'><EventRecordID>99</EventRecordID></Data></EventData></Event>";
+    assert_eq!(crate::evenements::numero_evenement(x), Some(15));
+    let y = "<Event><System><EventID>4663</EventID></System><EventData><Data Name='a'><EventRecordID>99</EventRecordID></Data></EventData></Event>";
+    assert_eq!(crate::evenements::numero_evenement(y), None);
 }
 
 /// Sur un vrai journal (Application, lisible sans élévation) : la lecture par signet rend exactement les événements
 /// de la requête par plage, dans le même ordre, pour plusieurs fenêtres ; et une fenêtre vide quand dernier == fin
 #[test]
 fn fenetre_par_signet_egale_plage() {
-    use crate::evenements::{historique, lire_fenetre, numero_extreme, Lecture};
+    use crate::evenements::{historique, lire_apres_signet, lire_fenetre, numero_extreme, Lecture};
     let canal = "Application";
     let Some(n) = numero_extreme(canal, true) else { return };
     if n < 50 { return; }
@@ -13842,6 +13847,26 @@ fn fenetre_par_signet_egale_plage() {
             let mut lus = Vec::new();
             assert_eq!(lire_fenetre(canal, conditions, dernier, fin, &mut |x| lus.extend(numeros(&x))), Lecture::Complete);
             assert_eq!(lus, attendus, "fenêtre ({dernier}, {fin}], {conditions}");
+            // Le chemin par signet lui-même, sans le repli (prérelecture de #332) : il doit aboutir et rendre la même chose
+            if dernier > 0 {
+                let mut direct = Vec::new();
+                assert_eq!(lire_apres_signet(canal, conditions, dernier, fin, &mut |x| direct.extend(numeros(&x))), Some(Lecture::Complete));
+                assert_eq!(direct, attendus, "signet ({dernier}, {fin}], {conditions}");
+            }
         }
     }
+    // Cas courant en production (4688, 4663) : signet sur un événement que le filtre écarte, événements retenus après
+    let mut ecartes = Vec::new();
+    historique(canal, &format!("*[System[(EventRecordID > {}) and (Level=2 or Level=3)]]", n.saturating_sub(5000)), &mut |x| ecartes.extend(numeros(&x)));
+    let mut essais = 0;
+    for &d in ecartes.iter().rev().take(20) {
+        let mut attendus = Vec::new();
+        historique(canal, &format!("*[System[(EventRecordID > {d}) and (EventRecordID <= {n}) and (Level=4 or Level=0)]]"), &mut |x| attendus.extend(numeros(&x)));
+        if attendus.is_empty() { continue; }
+        let mut direct = Vec::new();
+        assert_eq!(lire_apres_signet(canal, "(Level=4 or Level=0)", d, n, &mut |x| direct.extend(numeros(&x))), Some(Lecture::Complete));
+        assert_eq!(direct, attendus, "signet hors filtre sur {d}");
+        essais += 1;
+    }
+    eprintln!("signet hors filtre : {essais} fenêtre(s) vérifiée(s)");
 }
