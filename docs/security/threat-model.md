@@ -220,7 +220,8 @@ as the service on the channel.
   secret cut before its `@` until they leave the history. Masking follows known patterns: for any tool (`net use`, `net user`, `/pass:`,
   `/password:`, `--password`, `-Password`, `-Credential`, `ConvertTo-SecureString`, `PGPASSWORD=` and similar
   variables, `compte:motdepasse@` in an address; since the review of #324, A324-1: the value of an `Authorization:`
-  header after its scheme, `-Token`, `--token`, `--api-key`, `-AccessToken`, `-NuGetApiKey`, the `token=`,
+  header, whatever its scheme since D-6 (audit of 2026-11-29: an unlisted scheme was masked and the secret after it
+  kept; test `audit_d_6_autorisation_et_valeurs_a_blancs_masquees`; outside quotes, the word after the first one is masked too), `-Token`, `--token`, `--api-key`, `-AccessToken`, `-NuGetApiKey`, the `token=`,
   `access_token=`, `api_key=`, `apikey=`, `client_secret=`, `password=` and `sig=` parameters, the `*_TOKEN=`,
   `*_SECRET=`, `*_API_KEY=`, `*_ACCESS_KEY=`, `*_PASSWORD=` variables and `https://token@host`, linear cost kept,
   tests `masquer_secrets_jetons_http`, `masquer_jetons_cout_lineaire`; a quote never closed stops at the end of its

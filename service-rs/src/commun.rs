@@ -1602,32 +1602,110 @@ pub fn masquer_secrets(ligne: &str) -> String {
     masquer_mots(&masquer_jetons(&masquer_urls(ligne)), 0, &[])
 }
 
-/// Schémas d'un en-tête `Authorization:` suivis de la valeur secrète
+/// Schémas d'un en-tête `Authorization:` gardés dans le texte (seul le mot qui les suit est secret)
 const SCHEMAS_AUTORISATION: &[&str] = &["basic", "bearer", "token", "digest", "negotiate", "ntlm"];
 
-/// Jetons d'authentification HTTP et d'API masqués (pur ; revue de #324, A324-1). Trois motifs du moteur `regex`, à
-/// coût linéaire garanti (aucun retour arrière exponentiel) ; seule la valeur (groupe `v`) est remplacée. Une valeur qui
-/// est une expression PowerShell (`$jeton`) est gardée, comme ailleurs ; un schéma seul (`Authorization: Bearer`) aussi
+/// Jetons d'authentification HTTP et d'API masqués (pur ; revue de #324, A324-1). Motifs du moteur `regex`, à coût
+/// linéaire garanti (aucun retour arrière exponentiel) ; seule la valeur est remplacée. Une valeur qui est une expression
+/// PowerShell (`$jeton`) est gardée, comme ailleurs ; un schéma seul (`Authorization: Bearer`) aussi
 fn masquer_jetons(s: &str) -> String {
     static R: OnceLock<[regex::Regex; 3]> = OnceLock::new();
     let [autorisation, parametre, variable] = R.get_or_init(|| [
         // En-tête : `Authorization: Bearer x`, `-H "Proxy-Authorization: Basic x"`, `@{Authorization="Bearer x"}`,
-        // `{"Authorization": "x"}` ; la valeur s'arrête au blanc, au guillemet, à « ; », « , » ou « } »
-        regex::Regex::new(r#"(?i)(?-u:\b)authorization["']?[ \t]*[:=][ \t]*["']?[ \t]*(?:(?:basic|bearer|token|digest|negotiate|ntlm)[ \t]+)?(?P<v>[^\s"';,}]+)"#).unwrap(),
+        // `{"Authorization": "x"}` ; l'étendue de la valeur est décidée par `fin_autorisation`
+        regex::Regex::new(r#"(?i)(?P<q0>["'])?(?-u:\b)(?:proxy-)?authorization(?P<qk>\\?["'])?[ \t]*[:=][ \t]*(?:\\?(?P<q1>["']))?[ \t]*"#).unwrap(),
         // Paramètre d'adresse ou argument : `?token=x`, `&access_token=x`, ` api_key=x`, `/token=x` ; jamais collé à un
-        // mot (`mytoken=` reste) ; la valeur s'arrête à « & », au blanc, au guillemet, à « # », « ; », « , » ou « ) »
-        regex::Regex::new(r#"(?i)(?:^|[?&;/\s"',(])(?:access_token|refresh_token|id_token|auth_token|token|api[_-]?key|apikey|client_secret|password|passwd|sig)=(?P<v>[^&\s"'#;,)]+)"#).unwrap(),
-        // Variable d'environnement : `GITHUB_TOKEN=x`, `set "NPM_TOKEN=x"`, `$env:CLIENT_SECRET='x y'` ; une valeur entre
+        // mot (`mytoken=` reste) ; l'étendue de la valeur est décidée par `fin_parametre`
+        regex::Regex::new(r#"(?i)(?:^|(?P<q0>["'])|(?P<pv>;)|[?&/\s,(])(?:access_token|refresh_token|id_token|auth_token|token|api[_-]?key|apikey|client_secret|password|passwd|sig)=(?P<v>[^&\s"'#;,)]+)"#).unwrap(),
+        // Variable d'environnement : `GITHUB_TOKEN=x`, `set "NPM_TOKEN=x y"`, `$env:CLIENT_SECRET='x y'` ; une valeur entre
         // guillemets est masquée en entier, jusqu'à la fin de la ligne si le guillemet n'est jamais fermé (A324-7)
-        regex::Regex::new(r#"(?i)(?-u:\b)[a-z0-9_]*_(?:token|secret|api_?key|access_key|password|passwd)=(?P<v>'[^'\r\n]*'?|"[^"\r\n]*"?|[^\s"'&|;]+)"#).unwrap(),
+        regex::Regex::new(r#"(?i)(?P<q0>["'])?(?-u:\b)[a-z0-9_]*_(?:token|secret|api_?key|access_key|password|passwd)=(?P<v>'[^'\r\n]*'?|"[^"\r\n]*"?|[^\s"'&|;]+)"#).unwrap(),
     ]);
     let expression = |v: &str| v.starts_with('$') || v.starts_with('(');
-    let t = masquer_groupe(s, autorisation, &|v| expression(v) || SCHEMAS_AUTORISATION.iter().any(|m| v.eq_ignore_ascii_case(m)));
+    let t = masquer_autorisation(s, autorisation);
     let t = masquer_groupe(&t, parametre, &expression);
     masquer_groupe(&t, variable, &expression)
 }
 
-/// Remplace par `MASQUE` le groupe `v` de chaque occurrence de `r`, sauf si `garder` le retient (un seul passage)
+/// Fin d'une valeur citée qui commence en `debut` : le guillemet `q`, ou la fin de la ligne (jamais un indice hors de `s`,
+/// toujours une frontière de caractère)
+fn fin_de_citation(s: &str, debut: usize, q: char) -> usize {
+    s.get(debut..).and_then(|r| r.find([q, '\r', '\n'])).map_or(s.len(), |n| debut + n)
+}
+
+/// Valeur de chaque en-tête Authorization masquée mot à mot jusqu'à sa fin (D-6) : le guillemet fermant si l'en-tête ou sa
+/// valeur est cité, sinon le premier mot et, s'il peut être un schéma inconnu, le mot qui le suit. Un schéma connu et les
+/// expressions PowerShell sont gardés ; tout autre mot est masqué, schéma inconnu compris
+fn masquer_autorisation(s: &str, r: &regex::Regex) -> String {
+    let mut sortie = String::with_capacity(s.len());
+    let mut position = 0;
+    for c in r.captures_iter(s) {
+        let Some(m) = c.get(0) else { continue };
+        let debut = m.end();
+        if debut < position {
+            continue;
+        }
+        let citation = c.name("q1").or_else(|| if c.name("qk").is_none() { c.name("q0") } else { None })
+            .and_then(|q| q.as_str().chars().next());
+        let fin = match citation {
+            Some(q) => fin_de_citation(s, debut, q),
+            None => debut + etendue_nue(s.get(debut..).unwrap_or("")),
+        };
+        let valeur = s.get(debut..fin).unwrap_or("");
+        // Guillemet échappé (\") : la barre oblique appartient à la syntaxe, pas à la valeur
+        let valeur = if citation.is_some() { valeur.trim_end_matches('\\') } else { valeur };
+        sortie.push_str(s.get(position..debut).unwrap_or(""));
+        sortie.push_str(&masquer_valeur_autorisation(valeur));
+        position = debut + valeur.len();
+    }
+    sortie.push_str(s.get(position..).unwrap_or(""));
+    sortie
+}
+
+/// Étendue (octets) d'une valeur d'en-tête non citée : le premier mot, et le suivant s'il peut être le secret d'un schéma
+/// (ni option, ni adresse, ni séparateur de commandes)
+fn etendue_nue(reste: &str) -> usize {
+    let coupe = |x: char| x.is_whitespace() || matches!(x, '"' | '\'' | ';' | ',' | '}');
+    let premier = reste.find(coupe).unwrap_or(reste.len());
+    let apres = reste.get(premier..).unwrap_or("");
+    let suite = apres.trim_start_matches([' ', '\t']);
+    let blancs = apres.len() - suite.len();
+    if premier == 0 || blancs == 0 {
+        return premier;
+    }
+    let second = suite.find(coupe).unwrap_or(suite.len());
+    let mot = suite.get(..second).unwrap_or("");
+    if mot.is_empty() || mot.starts_with(['-', '/', '&', '|', '<', '>']) || mot.contains("://") {
+        return premier;
+    }
+    premier + blancs + second
+}
+
+fn masquer_valeur_autorisation(valeur: &str) -> String {
+    let mut sortie = String::with_capacity(valeur.len());
+    let mut reste = valeur;
+    let mut rang = 0;
+    while !reste.is_empty() {
+        let mot = reste.find([' ', '\t']).unwrap_or(reste.len());
+        let m = reste.get(..mot).unwrap_or("");
+        if m.starts_with("$(") || m.starts_with('(') {
+            sortie.push_str(reste);
+            break;
+        }
+        let connu = rang == 0 && SCHEMAS_AUTORISATION.iter().any(|x| m.eq_ignore_ascii_case(x));
+        sortie.push_str(if m.is_empty() || connu || m.starts_with('$') { m } else { MASQUE });
+        rang += usize::from(!m.is_empty());
+        let apres = reste.get(mot..).unwrap_or("");
+        let suite = apres.trim_start_matches([' ', '\t']);
+        sortie.push_str(apres.get(..apres.len() - suite.len()).unwrap_or(""));
+        reste = suite;
+    }
+    sortie
+}
+
+/// Remplace par `MASQUE` le groupe `v` de chaque occurrence de `r`, sauf si `garder` le retient (un seul passage). Nom
+/// précédé d'un guillemet (`"DB_PASSWORD=a b"`) : la valeur va jusqu'à ce guillemet ; nom précédé de « ; » (chaîne de
+/// connexion) : jusqu'au « ; » ou au guillemet suivant, s'il y en a un avant tout séparateur de commandes (D-20)
 fn masquer_groupe(s: &str, r: &regex::Regex, garder: &dyn Fn(&str) -> bool) -> String {
     let mut sortie = String::with_capacity(s.len());
     let mut position = 0;
@@ -1636,9 +1714,23 @@ fn masquer_groupe(s: &str, r: &regex::Regex, garder: &dyn Fn(&str) -> bool) -> S
         if garder(v.as_str()) || v.start() < position {
             continue;
         }
+        let cite = v.as_str().starts_with(['"', '\'']);
+        let fin = if cite {
+            v.end()
+        } else if let Some(q) = c.name("q0").and_then(|q| q.as_str().chars().next()) {
+            fin_de_citation(s, v.start(), q).max(v.end())
+        } else if c.name("pv").is_some() {
+            let reste = s.get(v.start()..).unwrap_or("");
+            match reste.find([';', '"', '\'', '&', '|', '\r', '\n']) {
+                Some(n) if reste.get(n..).is_some_and(|x| x.starts_with([';', '"', '\''])) => (v.start() + n).max(v.end()),
+                _ => v.end(),
+            }
+        } else {
+            v.end()
+        };
         sortie.push_str(s.get(position..v.start()).unwrap_or(""));
         sortie.push_str(MASQUE);
-        position = v.end();
+        position = fin;
     }
     sortie.push_str(s.get(position..).unwrap_or(""));
     sortie
