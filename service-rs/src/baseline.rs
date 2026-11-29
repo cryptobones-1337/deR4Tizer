@@ -934,6 +934,10 @@ pub fn refus_copies(racine: &std::path::Path) -> Result<(), String> {
     FICHIERS_GPO.iter().try_for_each(|(src, _)| gpo::controler_copie(&racine.join(src)).map(|_| ()))
 }
 
+// Couture de test (R-4), hors du binaire, remplacée par le correctif qui suit
+#[cfg(test)]
+pub fn retirer_copies(_racine: &std::path::Path) {}
+
 /// Fichiers dont un contenu vide est admis (D-01) : celui que deR4Tizer n'a pas écrit (aucune règle appliquée ; pour
 /// audit.csv, aucune règle d'audit), et celui qui était déjà vide dans la copie d'origine (une première application
 /// arrêtée avant de l'écrire ne bloque pas la suite). Copie d'origine illisible : non admis
