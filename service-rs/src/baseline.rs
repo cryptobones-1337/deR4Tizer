@@ -963,6 +963,32 @@ pub fn decision_annulation(posees: &[String], origine: Option<&str>, actuelle: O
     posees.iter().map(|p| a_remettre(p, origine, actuelle)).find(|d| *d != Decision::Laisser).unwrap_or(Decision::Laisser)
 }
 
+// Coutures de test (D-17, D-18), hors du binaire : le comportement actuel, que les tests doivent refuser. Remplacées par
+// le correctif qui suit.
+#[cfg(test)]
+pub fn refus_si_vide(_racine: &std::path::Path, _regles_appliquees: bool) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(test)]
+pub fn decision_annulation_audit(_reglage: u32, _origine: u32, _actuelle: u32) -> Decision {
+    Decision::RemettreOrigine
+}
+
+#[cfg(test)]
+pub fn annuler_ligne_audit(lignes: &mut Vec<(String, String, u32)>, guid: &str, _reglage: u32, origine: u32) -> Option<u32> {
+    if let Some(l) = lignes.iter_mut().find(|l| l.0 == guid.to_uppercase()) {
+        l.2 = origine;
+    }
+    lignes.retain(|l| l.2 != 0);
+    None
+}
+
+#[cfg(test)]
+pub fn decision_annulation_taille(_cible_ko: u32, _origine: u64, _actuelle: u64, _strategie_tiers_ko: Option<u64>) -> Decision {
+    Decision::RemettreOrigine
+}
+
 fn entree(cle: &str, nom: &str, v: &Valeur) -> EntreePol {
     match v {
         Dword(n) => EntreePol::dword(cle, nom, *n),

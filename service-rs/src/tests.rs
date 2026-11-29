@@ -1875,11 +1875,199 @@ fn audit_a_2_2_cablage_lecture_avant_ecriture() {
     assert!(!b.contains(concat!("let _ = std::fs::", "copy")), "copie d'origine non vérifiée");
     let d = b.find("pub fn appliquer(").unwrap();
     let corps = &b[d..d + b[d..].find("\npub fn ").unwrap()];
-    let lecture = corps.find("lire_gpo_avant_ecriture()?").expect("lecture vérifiée dans appliquer");
+    let lecture = corps.find("lire_gpo_avant_ecriture(&sauvegarde)?").expect("lecture vérifiée dans appliquer");
     assert!(lecture < corps.find("sauvegarder_fichiers_gpo()").unwrap() && lecture < corps.find("let mut etapes").unwrap());
     let d = b.find("pub fn annuler(").unwrap();
     let corps = &b[d..d + b[d..].find("\npub fn ").unwrap()];
-    assert!(corps.find("lire_gpo_avant_ecriture()?").expect("lecture vérifiée dans annuler") < corps.find("set_value").unwrap(), "avant toute écriture du registre");
+    assert!(corps.find("lire_gpo_avant_ecriture(&sauvegarde)?").expect("lecture vérifiée dans annuler") < corps.find("set_value").unwrap(), "avant toute écriture du registre");
+    // D-17 : le refus d'un fichier vide fait partie de cette lecture, avec les règles appliquées de la sauvegarde
+    let d = b.find("fn lire_gpo_avant_ecriture(").unwrap();
+    let corps = &b[d..d + b[d..].find("\n}").unwrap()];
+    assert!(corps.contains("refus_si_vide(&gpo::racine(), !sauvegarde.regles.is_empty())"), "fichier vide refusé à la lecture");
+}
+
+/// Fichier verrouillé sur un octet par un autre handle (LockFileEx) : l'ouverture et la troncature réussissent,
+/// l'écriture qui touche cet octet échoue. Partagé : la lecture reste possible
+fn verrouiller_octet(f: &std::path::Path, position: u32, exclusif: bool) -> std::fs::File {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{LockFileEx, LOCK_FILE_FLAGS};
+    let h = std::fs::File::open(f).unwrap();
+    let mut o = windows::Win32::System::IO::OVERLAPPED::default();
+    o.Anonymous.Anonymous.Offset = position;
+    // LOCKFILE_FAIL_IMMEDIATELY (1), LOCKFILE_EXCLUSIVE_LOCK (2)
+    unsafe { LockFileEx(HANDLE(h.as_raw_handle()), LOCK_FILE_FLAGS(if exclusif { 3 } else { 1 }), 0, 1, 0, &mut o).expect("verrou posé") };
+    h
+}
+
+/// Registry.pol d'essai à DACL explicite, que ecrire_d_un_bloc réécrit en place (témoin vérifié)
+fn pol_a_dacl_explicite(d: &std::path::Path, contenu: &[u8]) -> std::path::PathBuf {
+    use crate::gpo::{mode_ecriture, ModeEcriture};
+    use crate::natif::lire_securite;
+    let f = d.join("Registry.pol");
+    std::fs::write(&f, contenu).unwrap();
+    assert!(crate::protection::icacls(&[&f.to_string_lossy(), "/grant", "*S-1-5-32-546:(RX)"]));
+    let temoin = d.join("temoin");
+    std::fs::write(&temoin, b"x").unwrap();
+    assert!(lire_securite(&f).is_some(), "droits lisibles");
+    assert_eq!(mode_ecriture(lire_securite(&f).as_ref(), lire_securite(&temoin).as_ref()), ModeEcriture::EnPlace, "témoin : réécriture en place");
+    std::fs::remove_file(&temoin).unwrap();
+    f
+}
+
+#[test]
+fn audit_d_17_reecriture_en_place_garde_l_original() {
+    // Audit du 2026-11-29, D-17 : la réécriture en place tronque le fichier avant d'écrire ; l'original est copié et
+    // relu avant, puis remis si l'écriture échoue ; s'il ne peut pas l'être, la copie reste
+    use crate::gpo::ecrire_d_un_bloc;
+    use crate::natif::lire_securite;
+    const VERROU: u32 = 1 << 20;
+    let gros = vec![b'x'; VERROU as usize + 16];
+    let (_, o) = pol_exemple();
+    let d = dossier_gpo_test("enplace");
+    let f = pol_a_dacl_explicite(&d, &o);
+    let copie = d.join("Registry.pol.d4t.orig");
+    let droits = lire_securite(&f).unwrap();
+    // Témoin : sans échec, le contenu est remplacé, les droits restent, aucune copie ne reste
+    ecrire_d_un_bloc(&f, b"nouveau").unwrap();
+    assert_eq!(std::fs::read(&f).unwrap(), b"nouveau");
+    assert_eq!(lire_securite(&f).unwrap().aces, droits.aces, "droits inchangés");
+    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "aucune copie laissée");
+    ecrire_d_un_bloc(&f, &o).unwrap();
+    // Écriture en échec après la troncature (octet verrouillé que seul le nouveau contenu atteint) : original remis
+    {
+        let _verrou = verrouiller_octet(&f, VERROU, true);
+        let e = ecrire_d_un_bloc(&f, &gros).unwrap_err();
+        assert_eq!(std::fs::read(&f).unwrap(), o, "contenu d'origine remis : {e}");
+        assert!(e.contains("contenu d'origine remis"), "{e}");
+        assert!(!copie.exists(), "original remis et relu : copie retirée");
+    }
+    assert_eq!(lire_securite(&f).unwrap().aces, droits.aces, "droits inchangés");
+    // Original illisible (octet verrouillé en exclusif) : refus avant la troncature
+    {
+        let _verrou = verrouiller_octet(&f, 0, true);
+        assert!(ecrire_d_un_bloc(&f, b"nouveau").unwrap_err().contains("rien n'est modifié"));
+    }
+    assert_eq!(std::fs::read(&f).unwrap(), o, "jamais tronqué sans copie");
+    // Remise impossible elle aussi (octet 0 verrouillé partagé : lisible, jamais écrit) : la copie reste et c'est dit
+    {
+        let _verrou = verrouiller_octet(&f, 0, false);
+        let e = ecrire_d_un_bloc(&f, b"nouveau").unwrap_err();
+        assert!(e.contains("Registry.pol.d4t.orig"), "copie citée : {e}");
+        assert!(std::fs::read(&f).unwrap().is_empty(), "témoin : le fichier est bien resté tronqué");
+    }
+    assert_eq!(std::fs::read(&copie).unwrap(), o, "contenu d'origine gardé dans la copie");
+    let s = lire_securite(&copie).unwrap();
+    assert!(s.protege && !s.aces.is_empty(), "copie à droits propres");
+    assert!(s.aces.iter().all(|a| ["S-1-5-18", "S-1-5-32-544", "S-1-3-4"].contains(&a.sid.as_str())), "copie réservée : {:?}", s.aces);
+    // Copie d'une réécriture interrompue : jamais écrasée, rien n'est écrit tant qu'elle diffère du fichier
+    let e = ecrire_d_un_bloc(&f, b"nouveau").unwrap_err();
+    assert!(e.contains("Registry.pol.d4t.orig") && e.contains("rien n'est modifié"), "{e}");
+    assert_eq!(std::fs::read(&copie).unwrap(), o);
+    assert!(std::fs::read(&f).unwrap().is_empty());
+    // Original remis par l'administrateur : copie identique, l'écriture reprend et la copie est retirée
+    std::fs::write(&f, &o).unwrap();
+    ecrire_d_un_bloc(&f, b"nouveau").unwrap();
+    assert_eq!(std::fs::read(&f).unwrap(), b"nouveau");
+    assert!(!copie.exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn audit_d_17_fichier_vide_refuse_si_des_regles_sont_appliquees() {
+    // D-17 : deR4Tizer n'écrit jamais un fichier de la GPO vide ; vide alors que des règles sont appliquées, il a pu
+    // être tronqué : refus, jamais « aucune stratégie ». Absent, plein, ou sans règle appliquée : comme avant
+    use crate::baseline::{refus_si_vide, FICHIERS_GPO};
+    let racine = dossier_gpo_test("vide");
+    assert_eq!(refus_si_vide(&racine, true), Ok(()), "absents : rien à refuser");
+    for (src, nom) in FICHIERS_GPO {
+        let f = racine.join(src);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, b"").unwrap();
+        assert_eq!(refus_si_vide(&racine, false), Ok(()), "{nom} vide sans règle appliquée : admis");
+        let e = refus_si_vide(&racine, true).expect_err("fichier vide, règles appliquées");
+        assert!(e.contains(nom) && e.contains("vide"), "{e}");
+        std::fs::write(&f, b"x").unwrap();
+        assert_eq!(refus_si_vide(&racine, true), Ok(()), "{nom} non vide : admis ici, jugé par sa lecture");
+    }
+    let _ = std::fs::remove_dir_all(&racine);
+}
+
+#[test]
+fn audit_d_18_audit_renforce_par_un_tiers_laisse() {
+    // Audit du 2026-11-29, D-18 : l'audit n'est remis à l'origine que si la valeur actuelle est celle posée (origine et
+    // réglage de la règle) ou déjà l'origine ; sinon elle est laissée
+    use crate::baseline::{annuler_ligne_audit, decision_annulation_audit, Decision};
+    assert_eq!(decision_annulation_audit(1, 0, 1), Decision::RemettreOrigine, "actuelle = posée");
+    assert_eq!(decision_annulation_audit(1, 2, 3), Decision::RemettreOrigine, "posée = origine et réglage");
+    assert_eq!(decision_annulation_audit(3, 1, 1), Decision::RemettreOrigine, "déjà l'origine");
+    assert_eq!(decision_annulation_audit(1, 0, 3), Decision::Laisser, "renforcée par un tiers");
+    assert_eq!(decision_annulation_audit(3, 1, 2), Decision::Laisser, "changée par un tiers");
+    // Ligne d'audit.csv : même décision ; la ligne remise à 0 est retirée, celles d'autres outils restent
+    const GUID: &str = "{0CCE921D-69AE-11D9-BED3-505054503030}";
+    let tiers = ("{0CCE9215-69AE-11D9-BED3-505054503030}".to_string(), "Audit Logon".to_string(), 0);
+    let lignes = |v: u32| vec![tiers.clone(), (GUID.to_string(), "Audit File System".to_string(), v)];
+    let mut l = lignes(1);
+    assert_eq!(annuler_ligne_audit(&mut l, &GUID.to_lowercase(), 1, 0), None);
+    assert_eq!(l, vec![tiers.clone()], "ligne posée retirée, « aucun audit » d'un autre outil gardé");
+    let mut l = lignes(3);
+    assert_eq!(annuler_ligne_audit(&mut l, GUID, 1, 2), None);
+    assert_eq!(l, lignes(2), "origine remise");
+    let mut l = lignes(3);
+    assert_eq!(annuler_ligne_audit(&mut l, GUID, 1, 0), Some(3), "renforcée par un tiers : rendue pour être citée");
+    assert_eq!(l, lignes(3), "et laissée");
+    let mut l = vec![tiers.clone()];
+    assert_eq!(annuler_ligne_audit(&mut l, GUID, 1, 2), None);
+    assert_eq!(l, vec![tiers.clone()], "ligne absente : rien n'est ajouté");
+    // Câblage : valeur lue et décision prise avant auditpol ; illisible : règle gardée et dite ; valeur du tiers relue
+    // (et rétablie au besoin) après gpupdate, citée, un échec garde la règle
+    let src = include_str!("baseline.rs");
+    let d = src.find("pub fn annuler(").unwrap();
+    let corps = &src[d..d + src[d..].find("\npub fn ").unwrap()];
+    let branche = &corps[corps.find("[\"audit\", guid, _] => {").unwrap()..corps.find("[\"journal\", canal] => {").unwrap()];
+    let lue = branche.find("gpo::audit_effectif(guid) else {").expect("valeur actuelle lue");
+    let decision = branche.find("decision_annulation_audit(reglage, avant, actuelle) == Decision::Laisser").expect("décision");
+    let pose = branche.find("poser_audit(guid, avant)").expect("remise");
+    assert!(lue < decision && decision < pose, "lue, décidée, puis remise");
+    let illisible = &branche[lue..lue + branche[lue..].find("continue;").unwrap()];
+    assert!(illisible.contains("remise = false;") && illisible.contains("illisibles.push("), "illisible : règle gardée et dite");
+    assert!(branche.contains("audit_tiers.push("), "valeur du tiers gardée pour être rétablie");
+    assert!(!corps.contains("audit.lignes.retain(|l| l.2 != 0)"), "lignes d'autres outils jamais retirées");
+    let gp = corps.find("etapes.push((\"mise à jour des stratégies (gpupdate)\"").unwrap();
+    let boucle = corps.find("in &audit_tiers {").expect("rétablie après gpupdate");
+    assert!(boucle > gp, "après gpupdate");
+    let apres = &corps[boucle..];
+    let apres = &apres[..apres.find("let laissees_txt").expect("avant le message")];
+    assert!(apres.contains("laissees.push(") && apres.contains("tiers_echecs.push(("), "citée, ou échec retenu");
+}
+
+#[test]
+fn audit_d_18_taille_de_journal_jamais_reduite_sous_celle_d_un_tiers() {
+    // D-18 : la taille d'origine n'est remise que si la taille actuelle est celle posée ou déjà l'origine ; une taille
+    // plus grande que celle de la règle (journal ou stratégie d'un tiers) n'est jamais réduite
+    use crate::baseline::{decision_annulation_taille, Decision};
+    const CIBLE: u32 = 1_048_576;
+    const MO: u64 = 1024 * 1024;
+    assert_eq!(decision_annulation_taille(CIBLE, 20 * MO, 1024 * MO, None), Decision::RemettreOrigine, "actuelle = posée");
+    assert_eq!(decision_annulation_taille(CIBLE, 20 * MO, 20 * MO, None), Decision::RemettreOrigine, "déjà l'origine");
+    assert_eq!(decision_annulation_taille(CIBLE, 4096 * MO, 4096 * MO, None), Decision::RemettreOrigine, "déjà l'origine, plus grande que la règle");
+    assert_eq!(decision_annulation_taille(CIBLE, 20 * MO, 4096 * MO, None), Decision::Laisser, "agrandie par un tiers");
+    assert_eq!(decision_annulation_taille(CIBLE, 20 * MO, 512 * MO, None), Decision::Laisser, "changée par un tiers");
+    assert_eq!(decision_annulation_taille(CIBLE, 20 * MO, 1024 * MO, Some(4_194_304)), Decision::Laisser, "stratégie d'un tiers plus grande, pas encore relue par Windows");
+    assert_eq!(decision_annulation_taille(CIBLE, 20 * MO, 1024 * MO, Some(20_480)), Decision::RemettreOrigine);
+    assert_eq!(decision_annulation_taille(CIBLE, 20 * MO, 1024 * MO, Some(u64::MAX)), Decision::Laisser, "aucun débordement");
+    // Câblage : taille lue et décidée avant wevtutil ; illisible : règle gardée et dite
+    let src = include_str!("baseline.rs");
+    let d = src.find("pub fn annuler(").unwrap();
+    let corps = &src[d..d + src[d..].find("\npub fn ").unwrap()];
+    let branche = &corps[corps.find("[\"taille\", canal] => {").unwrap()..];
+    let branche = &branche[..branche.find("_ => {}").unwrap()];
+    let lue = branche.find("lire_taille_journal(canal) else {").expect("taille actuelle lue");
+    let decision = branche.find("decision_annulation_taille(").expect("décision");
+    assert!(lue < decision && decision < branche.find("wevtutil.exe").unwrap(), "lue, décidée, puis remise");
+    let illisible = &branche[lue..lue + branche[lue..].find("continue;").unwrap()];
+    assert!(illisible.contains("remise = false;") && illisible.contains("illisibles.push("), "illisible : règle gardée et dite");
+    assert!(branche.contains("laissees.push("), "laissée : citée");
 }
 
 #[test]
@@ -3000,6 +3188,7 @@ fn lot_a_ecritures_directes_par_la_garde() {
         ("blocage.rs", "fs::File::create(&tmp)"),                        // fichier hosts, System32\drivers\etc
         ("gpo.rs", "fs::OpenOptions::new().write(true).create_new(true).open(&voisin)"), // GPO locale, System32\GroupPolicy
         ("gpo.rs", "fs::OpenOptions::new().write(true).truncate(true).open(chemin)"),    // idem
+        ("gpo.rs", "fs::OpenOptions::new().write(true).open(&copie)"),                   // idem (copie de l'original, D-17)
     ];
     let dossier = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut ecarts = Vec::new();
