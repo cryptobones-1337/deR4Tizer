@@ -101,9 +101,14 @@ pub fn vider_a_l_arret(en_cours: &AtomicBool, persistance: &Mutex<Vec<Alerte>>, 
     (sans_cle, avec_cle)
 }
 
-/// Décision pure : alertes.json à écrire à ce cycle ?
-pub fn essai_alertes_du(modifiees: bool, _a_ecrire: bool, _depuis_essai: Duration) -> bool {
-    modifiees
+/// Attente avant de retenter une écriture d'alertes.json qui n'a pas abouti, sans alerte neuve (un essai peut durer 250 ms
+/// sous le verrou du moniteur)
+const CADENCE_ALERTES: Duration = Duration::from_secs(30);
+
+/// Décision pure (S-02) : alertes.json à écrire à ce cycle ? Alerte neuve : aussitôt ; écriture précédente qui n'a pas
+/// abouti : de nouveau après CADENCE_ALERTES
+pub fn essai_alertes_du(modifiees: bool, a_ecrire: bool, depuis_essai: Duration) -> bool {
+    modifiees || (a_ecrire && depuis_essai >= CADENCE_ALERTES)
 }
 
 pub struct Moniteur {
@@ -118,6 +123,9 @@ pub struct Moniteur {
     executables_vus: HashSet<String>,
     apprentissage: bool,
     alertes: Vec<Alerte>,
+    /// Dernière écriture d'alertes.json retenue ou en échec : retentée (S-02)
+    alertes_a_ecrire: bool,
+    dernier_essai_alertes: Instant,
     /// Suivi des incidents (phase 4, PR 4.2), écrit avec alertes.json ; jamais réécrit s'il était illisible au démarrage
     suivis: Vec<crate::incidents::IncidentSuivi>,
     suivi_modifie: bool,
@@ -221,6 +229,8 @@ impl Moniteur {
             apprentissage: exes.is_none(),
             executables_vus: exes.unwrap_or_default().into_iter().map(|e| e.to_lowercase()).collect(),
             alertes: commun::lire_alertes(),
+            alertes_a_ecrire: false,
+            dernier_essai_alertes: Instant::now(),
             suivis,
             suivi_modifie: false,
             suivi_ecriture_permise,
@@ -731,7 +741,7 @@ impl Moniteur {
             let cle = cle_alerte(&a);
             modifiees |= self.ajouter_alerte_brute(a, Some(cle));
         }
-        if modifiees {
+        if modifiees || self.alertes_a_ecrire {
             self.ecrire_alertes();
         }
         let _ = commun::ecrire("dns.json", &*self.partage.dns.lock().unwrap());
@@ -742,7 +752,8 @@ impl Moniteur {
     fn ecrire_alertes(&mut self) {
         // Mise de côté d'un historique illisible encore en attente : rien n'est réécrit (relecture de #72, S72-02). Le suivi
         // des incidents, lui, s'écrit : un compte qui tient alertes.json ouvert ne doit pas l'empêcher (D-3)
-        let _ = commun::ecrire_alertes(&mut self.alertes);
+        self.alertes_a_ecrire = !commun::ecrire_alertes(&mut self.alertes);
+        self.dernier_essai_alertes = Instant::now();
         self.ecrire_suivi();
     }
 
@@ -1083,7 +1094,7 @@ impl Moniteur {
         }
 
         let t = mesure::noter("cycle.chaines", t);
-        if essai_alertes_du(alertes_modifiees, false, Duration::ZERO) {
+        if essai_alertes_du(alertes_modifiees, self.alertes_a_ecrire, self.dernier_essai_alertes.elapsed()) {
             self.ecrire_alertes();
         }
         if exes_modifies {

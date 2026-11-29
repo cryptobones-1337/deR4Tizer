@@ -807,9 +807,9 @@ pub(crate) fn lecture_fichier_autorisee(chemin: &Path) -> bool {
 /// tableau : mis de côté (alertes-<raison>-<horodatage>.json, dans le dossier de données) au lieu d'être écrasé au
 /// premier ajout. Éléments écartés : copie du fichier d'origine gardée (alertes-partiel-<horodatage>.json). Présent mais
 /// impossible à lire (tenu ouvert par un autre programme) après `ESSAIS_LECTURE` essais : historique repris à vide, mais le
-/// fichier n'est jamais réécrit avant d'avoir été mis de côté (alertes-non-lu-<horodatage>.json) ; avant, le premier ajout
-/// le remplaçait (audit du 2026-11-29, D-3). Limites : l'historique mis de côté n'est pas rechargé ; les fichiers mis de
-/// côté ne sont jamais purgés
+/// fichier n'est jamais réécrit avant d'avoir été relu, ou mis de côté (alertes-non-lu-<horodatage>.json) ; avant, le premier
+/// ajout le remplaçait (audit du 2026-11-29, D-3). Limites : un historique mis de côté n'est pas rechargé ; les fichiers mis
+/// de côté ne sont jamais purgés
 pub fn lire_alertes() -> Vec<Alerte> {
     let f = dossier().join("alertes.json");
     // Contrôles et contenu par un seul handle (C-8)
@@ -825,8 +825,8 @@ pub fn lire_alertes_de(f: &Path, lire: &mut dyn FnMut() -> Lecture, attente: &Mi
         Lecture::Refusee(_) => (false, 0, None),
         Lecture::TropGrand => (true, TAILLE_MAX_ALERTES + 1, None),
         Lecture::Erreur(e) => {
-            *attente.lock().unwrap() = Some(("non-lu", false));
-            journal(&format!("alertes.json présent mais illisible ({e}) : historique repris à vide, fichier jamais réécrit avant d'avoir été mis de côté"));
+            *attente.lock().unwrap() = Some((NON_LU, false));
+            journal(&format!("alertes.json présent mais illisible ({e}) : historique repris à vide, fichier jamais réécrit avant d'avoir été relu ou mis de côté"));
             return Vec::new();
         }
         Lecture::Octets(o) => (true, o.len() as u64, Some(o)),
@@ -854,13 +854,30 @@ pub fn lire_alertes_de(f: &Path, lire: &mut dyn FnMut() -> Lecture, attente: &Mi
 /// n'a pas pu être lu (D-3) : raison et copie ou renommage
 pub type MiseDeCoteEnAttente = Mutex<Option<(&'static str, bool)>>;
 static MISE_DE_COTE_EN_ATTENTE: MiseDeCoteEnAttente = Mutex::new(None);
+/// Raison d'une mise de côté en attente parce que le fichier n'a pas pu être lu (D-3)
+const NON_LU: &str = "non-lu";
 
 /// Le service peut-il réécrire alertes.json ? Non tant qu'une mise de côté est en attente : elle est tentée à chaque appel,
 /// les nouvelles alertes restent en mémoire jusque-là (audit de sécurité de #72, S72-02 : le premier ajout écrasait
-/// l'historique qu'on n'avait pas pu mettre de côté)
-pub fn ecriture_alertes_permise_de(f: &Path, _alertes: &mut Vec<Alerte>, _lire: &mut dyn FnMut() -> Lecture, attente: &MiseDeCoteEnAttente) -> bool {
+/// l'historique qu'on n'avait pas pu mettre de côté). Fichier pas encore lu (D-3) : relu d'abord par `lire` (un seul essai,
+/// appel sous le verrou du moniteur) ; entièrement lisible, l'historique est repris en tête de `alertes`, sans les Id déjà
+/// en mémoire, et rien n'est mis de côté (S-03)
+pub fn ecriture_alertes_permise_de(f: &Path, alertes: &mut Vec<Alerte>, lire: &mut dyn FnMut() -> Lecture, attente: &MiseDeCoteEnAttente) -> bool {
     let mut attente = attente.lock().unwrap();
     let Some((raison, copie)) = *attente else { return true };
+    if raison == NON_LU {
+        if let Lecture::Octets(o) = lire() {
+            if let DecisionAlertes::Lire(mut lues, 0) = decision_alertes(true, o.len() as u64, Some(&o)) {
+                let connus: HashSet<&str> = alertes.iter().map(|a| a.id.as_str()).filter(|id| !id.is_empty()).collect();
+                lues.retain(|a| !connus.contains(a.id.as_str()));
+                journal(&format!("alertes.json relu : {} alerte(s) de l'historique reprise(s)", lues.len()));
+                lues.append(alertes);
+                *alertes = lues;
+                *attente = None;
+                return true;
+            }
+        }
+    }
     // Seule une absence établie dispense de la mise de côté : toute autre erreur n'est pas une absence (D-3)
     let absent = fs::symlink_metadata(f).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
     if absent || mettre_alertes_de_cote(f, raison, copie) {
@@ -870,7 +887,8 @@ pub fn ecriture_alertes_permise_de(f: &Path, _alertes: &mut Vec<Alerte>, _lire: 
     false
 }
 
-/// Écrit alertes.json, borné aux 1000 dernières
+/// Écrit alertes.json, borné aux 1000 dernières. Vrai seulement si le fichier a été remplacé ; faux (écriture retenue ou en
+/// échec) : l'appelant retente (S-02)
 pub fn ecrire_alertes(alertes: &mut Vec<Alerte>) -> bool {
     let f = dossier().join("alertes.json");
     let mut lire = || lire_controle_detail(&f, !lisible_en_echec("alertes.json"), TAILLE_MAX_ALERTES);
@@ -884,10 +902,7 @@ pub fn ecrire_alertes_de(f: &Path, alertes: &mut Vec<Alerte>, lire: &mut dyn FnM
         let surplus = alertes.len() - 1000;
         alertes.drain(..surplus);
     }
-    if permise {
-        let _ = ecrire_suivi("alertes.json", f, alertes);
-    }
-    true
+    permise && ecrire_suivi("alertes.json", f, alertes).is_ok()
 }
 
 /// Lecture d'alertes.json sans aucun effet (API) : lecture contrôlée et tolérante, rien n'est déplacé
@@ -899,8 +914,11 @@ pub fn lire_alertes_sans_effet() -> Vec<Alerte> {
 }
 
 /// Garde alertes.json à part sous un nom neuf (jamais un fichier existant : horodatage, puis numéro), par renommage, ou
-/// par copie si `copie` (le fichier d'origine reste en place). Vrai si c'est fait
+/// par copie si `copie` (le fichier d'origine reste en place). Vrai si c'est fait. Rien tant que la racine n'est pas sûre (S-06)
 fn mettre_alertes_de_cote(f: &Path, raison: &str, copie: bool) -> bool {
+    if garde_racine(f).is_err() {
+        return false;
+    }
     let horodatage: String = maintenant().chars().filter(|c| c.is_ascii_digit()).collect();
     let Some(dest) = (0..100).map(|i| f.with_file_name(if i == 0 { format!("alertes-{raison}-{horodatage}.json") } else { format!("alertes-{raison}-{horodatage}-{i}.json") }))
         .find(|d| fs::symlink_metadata(d).is_err()) else {

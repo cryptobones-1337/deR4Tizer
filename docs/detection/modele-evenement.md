@@ -75,13 +75,16 @@ drawn from 4663 events, is recorded as `Leurres`; a PRC alert coming from a 4688
   as long as it has not succeeded: new alerts stay in memory. The set-aside name never overwrites an
   existing file.
 - **File present but impossible to read** (held open or locked elsewhere, after 3 attempts; audit of 2026-11-29, D-3):
-  the history restarts empty in memory, and `alertes.json` is not rewritten before it has been set aside
-  (`alertes-non-lu-…`); only a file that no longer exists does without it. Before, the first addition replaced the
-  history. The incident tracking is still written while `alertes.json` is held. Unit tests added (`d3_*`), not run yet;
-  not tried in a VM.
-- **Limits**: a history set aside because it could not be read is not loaded back (the file is kept); as long as
-  another program holds `alertes.json` without sharing, new alerts stay in memory (1000 at most) and those not yet
-  written are lost if the service stops; set-aside files are never purged; the setting aside by copy is tested
+  the history restarts empty in memory. Before the first write, the file is read again through the same checks: read in
+  full, its alerts are put back first (without the `Id` already in memory, 1000 alerts at most in all); otherwise it is
+  set aside (`alertes-non-lu-…`). Only a file that no longer exists does without it. Before, the first addition replaced
+  the history. A write held back or failed is tried again every 30 seconds and at the service stop, without waiting for a
+  new alert. The incident tracking is still written while `alertes.json` is held. Nothing is moved as long as the root of
+  the data folder is not verified. Unit tests added (`d3_*`), not run yet; not tried in a VM.
+- **Limits**: a history set aside because it could not be read in full is not loaded back (the file is kept); as long
+  as another program holds `alertes.json` without sharing deletion, at start or at any time, new alerts stay in memory
+  (1000 at most, not shown in the interface, which reads the file) and are lost if it is still held when the service
+  stops; set-aside files are never purged; the setting aside by copy is tested
   neither in the lab nor in a VM, and the one by renaming only by the unit test above, not run yet.
 - **Capped fields** (security audit of #72, S72-01, S72-06, S72-07): in `ajouter_alerte_brute`, decisions are
   made on the **whole** text (MITRE technique, strong signal, learning), then the alert is capped (`borner_alerte`)
@@ -250,8 +253,8 @@ files of incidents that are no longer tracked are deleted.
 - **Folder**: prepared like `restaurations`: nothing is written or deleted when the data folder protection
   fails; the folder is created with the permissions of the data folder (SYSTEM and administrators, readers with read access),
   opened without following links, its permissions checked. List of readers (`lecteurs.json`) present but not loaded: the
-  permissions in place are kept as long as nobody but SYSTEM and the administrators can write (D-8; unit tests added,
-  not run yet). The name of a file is the identifier of the incident, checked
+  permissions in place are kept as long as nobody but SYSTEM and the administrators can write, until the next service
+  start, which takes the readers out (D-8, S-01; unit tests added, not run yet). The name of a file is the identifier of the incident, checked
   (`[A-Za-z0-9-]`, 64 characters): an incident read back with another identifier is discarded; the cleanup only deletes
   regular files named this way.
 

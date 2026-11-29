@@ -264,10 +264,21 @@ pub fn droits_lecture_de(lecteurs: Option<&[Lecteur]>) -> (String, Conforme) {
     }))
 }
 
-/// Retire les lecteurs d'un sous-dossier existant (couture de test)
-#[cfg(test)]
-pub fn retirer_lecteurs_avec(_base: &Path, _id: &str, _sddl: &str, _conforme: &dyn Fn(&crate::natif::Securite) -> Result<(), String>) -> Result<(), String> {
-    Ok(())
+/// Comptes non chargés au démarrage (audit du lot A2, S-01) : un sous-dossier à droits propres est ramené, comme la racine, à
+/// SYSTEM et aux administrateurs ; sinon un compte retiré de la liste y gardait la lecture après le redémarrage. Les lecteurs
+/// y reviennent dès que la liste est lue (incidents.rs, chaque minute)
+fn retirer_lecteurs(racine: &Path, id: &str) -> Result<(), String> {
+    let (sddl, conforme) = droits_lecture_de(Some(&[]));
+    retirer_lecteurs_avec(racine, id, &sddl, &conforme)
+}
+
+/// `retirer_lecteurs` avec les droits à poser et leur contrôle (tests) : sans suivre de lien, relus par le même handle ;
+/// dossier absent : rien n'est créé
+pub fn retirer_lecteurs_avec(base: &Path, id: &str, sddl: &str, conforme: &dyn Fn(&crate::natif::Securite) -> Result<(), String>) -> Result<(), String> {
+    if fs::symlink_metadata(base.join(id)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(());
+    }
+    crate::reponse::preparer_dossier_repli(base, id, sddl, false, conforme).map(|_| ())
 }
 
 /// Accès du handle de la racine : READ_CONTROL, WRITE_DAC, WRITE_OWNER, FILE_READ_ATTRIBUTES
@@ -730,7 +741,11 @@ fn imposer(racine: &Path, messages: &mut Vec<String>) -> Result<(), String> {
     reinitialiser_contenu(racine, &proprietaire_acceptable);
     crate::notifications::preparer_dossier()?;
     crate::api::proteger_jeton()?;
-    poser_lecteurs(lecteurs().as_deref())
+    let lecteurs = lecteurs();
+    if lecteurs.is_none() {
+        retirer_lecteurs(racine, crate::incidents::DOSSIER_CHRONOLOGIES)?;
+    }
+    poser_lecteurs(lecteurs.as_deref())
 }
 
 /// Désinstallation sans GARDER_DONNEES (lot A, point 4 accordé le 2026-11-23) : le contenu du dossier de données est
@@ -988,7 +1003,8 @@ pub fn autoriser_dans(nom_fichier: &str, chemin: &Path, sid: &str, nom_de: &dyn 
     let nom = nom_de(sid);
     if !l.iter().any(|x| x.sid == sid) {
         l.push(Lecteur { sid: sid.into(), nom: if nom.is_empty() { sid.into() } else { nom.clone() } });
-        let _ = commun::ecrire_suivi(nom_fichier, chemin, &l);
+        // Non enregistré (S-04) : les droits seraient retirés au passage suivant, rien n'est posé
+        commun::ecrire_suivi(nom_fichier, chemin, &l).map_err(|e| format!("liste des comptes autorisés non enregistrée ({e}) : droits inchangés"))?;
     }
     poser(Some(&l)).map_err(|e| format!("pose des droits refusée par Windows ({e})"))?;
     commun::journal(&format!("protection des données : accès en lecture accordé à {}", if nom.is_empty() { sid } else { &nom }));
