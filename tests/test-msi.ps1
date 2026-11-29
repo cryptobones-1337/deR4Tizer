@@ -33,14 +33,16 @@ Cas 'Dernière page : condition de lancement miroir exact de la séquence d''ex�
 
 # Dossier de données point d'analyse (audit du 2026-11-23, C-1) : condition de lancement en échec fermé (seule la valeur
 # « ok » passe, la désinstallation jamais bloquée), posée par une fonction JScript en lecture seule dans les deux séquences
-# avant les conditions ; dossier de données permanent (la désinstallation le garde, vide et protégé : lot A, point 4)
+# avant les conditions ; dossier de données gardé à la désinstallation, vide et protégé (lot A, point 4 : par le service)
 $conditionLien = [regex]::Match($sansCommentaires, '<Condition Message="Le dossier de données \[CommonAppDataFolder\]deR4Tizer est un lien[^"]*">\s*<!\[CDATA\[(.*?)\]\]>\s*</Condition>').Groups[1].Value
 $sequences = @([regex]::Matches($sansCommentaires, '<Custom Action="LireDossierDonnees" Before="LaunchConditions" />')).Count
 Cas 'Dossier de données lien : condition de lancement en échec fermé (« ok » seulement), action de lecture avant les conditions dans les deux séquences' ($conditionLien -ceq 'REMOVE="ALL" OR DonneesEtat="ok"' -and $sequences -eq 2 -and $sansCommentaires.Contains('<CustomAction Id="LireDossierDonnees" BinaryKey="ScriptDossierDonnees" JScriptCall="LireDossierDonnees" Return="check" />')) "condition « $conditionLien », $sequences séquence(s)"
 $js = [IO.File]::ReadAllText((Join-Path $Depot 'installeur\lire-dossier-donnees.js'))
 $ecritures = @([regex]::Matches($js, '(?i)\.(Create\w*|Delete\w*|Move\w*|Copy\w*|Write\w*|OpenTextFile|Run|Exec)\s*\(|WScript\.Shell|Shell\.Application') | ForEach-Object Value)
 Cas 'Dossier de données lien : script en lecture seule (aucune création, suppression, écriture ni lancement), en ASCII, « ok » posé seulement hors point d''analyse' ($ecritures.Count -eq 0 -and -not ($js -match '[^\x00-\x7F]') -and $js.Contains('(element.Attributes & 1024) !== 0 ? "lien" : "ok"') -and $js.Contains('Session.Property("DonneesEtat") = "inconnu";')) ($ecritures -join ', ')
-Cas 'Dossier de données : composant permanent (racine gardée à la désinstallation)' ($sansCommentaires -match '<Component Id="Donnees" Guid="[^"]+" Win64="yes" Permanent="yes">')
+# La racine des données est créée par le service, avec ses droits et sa preuve de création ; le paquet ne la crée pas et ne
+# pose rien sur un dossier existant (il donnerait un propriétaire de confiance à un dossier créé par un autre compte)
+Cas 'Dossier de données : aucun composant du paquet (ni création, ni propriétaire, ni droits)' ($sansCommentaires -notmatch 'Component(Ref)? Id="Donnees"' -and $sansCommentaires -notmatch 'DirectoryRef Id="DONNEES"' -and @([regex]::Matches($sansCommentaires, '<PermissionEx ')).Count -eq 1)
 # Audit du 2026-11-23, A-6-4 : l'audit de lecture posé dans les profils et les anciens comptes rendus de %SystemRoot%\Temp
 # sont retirés par --nettoyer, lancé en SYSTEM après l'arrêt du service à toute désinstallation, quels que soient
 # GARDER_DONNEES et GARDER_BASELINE (avec GARDER_BASELINE=1 l'audit « Système de fichiers » reste actif), jamais à une mise

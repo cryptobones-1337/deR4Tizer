@@ -3874,13 +3874,71 @@ fn lot_a_tri_liens_physiques_et_premiere_prise_en_charge() {
     assert!(d.join("seul.json").exists(), "{ecartes:?}");
     assert!(!d.join("double.json").exists() && !d.join("autre-nom.json").exists(), "{ecartes:?}");
     assert_eq!(ecartes.iter().filter(|e| !e.contains("IMPOSSIBLE")).count(), 2, "{ecartes:?}");
-    // Le marqueur de prise en charge n'est jamais trié
-    std::fs::write(d.join(crate::protection::MARQUEUR), b"{}").unwrap();
-    let mut ecartes = Vec::new();
-    crate::protection::trier_avec(&d, &d, &d.join("ecartes"), &mut ecartes, &|_| Some(false));
-    assert!(d.join(crate::protection::MARQUEUR).exists(), "{ecartes:?}");
-    assert!(!d.join("seul.json").exists(), "première prise en charge : tout le reste mis de côté");
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Marqueur de prise en charge trié comme le reste : épargné seulement s'il est un fichier ordinaire, de confiance, à un
+/// seul lien physique ; un dossier de ce nom (quelle que soit la casse), un lien dur ou un fichier d'un autre propriétaire
+/// est mis de côté, et le marqueur peut ensuite être écrit
+#[test]
+fn donnees_marqueur_trie_comme_le_reste() {
+    use crate::protection::{trier_avec, MARQUEUR};
+    let trier = |d: &std::path::Path, confiance: bool| {
+        let mut ecartes = Vec::new();
+        trier_avec(d, d, &d.join("ecartes"), &mut ecartes, &move |_| Some(confiance));
+        ecartes
+    };
+    // Témoin : marqueur ordinaire de confiance gardé
+    let d = dossier_test("marqueur-trie");
+    std::fs::write(d.join(MARQUEUR), b"{}").unwrap();
+    assert!(trier(&d, true).is_empty());
+    assert!(d.join(MARQUEUR).is_file(), "marqueur ordinaire de confiance gardé");
+    // Propriétaire non vérifié
+    assert!(!trier(&d, false).is_empty());
+    assert!(!d.join(MARQUEUR).exists(), "marqueur d'un autre propriétaire mis de côté");
+    // Dossier de ce nom, même de confiance, autre casse comprise
+    for nom in [MARQUEUR.to_string(), MARQUEUR.to_uppercase()] {
+        std::fs::create_dir(d.join(&nom)).unwrap();
+        std::fs::write(d.join(&nom).join("x"), b"1").unwrap();
+        let e = trier(&d, true);
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(!d.join(MARQUEUR).exists(), "dossier {nom} mis de côté : {e:?}");
+        crate::commun::ecrire_dans(&d.join(MARQUEUR), &crate::protection::PriseEnCharge::default()).expect("marqueur inscriptible après le tri");
+        std::fs::remove_file(d.join(MARQUEUR)).unwrap();
+    }
+    // Lien dur
+    std::fs::write(d.join("origine.txt"), b"1").unwrap();
+    std::fs::hard_link(d.join("origine.txt"), d.join(MARQUEUR)).unwrap();
+    trier(&d, true);
+    assert!(!d.join(MARQUEUR).exists(), "marqueur à plusieurs liens physiques mis de côté");
+    // Ailleurs qu'à la racine, le nom n'a aucun sens particulier
+    std::fs::create_dir_all(d.join("sous").join(MARQUEUR)).unwrap();
+    assert!(trier(&d, true).is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+    // Câblage : le marqueur n'est écrit qu'après le tri
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let i = &p[p.find("fn imposer(").unwrap()..];
+    let i = &i[..i.find("\n}\n").unwrap()];
+    assert!(i.find("trier_avec(").unwrap() < i.find("ecrire_marqueur(").unwrap(), "marqueur écrit avant le tri");
+}
+
+/// Prise en charge de la racine : la création n'est jamais sautée parce que le chemin existe, ni décidée sur le seul
+/// propriétaire lu par le chemin ; le paquet, installer.ps1 ne posent ni propriétaire ni droits sur un dossier existant
+#[test]
+fn donnees_racine_jamais_adoptee_structure() {
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let i = p.find("fn prendre_racine(").unwrap();
+    let f = &p[i..];
+    let f = &f[..f.find("\n}\n").unwrap()];
+    assert!(!f.contains("symlink_metadata(racine).is_err() && !crate::natif::creer_dossier_protege(racine"), "création sautée si le chemin existe");
+    assert!(!f.contains("proprietaire_de_confiance(racine)"), "racine gardée sur son propriétaire lu par le chemin");
+    let wxs = include_str!("../../installeur/deR4Tizer.wxs").replace("\r\n", "\n");
+    assert!(!wxs.contains("<DirectoryRef Id=\"DONNEES\">") && !wxs.contains("Component Id=\"Donnees\""), "composant Donnees du paquet");
+    assert_eq!(wxs.matches("<PermissionEx ").count(), 1, "seul le dossier des programmes reçoit des droits du paquet");
+    assert!(wxs.contains("<Component Id=\"DossierProgrammes\""), "témoin : le fichier lu est bien celui du paquet");
+    let ps = include_str!("../../installer.ps1");
+    assert!(ps.contains("New-Service"), "témoin");
+    assert!(!ps.contains("Set-Acl"), "installer.ps1 pose des droits sur le dossier de données");
 }
 
 /// Audit du 2026-11-23, A-4-3 : la désinstallation sans GARDER_DONNEES garde une quarantaine non vide (copies, index,
