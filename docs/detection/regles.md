@@ -676,6 +676,21 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   Windows folder (`chaines::racine`, same comparison as `reponse::chemin_critique`). The path comes from the process
   list (read for root candidates), from 4688 events or from connections; unreadable path: not a root
   (cautious direction, the chain continues), walk-up capped at 32 parents.
+- **Fixed false negatives and duplicates** (audit of 2026-11-29, done by Claude, D-14 and D-15; on main after v4.4; unit
+  tests added, not run yet; to be tried in a VM). D-14: an unreadable process list was taken for "no process", which
+  ended every process and erased the signals of all of them at the next list; an empty list now ends nobody
+  (`Arbre::maj_avec`; test `d14_liste_illisible_ne_termine_personne`). D-15: the identity and the incident entity of a
+  chain are fixed at its first alert, on its head process, while this head is kept (one hour after it ended, or until
+  its PID is taken over): a path or an exact time learned afterwards no longer opens a second incident, repeats the
+  alert or resets the ceiling (tests `d15_entite_figee_chemin_de_tete_appris_ensuite`,
+  `d15_identite_figee_heure_exacte_apprise_ensuite`).
+- **Known false negatives** (D-14 and D-15, remaining): a process list read only in part (error after the first process)
+  is not told from a whole one. Once its head is no longer kept, a chain still followed through a child is a new chain,
+  with a new identity and entity. After an alert raised without the path of its head, the chain keeps the entity
+  `chaine:…` even once the path is known: its incident is then not that of the other alerts of this program.
+- **Known false negatives** (PID taken over, found by the review of the batch of 2026-11-29): signals are attached by PID; when
+  process X ends and its PID is taken over by Y within the same 3 s cycle, a signal of X that arrives after Y is known
+  to the tree is attached to Y: it is missing from the chain of X and counts in that of Y (possible false positive).
 - **Known false negatives**: a parent chosen at process creation (T1134.004, parent PID spoofing) links the
   program to a real system launcher: the chain is cut there, as before. Not fixed here (parent spoofed to the
   service itself: reported since T-1, see above). If the path of
