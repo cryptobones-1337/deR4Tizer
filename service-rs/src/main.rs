@@ -96,7 +96,7 @@ fn service_principal(_arguments: Vec<OsString>) {
     let _ = etat.set_service_status(statut(ServiceState::StartPending, ServiceControlAccept::empty()));
 
     // Avant toute lecture : propriétaire et droits du dossier de données. Racine non sûre (lien tenu ouvert par un autre
-    // compte, C-1) : rien n'est écrit dessous et la surveillance ne démarre pas ; nouveaux essais (protection::delai_essai),
+    // compte, C-1) : rien n'est écrit dessous et la surveillance ne démarre pas ; nouveaux essais (protection::delai_avant_essai),
     // l'échec dit au journal d'événements de Windows et dans %SystemRoot%\Temp. Reprise par copie d'un dossier d'une version
     // précédente : annoncé en marche avant, Windows Installer n'attend que 30 s
     if protection::reprise_a_prevoir() {
@@ -106,7 +106,7 @@ fn service_principal(_arguments: Vec<OsString>) {
         let _ = etat.set_service_status(statut(ServiceState::Running, ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN));
         let mut essais = 0u32;
         loop {
-            match arret_rx.recv_timeout(protection::delai_essai(essais)) {
+            match arret_rx.recv_timeout(protection::delai_avant_essai(essais)) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     essais = essais.saturating_add(1);
                     if protection::securiser() {

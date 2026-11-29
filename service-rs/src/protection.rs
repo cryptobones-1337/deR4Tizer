@@ -11,6 +11,7 @@
 //! neuf est créé protégé sous un autre nom, l'ancien est renommé deR4Tizer.ecarte-… et le neuf mis à sa place, sans jamais
 //! remplacer ce qui se trouverait là (prendre_racine_avec). Dossier d'une version sans cette preuve, aux droits conformes
 //! tels qu'elle les a laissés (le paquet MSI n'en pose plus) : ses fichiers sont repris par copie, un par un (recopier).
+//! Rien n'est décidé sur une lecture manquée (droits, identité, marqueur illisibles) : nouvel essai.
 //! Puis les droits sont posés et relus sur le handle de la racine (audit du 2026-11-23, C-1) ; tant que tout cela n'a pas
 //! abouti (lien ou fichier tenu ouvert par un autre compte), rien n'est écrit dessous, l'échec est dit au journal
 //! d'événements de Windows et dans %SystemRoot%\Temp, et le service réessaie (delai_essai) avant de démarrer la
@@ -553,6 +554,7 @@ const CLE_PREUVE: &str = r"SOFTWARE\deR4Tizer";
 const SDDL_CLE: &str = "O:BAD:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;CI;KR;;;BU)";
 const VALEUR_RACINE: &str = "Racine";
 const VALEUR_ATTENTE: &str = "RacineEnAttente";
+const VALEUR_PREPARATION: &str = "RacineEnPreparation";
 
 /// Droits d'une clé qui permettent d'en changer les valeurs, les sous-clés ou les droits
 const DROITS_ECRITURE_CLE: u32 = 0x2 | 0x4 | 0x20 // valeur, sous-clé, lien
@@ -603,16 +605,27 @@ impl IdentiteRacine {
 
 /// Identité lue sur le handle du dossier ; None si le système de fichiers n'en donne pas
 pub fn identite_racine(f: &fs::File) -> Option<IdentiteRacine> {
-    crate::natif::identite_par_handle(f).and_then(|i| IdentiteRacine { volume: i.volume, id: i.id }.valide())
+    crate::natif::volume_et_id(f).and_then(|(volume, id)| IdentiteRacine { volume, id }.valide())
+}
+
+/// Dossier neuf prêt, copie finie, pas encore à la place de la racine. `ancien` : nom sous lequel l'ancien dossier sera
+/// écarté et son identité, notés avant de l'écarter ; un voisin de ce nom et de cette identité l'a donc été par le service
+#[derive(Debug, Clone, PartialEq)]
+pub struct Attente {
+    pub nom: String,
+    pub id: IdentiteRacine,
+    pub ancien: Option<(String, IdentiteRacine)>,
 }
 
 /// Preuve de création lue dans la clé. `enregistree` : une racine a été mise en place par le service (même si sa valeur
-/// est devenue illisible : elle ne désigne alors aucun dossier) ; `attente` : dossier neuf prêt, pas encore à sa place
+/// est devenue illisible : elle ne désigne alors aucun dossier) ; `preparation` : dossier neuf dont la copie n'est pas
+/// finie, jamais mis en place
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Preuve {
     pub enregistree: bool,
     pub identite: Option<IdentiteRacine>,
-    pub attente: Option<(String, IdentiteRacine)>,
+    pub attente: Option<Attente>,
+    pub preparation: Option<(String, IdentiteRacine)>,
 }
 
 /// Où la preuve est lue et écrite (clé HKLM en service, mémoire dans les tests)
@@ -625,11 +638,33 @@ pub trait RegistrePreuve {
 /// Préfixe du dossier neuf, créé à côté de la racine
 const PREFIXE_NEUF: &str = "deR4Tizer.neuf-";
 
-/// Dossier en attente lu dans la clé (pur) : « nom|identité », nom simple au préfixe attendu
-pub fn lire_attente(t: &str) -> Option<(String, IdentiteRacine)> {
+/// Préfixe du dossier écarté (nom_ecarte)
+const PREFIXE_ECARTE: &str = "deR4Tizer.ecarte-";
+
+/// « nom|identité » lu dans la clé (pur) : nom simple au préfixe attendu
+pub fn lire_nom_et_identite(t: &str, prefixe: &str) -> Option<(String, IdentiteRacine)> {
     let (nom, id) = t.split_once('|')?;
-    let simple = nom.strip_prefix(PREFIXE_NEUF).is_some_and(|r| !r.is_empty() && r.bytes().all(|o| o.is_ascii_alphanumeric() || o == b'-'));
+    let simple = nom.strip_prefix(prefixe).is_some_and(|r| !r.is_empty() && r.bytes().all(|o| o.is_ascii_alphanumeric() || o == b'-'));
     if simple { Some((nom.to_string(), IdentiteRacine::lire(id)?)) } else { None }
+}
+
+/// Dossier en attente lu dans la clé (pur) : « nom|identité », suivi ou non de « |nom écarté|identité de l'ancien »
+pub fn lire_attente(t: &str) -> Option<Attente> {
+    let champs: Vec<&str> = t.split('|').collect();
+    let (neuf, ancien) = match champs.as_slice() {
+        [n, i] => (format!("{n}|{i}"), None),
+        [n, i, e, a] => (format!("{n}|{i}"), Some(lire_nom_et_identite(&format!("{e}|{a}"), PREFIXE_ECARTE)?)),
+        _ => return None,
+    };
+    let (nom, id) = lire_nom_et_identite(&neuf, PREFIXE_NEUF)?;
+    Some(Attente { nom, id, ancien })
+}
+
+impl Attente {
+    pub fn texte(&self) -> String {
+        let ancien = self.ancien.as_ref().map(|(n, i)| format!("|{n}|{}", i.texte())).unwrap_or_default();
+        format!("{}|{}{ancien}", self.nom, self.id.texte())
+    }
 }
 
 struct CleMachine;
@@ -654,6 +689,7 @@ impl RegistrePreuve for CleMachine {
             enregistree: racine.is_some(),
             identite: racine.and_then(|v| IdentiteRacine::lire(&v)),
             attente: valeur(VALEUR_ATTENTE).and_then(|v| lire_attente(&v)),
+            preparation: valeur(VALEUR_PREPARATION).and_then(|v| lire_nom_et_identite(&v, PREFIXE_NEUF)),
         })
     }
 
@@ -667,16 +703,20 @@ impl RegistrePreuve for CleMachine {
         if let Some(id) = p.identite {
             k.set_value(VALEUR_RACINE, &id.texte()).map_err(|e| erreur(&e))?;
         }
-        match &p.attente {
-            Some((nom, id)) => k.set_value(VALEUR_ATTENTE, &format!("{nom}|{}", id.texte())).map_err(|e| erreur(&e))?,
-            None => match k.delete_value(VALEUR_ATTENTE) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(erreur(&e)),
-                _ => {}
-            },
+        let textes = [(VALEUR_ATTENTE, p.attente.as_ref().map(Attente::texte)),
+            (VALEUR_PREPARATION, p.preparation.as_ref().map(|(n, i)| format!("{n}|{}", i.texte())))];
+        for (nom, texte) in textes {
+            match texte {
+                Some(v) => k.set_value(nom, &v).map_err(|e| erreur(&e))?,
+                None => match k.delete_value(nom) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(erreur(&e)),
+                    _ => {}
+                },
+            }
         }
         // Relu : une écriture sans effet ne vaut pas preuve
         let relue = self.lire()?;
-        if relue.attente != p.attente || (p.identite.is_some() && relue.identite != p.identite) {
+        if relue.attente != p.attente || relue.preparation != p.preparation || (p.identite.is_some() && relue.identite != p.identite) {
             return Err(erreur(&"relecture différente"));
         }
         Ok(())
@@ -685,7 +725,7 @@ impl RegistrePreuve for CleMachine {
 
 /// Décision pure : ce dossier est-il celui que le service a créé (mis en place, ou en attente de l'être) ?
 pub fn racine_reconnue(p: &Preuve, identite: Option<IdentiteRacine>) -> bool {
-    identite.is_some() && (identite == p.identite || identite == p.attente.as_ref().map(|(_, id)| *id))
+    identite.is_some() && (identite == p.identite || identite == p.attente.as_ref().map(|a| a.id))
 }
 
 /// Ce qui se trouve à la place de la racine, lu sur un handle qui ne suit pas de lien. `conforme` : propriétaire et droits,
@@ -694,9 +734,9 @@ pub fn racine_reconnue(p: &Preuve, identite: Option<IdentiteRacine>) -> bool {
 pub enum EtatRacine {
     Absente,
     Lien,
-    /// Fichier, ou élément impossible à examiner
+    /// Fichier
     Autre,
-    Dossier { conforme: bool, identite: Option<IdentiteRacine> },
+    Dossier { conforme: bool, identite: IdentiteRacine },
 }
 
 /// Décision sur la racine
@@ -711,17 +751,44 @@ pub enum Prise {
 /// Décision pure. Gardée : seulement un dossier aux droits conformes ET reconnu par la preuve. Reprise : seulement sans
 /// aucune racine enregistrée (version d'avant la preuve), droits conformes lus avant toute pose, et dossier déjà pris en
 /// charge par une version précédente (`ancienne_version`). Dossier en attente (`attente_valide` : identité et droits
-/// vérifiés) : fini de mettre en place s'il vient de ce processus, ou si rien de reprenable n'est à la racine (arrêt entre
-/// les deux renommages) ; sinon refait, l'ancien dossier ayant pu changer depuis (retour à la version précédente)
-pub fn decider_prise(etat: &EtatRacine, preuve: &Preuve, attente_valide: bool, de_ce_processus: bool, ancienne_version: bool) -> Prise {
-    match etat {
-        EtatRacine::Dossier { conforme: true, identite } if racine_reconnue(preuve, *identite) => Prise::Garder,
-        EtatRacine::Dossier { conforme: true, .. } => {
-            let attente = attente_valide && de_ce_processus;
-            Prise::Remplacer { reprise: !attente && !preuve.enregistree && ancienne_version, attente }
+/// vérifiés) : mis en place s'il vient de ce processus et de la même décision (`decision_prete` : avec reprise ou non), ou
+/// si la racine est absente et que l'ancienne a été écartée par le service (`ancien_ecarte` : arrêt entre les deux
+/// renommages) ; sinon refait, l'ancien dossier ayant pu changer depuis (retour à la version précédente)
+pub fn decider_prise(etat: &EtatRacine, preuve: &Preuve, attente_valide: bool, ancien_ecarte: bool, decision_prete: Option<bool>, ancienne_version: bool) -> Prise {
+    let conforme = match etat {
+        EtatRacine::Dossier { conforme, identite } => {
+            if *conforme && racine_reconnue(preuve, Some(*identite)) {
+                return Prise::Garder;
+            }
+            *conforme
         }
-        _ => Prise::Remplacer { reprise: false, attente: attente_valide },
+        _ => false,
+    };
+    let reprise = conforme && !preuve.enregistree && ancienne_version;
+    let attente = attente_valide && (decision_prete == Some(reprise) || (*etat == EtatRacine::Absente && ancien_ecarte));
+    Prise::Remplacer { reprise: reprise && !attente, attente }
+}
+
+/// Dossier sans preuve déjà pris en charge par une version précédente ? Lecture qui distingue absent et illisible : seul un
+/// fichier absent vaut absent ; refusé par le contrôle (propriétaire, liens), il n'est pas de confiance ; illisible, trop
+/// grand ou mal formé : Err (nouvel essai, rien n'est créé ni écarté sur une lecture manquée). `lire` : lecture contrôlée
+pub fn deja_prise_en_charge(racine: &Path, lire: &dyn Fn(&Path) -> commun::Lecture) -> Result<bool, String> {
+    fn json<T: serde::de::DeserializeOwned>(p: &Path, l: commun::Lecture) -> Result<Option<T>, String> {
+        use commun::Lecture;
+        match l {
+            Lecture::Absent | Lecture::Refusee(_) => Ok(None),
+            Lecture::Erreur(e) => Err(format!("{} illisible ({e})", p.display())),
+            Lecture::TropGrand => Err(format!("{} trop grand", p.display())),
+            Lecture::Octets(o) => std::str::from_utf8(&o).map_err(|e| e.to_string())
+                .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).map_err(|e| e.to_string()))
+                .map(Some).map_err(|e| format!("{} mal formé ({e})", p.display())),
+        }
     }
+    let m = racine.join(MARQUEUR);
+    let marqueur = json::<PriseEnCharge>(&m, lire(&m))?.map(|p| p.faite);
+    let e = racine.join("etat.json");
+    let etat = marqueur.is_none() && json::<serde_json::Value>(&e, lire(&e))?.is_some();
+    Ok(!premiere_prise_en_charge(marqueur, etat))
 }
 
 /// Décision pure : un élément de l'ancien dossier est-il repris ? Propriétaire et droits lus sur son handle : propriétaire de
@@ -744,8 +811,17 @@ pub fn decider_reprise(s: Option<&crate::natif::Securite>, dossier: bool, liens:
     Ok(())
 }
 
-/// Dossier neuf prêt dans ce processus, avec ce qu'il faudra dire une fois en place
-pub type AttentePrete = std::sync::Mutex<Option<(IdentiteRacine, Option<String>)>>;
+/// Dossier neuf prêt dans ce processus : avec reprise ou non, ce qu'il faudra dire une fois en place, et les accès en lecture
+/// d'autres comptes à rendre alors (chemin relatif, DACL)
+#[derive(Debug, Clone)]
+pub struct Prete {
+    id: IdentiteRacine,
+    reprise: bool,
+    a_dire: Option<String>,
+    droits: Vec<(std::path::PathBuf, String)>,
+}
+
+pub type AttentePrete = std::sync::Mutex<Option<Prete>>;
 
 /// Dépendances de la prise de la racine (service, ou tests)
 pub struct OutilsPrise<'a> {
@@ -754,32 +830,49 @@ pub struct OutilsPrise<'a> {
     pub sddl: &'a str,
     pub conforme: &'a dyn Fn(&crate::natif::Securite) -> Result<(), String>,
     pub proprietaire_ok: &'a dyn Fn(&str) -> bool,
-    pub ancienne_version: &'a dyn Fn(&Path) -> bool,
+    /// deja_prise_en_charge ; Err : nouvel essai
+    pub ancienne_version: &'a dyn Fn(&Path) -> Result<bool, String>,
     pub prete: &'a AttentePrete,
     /// Appelé entre la mise à l'écart de l'ancien dossier et la mise en place du neuf (tests)
     pub avant_mise_en_place: &'a dyn Fn(),
     /// Arrêt du service demandé : la copie s'interrompt
     pub arret: &'a dyn Fn() -> bool,
+    /// Octets libres sur le volume
+    pub libre: &'a dyn Fn(&Path) -> Option<u64>,
+    /// Dit hors du dossier (journal d'événements), sans attendre la fin
+    pub dire: &'a dyn Fn(&str),
+    /// Échecs de copie à la suite : espacent les essais (delai_avant_essai)
+    pub echecs_copie: &'a std::sync::atomic::AtomicU32,
 }
 
-fn examiner_racine(racine: &Path, o: &OutilsPrise) -> EtatRacine {
+/// Marge laissée libre sur le volume en plus de ce qui est recopié
+pub const MARGE_REPRISE: u64 = 200 * 1024 * 1024;
+
+/// Décision pure : assez de place pour recopier `total` octets ?
+pub fn espace_suffisant(total: u64, libre: u64) -> bool {
+    libre >= total.saturating_add(MARGE_REPRISE)
+}
+
+/// Err : droits, identité ou attributs illisibles ; ce qu'on ne peut pas examiner n'est ni gardé ni écarté (nouvel essai)
+fn examiner_racine(racine: &Path, o: &OutilsPrise) -> Result<EtatRacine, String> {
     use crate::natif::ErreurOuverture;
     match fs::symlink_metadata(racine) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return EtatRacine::Absente,
-        Err(_) => return EtatRacine::Autre,
-        Ok(m) if est_lien(&m) => return EtatRacine::Lien,
-        Ok(m) if !m.is_dir() => return EtatRacine::Autre,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(EtatRacine::Absente),
+        Err(e) => return Err(format!("le dossier de données n'a pas pu être examiné ({e})")),
+        Ok(m) if est_lien(&m) => return Ok(EtatRacine::Lien),
+        Ok(m) if !m.is_dir() => return Ok(EtatRacine::Autre),
         Ok(_) => {}
     }
-    // READ_CONTROL, FILE_READ_ATTRIBUTES : rien n'est posé ici
-    match crate::natif::ouvrir_verifie(racine, 0x0002_0080, 0x7, true) {
-        Ok(f) => EtatRacine::Dossier {
-            conforme: crate::natif::lire_securite_handle(&f).is_some_and(|s| (o.conforme)(&s).is_ok()),
-            identite: identite_racine(&f),
-        },
-        Err(ErreurOuverture::Absent) => EtatRacine::Absente,
-        Err(ErreurOuverture::Lien) => EtatRacine::Lien,
-        Err(_) => EtatRacine::Autre,
+    // Lecture des droits seulement : rien n'est posé ici
+    match crate::natif::ouvrir_droits(racine) {
+        Ok(f) => {
+            let s = crate::natif::lire_securite_handle(&f).ok_or("droits du dossier de données illisibles")?;
+            let identite = identite_racine(&f).ok_or("identité du dossier de données illisible")?;
+            Ok(EtatRacine::Dossier { conforme: (o.conforme)(&s).is_ok(), identite })
+        }
+        Err(ErreurOuverture::Absent) => Ok(EtatRacine::Absente),
+        Err(ErreurOuverture::Lien) => Ok(EtatRacine::Lien),
+        Err(e) => Err(format!("le dossier de données n'a pas pu être examiné ({e})")),
     }
 }
 
@@ -790,29 +883,53 @@ fn neuf_valide(neuf: &Path, id: IdentiteRacine, o: &OutilsPrise) -> bool {
     })
 }
 
-/// Supprime un dossier neuf devenu inutile, s'il est bien celui de cette identité (les liens ne sont pas suivis)
-fn supprimer_neuf(neuf: &Path, id: IdentiteRacine) {
-    if crate::natif::ouvrir_verifie(neuf, 0x80, 0x7, true).is_ok_and(|f| identite_racine(&f) == Some(id)) {
-        let _ = fs::remove_dir_all(neuf);
+/// Supprime un dossier neuf devenu inutile, s'il est bien celui de cette identité (les liens ne sont pas suivis). Absent, ou
+/// autre dossier de ce nom : rien à faire. Err : il reste, avec ce qui y a été copié
+fn supprimer_neuf(neuf: &Path, id: IdentiteRacine) -> Result<(), String> {
+    match crate::natif::ouvrir_verifie(neuf, 0x80, 0x7, true) {
+        Ok(f) if identite_racine(&f) == Some(id) => {}
+        Ok(_) | Err(crate::natif::ErreurOuverture::Absent) => return Ok(()),
+        Err(e) => return Err(format!("{} non supprimé ({e})", neuf.display())),
+    }
+    fs::remove_dir_all(neuf).map_err(|e| format!("{} non supprimé ({e}) : à supprimer en administrateur, il contient une copie des données", neuf.display()))
+}
+
+/// `supprimer_neuf`, échec dit
+fn retirer_neuf(neuf: &Path, id: IdentiteRacine, o: &OutilsPrise) -> bool {
+    match supprimer_neuf(neuf, id) {
+        Ok(()) => true,
+        Err(e) => {
+            (o.dire)(&e);
+            false
+        }
     }
 }
 
-/// Crée le dossier neuf, protégé dès sa création, et lit son identité ; un nom déjà pris est une erreur
+/// Crée le dossier neuf, protégé dès sa création, et lit son identité ; un nom déjà pris est une erreur. Sur une erreur, le
+/// dossier créé, encore vide, est retiré
 fn creer_neuf(racine: &Path, o: &OutilsPrise) -> Result<(std::path::PathBuf, IdentiteRacine), String> {
     let neuf = racine.with_file_name(format!("{PREFIXE_NEUF}{}", commun::nouvel_id()));
     if !crate::natif::creer_dossier_protege(&neuf, o.sddl) {
         return Err(format!("impossible de créer {} avec ses droits", neuf.display()));
     }
-    let f = crate::natif::ouvrir_verifie(&neuf, 0x0002_0080, 0x7, true).map_err(|e| format!("{} non ouvert sans lien ({e})", neuf.display()))?;
-    let s = crate::natif::lire_securite_handle(&f).ok_or_else(|| format!("droits de {} illisibles", neuf.display()))?;
-    (o.conforme)(&s).map_err(|e| format!("{} : {e}", neuf.display()))?;
-    let id = identite_racine(&f).ok_or_else(|| format!("identité de {} illisible", neuf.display()))?;
-    Ok((neuf, id))
+    let lire = || -> Result<IdentiteRacine, String> {
+        let f = crate::natif::ouvrir_verifie(&neuf, 0x0002_0080, 0x7, true).map_err(|e| format!("{} non ouvert sans lien ({e})", neuf.display()))?;
+        let s = crate::natif::lire_securite_handle(&f).ok_or_else(|| format!("droits de {} illisibles", neuf.display()))?;
+        (o.conforme)(&s).map_err(|e| format!("{} : {e}", neuf.display()))?;
+        identite_racine(&f).ok_or_else(|| format!("identité de {} illisible", neuf.display()))
+    };
+    match lire() {
+        Ok(id) => Ok((neuf, id)),
+        Err(e) => match fs::remove_dir(&neuf) {
+            Ok(()) => Err(e),
+            Err(x) => Err(format!("{e} ; {} non supprimé ({x})", neuf.display())),
+        },
+    }
 }
 
 /// Met à l'écart ce qui se trouve à la place de la racine, par son handle (jamais supprimé, propriétaire inchangé)
-fn ecarter_racine(racine: &Path) -> Result<std::path::PathBuf, String> {
-    let dest = racine.with_file_name(nom_ecarte(&commun::maintenant(), &commun::nouvel_id()));
+fn ecarter_racine(racine: &Path, nom: &str) -> Result<std::path::PathBuf, String> {
+    let dest = racine.with_file_name(nom);
     // DELETE, FILE_READ_ATTRIBUTES ; avec le privilège de restauration si ses droits le refusent
     let r = match crate::natif::ouvrir_sans_lien(racine, 0x0001_0080, 0x7, true) {
         Ok(f) => crate::natif::renommer_handle(&f, &dest),
@@ -843,12 +960,53 @@ pub struct BilanReprise {
     pub fichiers: usize,
     /// Éléments laissés dans l'ancien dossier, avec la raison
     pub laisses: Vec<String>,
+    /// Accès en lecture d'autres comptes (lecteurs) à rendre une fois le dossier en place : chemin relatif, DACL
+    pub droits: Vec<(std::path::PathBuf, String)>,
+}
+
+/// Échec de la copie d'un fichier
+enum EchecCopie {
+    /// Contenu illisible : le fichier est laissé dans l'ancien dossier
+    Laisse(String),
+    /// La reprise s'arrête (écriture impossible, arrêt du service, fichier tenu par un autre programme)
+    Arret(String),
+}
+
+/// DACL (« D:… ») d'un SDDL qui commence par un propriétaire
+fn dacl_de(sddl: &str) -> Option<&str> {
+    sddl.find("D:").and_then(|i| sddl.get(i..))
+}
+
+/// Octets des fichiers que la reprise recopiera au plus (liens non suivis, « ecartes » non compris) ; ce qui ne se lit pas
+/// n'est pas compté, la copie le dira
+fn octets_a_recopier(dossier: &Path, racine: &Path, profondeur: usize) -> u64 {
+    let Ok(lecture) = fs::read_dir(dossier) else { return 0 };
+    let mut total = 0u64;
+    for e in lecture.flatten() {
+        if dossier == racine && nom_ecartes(&e.file_name()) {
+            continue;
+        }
+        let Ok(m) = fs::symlink_metadata(e.path()) else { continue };
+        if est_lien(&m) {
+            continue;
+        }
+        let n = if !m.is_dir() { m.len() } else if profondeur < PROFONDEUR_REPRISE { octets_a_recopier(&e.path(), racine, profondeur + 1) } else { 0 };
+        total = total.saturating_add(n);
+    }
+    total
+}
+
+/// Dossier « ecartes », ou « ecartes-suspect-… » : jamais repris
+fn nom_ecartes(nom: &std::ffi::OsStr) -> bool {
+    nom.to_string_lossy().to_lowercase().starts_with("ecartes")
 }
 
 /// Lecture interrompue par l'arrêt du service
 struct LectureInterruptible<'a> {
     f: &'a fs::File,
     arret: &'a dyn Fn() -> bool,
+    /// Erreur de lecture de l'original (pas de l'écriture de la copie) : message, passagère
+    erreur: Option<(String, bool)>,
 }
 
 impl std::io::Read for LectureInterruptible<'_> {
@@ -857,7 +1015,7 @@ impl std::io::Read for LectureInterruptible<'_> {
             return Err(std::io::Error::other("arrêt du service demandé"));
         }
         let mut f = self.f;
-        f.read(tampon)
+        f.read(tampon).inspect_err(|e| self.erreur = Some((e.to_string(), crate::natif::erreur_passagere(e.raw_os_error()))))
     }
 }
 
@@ -865,35 +1023,55 @@ impl std::io::Read for LectureInterruptible<'_> {
 const PROFONDEUR_REPRISE: usize = 32;
 
 /// Recopie `source` (racine de l'ancien dossier ou l'un de ses sous-dossiers) dans `destination`, sans rien déplacer ni
-/// modifier : chaque élément est ouvert sans suivre de lien, chemin final vérifié, jugé sur ce handle (decider_reprise) et
-/// son contenu lu par ce même handle. Les droits sont ceux du dossier neuf, sauf pour un élément qui a reçu les siens à sa
-/// création (a_garder_tel_quel : jeton, secrets, quarantaine), recréé avec eux. Ce qui n'est pas de confiance, et les
-/// dossiers « ecartes », restent dans l'ancien dossier. Une lecture ou une écriture impossible interrompt la reprise (Err)
+/// modifier : chaque élément est ouvert pour lire ses droits, sans suivre de lien, chemin final vérifié, jugé sur ce handle
+/// (decider_reprise), puis son contenu lu sur le même objet, rouvert par handle et sans privilège. Les droits sont ceux du
+/// dossier neuf, sauf pour un élément qui a reçu les siens à sa création (a_garder_tel_quel : jeton, secrets, quarantaine),
+/// recréé avec eux ; les accès en lecture d'un autre compte ne sont rendus qu'une fois le dossier en place (un lecteur
+/// pourrait sinon y tenir un fichier ouvert et empêcher de le renommer). Ce qui n'est pas de confiance ou ne se lit pas, et
+/// les dossiers « ecartes », restent dans l'ancien dossier et sont dits. Err : racine illisible, écriture impossible, arrêt du
+/// service, ou élément de confiance tenu ouvert sans partage (passager)
 fn recopier(source: &Path, racine: &Path, destination: &Path, o: &OutilsPrise, profondeur: usize, bilan: &mut BilanReprise) -> Result<(), String> {
-    use crate::natif::ErreurOuverture;
-    let relatif = |p: &Path| p.strip_prefix(racine).unwrap_or(p).display().to_string();
-    let lecture = fs::read_dir(source).map_err(|e| format!("reprise : {} illisible ({e})", source.display()))?;
+    let relatif = |p: &Path| p.strip_prefix(racine).unwrap_or(p).to_path_buf();
+    let lecture = match fs::read_dir(source) {
+        Ok(l) => l,
+        Err(e) if source == racine || crate::natif::erreur_passagere(e.raw_os_error()) => return Err(format!("reprise : {} illisible ({e})", source.display())),
+        Err(e) => {
+            bilan.laisses.push(format!("contenu de {} ({e})", relatif(source).display()));
+            return Ok(());
+        }
+    };
     for e in lecture {
         if (o.arret)() {
             return Err("reprise interrompue : arrêt du service demandé".into());
         }
-        let e = e.map_err(|e| format!("reprise : élément de {} illisible ({e})", source.display()))?;
+        let e = match e {
+            Ok(e) => e,
+            Err(e) => {
+                bilan.laisses.push(format!("suite de {} ({e})", source.display()));
+                continue;
+            }
+        };
         let (p, dest) = (e.path(), destination.join(e.file_name()));
-        if source == racine && e.file_name().to_string_lossy().to_lowercase().starts_with("ecartes") {
+        let rel = relatif(&p);
+        if source == racine && nom_ecartes(&e.file_name()) {
             continue;
         }
-        let m = fs::symlink_metadata(&p).map_err(|e| format!("reprise : {} non inspectable ({e})", p.display()))?;
+        let m = match fs::symlink_metadata(&p) {
+            Ok(m) => m,
+            Err(e) => {
+                bilan.laisses.push(format!("{} ({e})", rel.display()));
+                continue;
+            }
+        };
         if est_lien(&m) {
-            bilan.laisses.push(format!("{} (lien)", relatif(&p)));
+            bilan.laisses.push(format!("{} (lien)", rel.display()));
             continue;
         }
         let dossier = m.is_dir();
-        // READ_CONTROL et FILE_READ_ATTRIBUTES pour un dossier, GENERIC_READ pour un fichier
-        let f = match crate::natif::ouvrir_verifie(&p, if dossier { 0x0002_0080 } else { 0x8000_0000 }, 0x7, dossier) {
+        let f = match crate::natif::ouvrir_droits(&p) {
             Ok(f) => f,
-            Err(ErreurOuverture::Autre(e)) if !journal_de_mise_a_jour(&relatif(&p)) => return Err(format!("reprise : {} non ouvert ({e})", p.display())),
             Err(e) => {
-                bilan.laisses.push(format!("{} ({e})", relatif(&p)));
+                bilan.laisses.push(format!("{} ({e})", rel.display()));
                 continue;
             }
         };
@@ -902,18 +1080,30 @@ fn recopier(source: &Path, racine: &Path, destination: &Path, o: &OutilsPrise, p
         let s = match (decider_reprise(s.as_ref(), dossier, liens, o.proprietaire_ok), s) {
             (Ok(()), Some(s)) => s,
             (r, _) => {
-                bilan.laisses.push(format!("{} ({})", relatif(&p), r.err().unwrap_or("droits illisibles")));
+                bilan.laisses.push(format!("{} ({})", rel.display(), r.err().unwrap_or("droits illisibles")));
                 continue;
             }
         };
-        let propres = if a_garder_tel_quel(&s, o.proprietaire_ok) {
-            Some(crate::natif::sddl_par_handle(&f).ok_or_else(|| format!("reprise : droits de {} illisibles", p.display()))?)
-        } else {
-            None
-        };
+        // Droits propres : SDDL de création, et DACL entière à rendre plus tard si d'autres comptes y lisent
+        let (mut propres, mut plus_tard) = (None, None);
+        if a_garder_tel_quel(&s, o.proprietaire_ok) {
+            let Some(sddl) = crate::natif::sddl_par_handle(&f) else {
+                bilan.laisses.push(format!("{} (droits illisibles)", rel.display()));
+                continue;
+            };
+            if s.aces.iter().any(|a| a.autorise && !(o.proprietaire_ok)(&a.sid)) {
+                plus_tard = dacl_de(&sddl).map(|d| (rel.clone(), d.to_string()));
+                let dacl = if dossier { DACL_GARDE_DOSSIER } else { DACL_GARDE_FICHIER };
+                // Le propriétaire (lu de confiance) garde l'accès, en plus de SYSTEM et des administrateurs
+                let sien = format!("(A;{};FA;;;{})", if dossier { "OICI" } else { "" }, s.proprietaire);
+                propres = Some(format!("O:{}{dacl}{sien}", s.proprietaire));
+            } else {
+                propres = Some(sddl);
+            }
+        }
         if dossier {
             if profondeur >= PROFONDEUR_REPRISE {
-                bilan.laisses.push(format!("{} (trop profond)", relatif(&p)));
+                bilan.laisses.push(format!("{} (trop profond)", rel.display()));
                 continue;
             }
             let cree = match &propres {
@@ -923,10 +1113,27 @@ fn recopier(source: &Path, racine: &Path, destination: &Path, o: &OutilsPrise, p
             if !cree {
                 return Err(format!("reprise : {} non créé", dest.display()));
             }
+            bilan.droits.extend(plus_tard);
             recopier(&p, racine, &dest, o, profondeur + 1, bilan)?;
-        } else {
-            recopier_fichier(&f, &dest, propres.as_deref(), o.arret).map_err(|e| format!("reprise : {} : {e}", p.display()))?;
-            bilan.fichiers += 1;
+            continue;
+        }
+        let copie = match crate::natif::rouvrir_contenu(&f) {
+            Ok(c) => recopier_fichier(&c, &dest, propres.as_deref(), o.arret),
+            Err(crate::natif::ErreurContenu::Tenu(e)) => Err(EchecCopie::Arret(e)),
+            Err(crate::natif::ErreurContenu::Autre(e)) => Err(EchecCopie::Laisse(e)),
+        };
+        match copie {
+            Ok(()) => {
+                bilan.droits.extend(plus_tard);
+                bilan.fichiers += 1;
+            }
+            Err(EchecCopie::Arret(e)) if !journal_de_mise_a_jour(&rel.to_string_lossy()) => return Err(format!("reprise : {} : {e}", p.display())),
+            Err(EchecCopie::Arret(e)) | Err(EchecCopie::Laisse(e)) => {
+                if dest.exists() {
+                    fs::remove_file(&dest).map_err(|x| format!("reprise : copie partielle de {} non retirée ({x})", p.display()))?;
+                }
+                bilan.laisses.push(format!("{} ({e})", rel.display()));
+            }
         }
     }
     Ok(())
@@ -938,25 +1145,48 @@ fn journal_de_mise_a_jour(relatif: &str) -> bool {
     r.starts_with("maj\\") && r.ends_with(".log")
 }
 
-fn recopier_fichier(f: &fs::File, dest: &Path, droits: Option<&str>, arret: &dyn Fn() -> bool) -> Result<(), String> {
-    let mut lecture = LectureInterruptible { f, arret };
-    if let Some(sddl) = droits {
-        return crate::natif::copier_protege_depuis(&mut lecture, dest, sddl, &[], &mut |_, _| {}).map(|_| ());
-    }
-    let mut sortie = commun::ouvrir_pour_ecrire(fs::OpenOptions::new().write(true).create_new(true), dest).map_err(|e| e.to_string())?;
-    std::io::copy(&mut lecture, &mut sortie).map_err(|e| e.to_string())?;
-    // Date d'origine : l'âge de certains fichiers (listes téléchargées) décide de leur renouvellement
-    if let Ok(d) = f.metadata().and_then(|m| m.modified()) {
-        let _ = sortie.set_modified(d);
-    }
-    sortie.sync_all().map_err(|e| e.to_string())
+fn recopier_fichier(f: &fs::File, dest: &Path, droits: Option<&str>, arret: &dyn Fn() -> bool) -> Result<(), EchecCopie> {
+    let mut lecture = LectureInterruptible { f, arret, erreur: None };
+    let r = if let Some(sddl) = droits {
+        crate::natif::copier_protege_depuis(&mut lecture, dest, sddl, &[], &mut |_, _| {}).map(|_| ())
+    } else {
+        (|| -> std::io::Result<()> {
+            let mut sortie = commun::ouvrir_pour_ecrire(fs::OpenOptions::new().write(true).create_new(true), dest)?;
+            std::io::copy(&mut lecture, &mut sortie)?;
+            // Date d'origine : l'âge de certains fichiers (listes téléchargées) décide de leur renouvellement
+            if let Ok(d) = f.metadata().and_then(|m| m.modified()) {
+                let _ = sortie.set_modified(d);
+            }
+            sortie.sync_all()
+        })().map_err(|e| e.to_string())
+    };
+    r.map_err(|e| match lecture.erreur {
+        Some((l, false)) => EchecCopie::Laisse(l),
+        Some((l, true)) => EchecCopie::Arret(l),
+        None => EchecCopie::Arret(e),
+    })
+}
+
+/// Ancien dossier écarté par le service : le voisin noté avant de l'écarter existe, avec l'identité notée
+fn ancien_ecarte(racine: &Path, a: &Attente) -> bool {
+    a.ancien.as_ref().is_some_and(|(nom, id)| {
+        crate::natif::ouvrir_droits(&racine.with_file_name(nom)).is_ok_and(|f| identite_racine(&f) == Some(*id))
+    })
 }
 
 /// Prise de la racine : rend l'identité du dossier en place, créé par le service (gardé ou neuf). Err : rien n'est adopté,
 /// rien ne doit être écrit dessous ; un nouvel essai reprend où celui-ci s'est arrêté
 pub fn prendre_racine_avec(racine: &Path, o: &OutilsPrise, messages: &mut Vec<String>) -> Result<IdentiteRacine, String> {
-    let preuve = o.registre.lire()?;
-    let mut etat = examiner_racine(racine, o);
+    use std::sync::atomic::Ordering;
+    let mut preuve = o.registre.lire()?;
+    // Copie interrompue d'un essai ou d'un démarrage précédent : jamais mise en place, retirée
+    if let Some((nom, id)) = preuve.preparation.clone() {
+        if retirer_neuf(&racine.with_file_name(nom), id, o) {
+            preuve.preparation = None;
+            o.registre.ecrire(&preuve)?;
+        }
+    }
+    let mut etat = examiner_racine(racine, o)?;
     if etat == EtatRacine::Lien {
         supprimer_lien(racine);
         if fs::symlink_metadata(racine).is_ok() {
@@ -965,59 +1195,117 @@ pub fn prendre_racine_avec(racine: &Path, o: &OutilsPrise, messages: &mut Vec<St
         messages.push("le dossier de données était un lien : supprimé".to_string());
         etat = EtatRacine::Absente;
     }
-    let attente = preuve.attente.as_ref().map(|(nom, id)| (racine.with_file_name(nom), *id)).filter(|(p, id)| neuf_valide(p, *id, o));
-    let prete = o.prete.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let de_ce_processus = attente.as_ref().is_some_and(|(_, id)| prete.as_ref().is_some_and(|(p, _)| p == id));
-    let ancienne = matches!(etat, EtatRacine::Dossier { conforme: true, .. }) && !preuve.enregistree && (o.ancienne_version)(racine);
-    let (neuf, id, a_dire) = match decider_prise(&etat, &preuve, attente.is_some(), de_ce_processus, ancienne) {
+    let attente = preuve.attente.clone().filter(|a| neuf_valide(&racine.with_file_name(&a.nom), a.id, o));
+    let ecarte = attente.as_ref().is_some_and(|a| ancien_ecarte(racine, a));
+    // Chemin repris par un autre compte après la mise à l'écart de l'ancien dossier : écarté d'abord, la racine est alors
+    // absente et la décision se prend comme telle
+    let intrus = match &etat {
+        EtatRacine::Autre => true,
+        EtatRacine::Dossier { conforme, identite } => !conforme && !racine_reconnue(&preuve, Some(*identite)),
+        _ => false,
+    };
+    if ecarte && intrus {
+        let vers = ecarter_racine(racine, &nom_ecarte(&commun::maintenant(), &commun::nouvel_id()))?;
+        messages.push(format!("un dossier non créé par le service avait pris la place de la racine : écarté vers {}", vers.display()));
+        etat = EtatRacine::Absente;
+    }
+    let prete = o.prete.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|p| attente.as_ref().is_some_and(|a| a.id == p.id));
+    let ancienne = match &etat {
+        EtatRacine::Dossier { conforme: true, identite } if !preuve.enregistree && !racine_reconnue(&preuve, Some(*identite)) => (o.ancienne_version)(racine)?,
+        _ => false,
+    };
+    // Ancien dossier à écarter : son nom d'écart et son identité sont notés avant
+    let a_ecarter = match &etat {
+        EtatRacine::Dossier { identite, .. } => Some((nom_ecarte(&commun::maintenant(), &commun::nouvel_id()), *identite)),
+        _ => None,
+    };
+    let (attendue, a_dire, droits) = match decider_prise(&etat, &preuve, attente.is_some(), ecarte, prete.as_ref().map(|p| p.reprise), ancienne) {
         Prise::Garder => {
-            let EtatRacine::Dossier { identite: Some(id), .. } = etat else { return Err("racine non examinée".into()) };
-            if let Some((p, autre)) = attente.filter(|(_, autre)| *autre != id) {
-                supprimer_neuf(&p, autre);
+            let EtatRacine::Dossier { identite: id, .. } = etat else { return Err("racine non examinée".into()) };
+            let mut voulue = Preuve { enregistree: true, identite: Some(id), attente: None, preparation: preuve.preparation.clone() };
+            if let Some(a) = attente.filter(|a| a.id != id) {
+                if !retirer_neuf(&racine.with_file_name(&a.nom), a.id, o) {
+                    voulue.attente = Some(a); // nouvel essai de suppression au prochain démarrage, jamais mise en place
+                }
             }
-            let voulue = Preuve { enregistree: true, identite: Some(id), attente: None };
             if preuve != voulue {
                 o.registre.ecrire(&voulue)?;
             }
             return Ok(id);
         }
         Prise::Remplacer { attente: true, .. } => {
-            let Some((p, id)) = attente else { return Err("dossier en attente disparu".into()) };
-            (p, id, if de_ce_processus { prete.and_then(|(_, d)| d) } else { Some("mise en place interrompue, finie à ce démarrage".into()) })
+            let Some(mut a) = attente else { return Err("dossier en attente disparu".into()) };
+            if !ecarte && a_ecarter.is_some() {
+                a.ancien = a_ecarter.clone();
+                o.registre.ecrire(&Preuve { attente: Some(a.clone()), ..preuve.clone() })?;
+            }
+            match prete {
+                Some(p) => (a, p.a_dire, p.droits),
+                None => (a, Some("mise en place interrompue, finie à ce démarrage (accès en lecture d'autres comptes à reposer par le service)".to_string()), Vec::new()),
+            }
         }
         Prise::Remplacer { reprise, attente: false } => {
-            if let Some((p, autre)) = attente {
-                supprimer_neuf(&p, autre);
+            if let Some(a) = attente {
+                retirer_neuf(&racine.with_file_name(&a.nom), a.id, o);
+            }
+            if reprise {
+                (o.dire)("reprise par copie du dossier de données d'une version précédente : début ; la surveillance démarre à la fin");
+                let total = octets_a_recopier(racine, racine, 0);
+                let libre = racine.parent().and_then(|p| (o.libre)(p));
+                if !libre.is_some_and(|l| espace_suffisant(total, l)) {
+                    o.echecs_copie.fetch_add(1, Ordering::SeqCst);
+                    return Err(format!("reprise : place insuffisante ou illisible sur le volume ({} Mo à recopier, {} Mo libres)", total >> 20,
+                        libre.map_or("?".to_string(), |l| (l >> 20).to_string())));
+                }
             }
             let (p, id) = creer_neuf(racine, o)?;
-            let mut bilan = BilanReprise::default();
-            let copie = if reprise { recopier(racine, racine, &p, o, 0, &mut bilan) } else { Ok(()) };
             let nom = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            // La preuve en attente est écrite avant de toucher à l'ancien dossier
-            if let Err(e) = copie.and_then(|()| o.registre.ecrire(&Preuve { attente: Some((nom, id)), ..preuve.clone() })) {
-                supprimer_neuf(&p, id);
+            // Noté avant la copie (en préparation : jamais mis en place), puis en attente avant de toucher à l'ancien dossier
+            let mut bilan = BilanReprise::default();
+            let attendue = Attente { nom: nom.clone(), id, ancien: a_ecarter.clone() };
+            let pret = o.registre.ecrire(&Preuve { attente: None, preparation: Some((nom, id)), ..preuve.clone() })
+                .and_then(|()| {
+                    let copie = if reprise { recopier(racine, racine, &p, o, 0, &mut bilan) } else { Ok(()) };
+                    o.echecs_copie.store(if copie.is_ok() { 0 } else { o.echecs_copie.load(Ordering::SeqCst).saturating_add(1) }, Ordering::SeqCst);
+                    copie
+                })
+                .and_then(|()| o.registre.ecrire(&Preuve { attente: Some(attendue.clone()), preparation: None, ..preuve.clone() }));
+            if let Err(e) = pret {
+                if retirer_neuf(&p, id, o) {
+                    // Au mieux : sinon retiré du registre au prochain essai (dossier absent)
+                    let _ = o.registre.ecrire(&Preuve { attente: None, preparation: None, ..preuve.clone() });
+                }
                 return Err(e);
             }
             let a_dire = reprise.then(|| texte_reprise(&bilan));
-            *o.prete.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, a_dire.clone()));
-            (p, id, a_dire)
+            *o.prete.lock().unwrap_or_else(|e| e.into_inner()) = Some(Prete { id, reprise, a_dire: a_dire.clone(), droits: bilan.droits.clone() });
+            (attendue, a_dire, bilan.droits)
         }
     };
     if etat != EtatRacine::Absente {
-        let ecarte = ecarter_racine(racine)?;
+        let nom = a_ecarter.map(|(n, _)| n).unwrap_or_else(|| nom_ecarte(&commun::maintenant(), &commun::nouvel_id()));
+        let vers = ecarter_racine(racine, &nom)?;
         messages.push(match &a_dire {
-            Some(d) => format!("dossier de données remplacé par un dossier créé par le service : {d} ; ancien dossier gardé dans {}", ecarte.display()),
+            Some(d) => format!("dossier de données remplacé par un dossier créé par le service : {d} ; ancien dossier gardé dans {}", vers.display()),
             None => format!("le dossier de données en place n'avait pas été créé par le service (ou ses droits avaient changé) : écarté vers {}, \
-                rien n'en est repris (configuration, secrets et historique à refaire)", ecarte.display()),
+                rien n'en est repris (configuration, secrets et historique à refaire)", vers.display()),
         });
     } else if let Some(d) = &a_dire {
         messages.push(format!("dossier de données créé par le service : {d}"));
     }
     (o.avant_mise_en_place)();
-    mettre_en_place(&neuf, id, racine)?;
-    o.registre.ecrire(&Preuve { enregistree: true, identite: Some(id), attente: None })?;
+    mettre_en_place(&racine.with_file_name(&attendue.nom), attendue.id, racine)?;
+    o.registre.ecrire(&Preuve { enregistree: true, identite: Some(attendue.id), attente: None, preparation: None })?;
     *o.prete.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    Ok(id)
+    // Accès en lecture d'autres comptes sur les éléments aux droits propres : seulement maintenant, par le handle
+    for (rel, dacl) in &droits {
+        let r = crate::natif::ouvrir_verifie(&racine.join(rel), ACCES_RACINE, 0x7, true).map_err(|e| e.to_string())
+            .and_then(|f| crate::natif::poser_droits_handle(&f, dacl));
+        if let Err(e) = r {
+            messages.push(format!("accès en lecture d'autres comptes non rendu sur {} ({e})", rel.display()));
+        }
+    }
+    Ok(attendue.id)
 }
 
 fn texte_reprise(b: &BilanReprise) -> String {
@@ -1039,7 +1327,26 @@ pub fn demander_arret() {
     ARRET.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// Décision pure : délai avant le prochain essai de prise de la racine. Court la première minute (pendant une mise à jour,
+/// Échecs de copie à la suite (service)
+static ECHECS_COPIE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Décision pure : délai après `n` échecs de copie à la suite (chaque essai relit et recopie tout) ; None : aucun échec
+pub fn delai_apres_copie(n: u32) -> Option<Duration> {
+    match n {
+        0 => None,
+        1 => Some(Duration::from_secs(10)),
+        2 => Some(Duration::from_secs(30)),
+        3 => Some(Duration::from_secs(60)),
+        _ => Some(Duration::from_secs(300)),
+    }
+}
+
+/// Délai avant le prochain essai de prise de la racine
+pub fn delai_avant_essai(essais: u32) -> Duration {
+    delai_apres_copie(ECHECS_COPIE.load(std::sync::atomic::Ordering::SeqCst)).unwrap_or_else(|| delai_essai(essais))
+}
+
+/// Décision pure : délai avant le prochain essai de prise de la racine, hors échec de copie. Court la première minute (pendant une mise à jour,
 /// Windows Installer tient son journal ouvert dans l'ancien dossier quelques secondes), puis chaque minute
 pub fn delai_essai(essais: u32) -> Duration {
     Duration::from_secs(if essais < 30 { 2 } else { 60 })
@@ -1050,6 +1357,9 @@ pub fn reprise_a_prevoir() -> bool {
     crate::natif::est_systeme() && fs::symlink_metadata(commun::dossier()).is_ok() && CleMachine.lire().is_ok_and(|p| !p.enregistree)
 }
 
+/// Taille lue au plus de etat.json et du marqueur d'une version précédente
+const TAILLE_PREUVE_ANCIENNE: u64 = 64 * 1024 * 1024;
+
 /// Prise de la racine en service, puis droits posés et relus par son handle : plus personne d'autre ne peut y créer quoi
 /// que ce soit. Err : racine non sûre, rien ne doit être écrit dessous
 fn prendre_racine(racine: &Path, messages: &mut Vec<String>) -> Result<(), String> {
@@ -1058,10 +1368,13 @@ fn prendre_racine(racine: &Path, messages: &mut Vec<String>) -> Result<(), Strin
         sddl: SDDL_DOSSIER,
         conforme: &racine_conforme,
         proprietaire_ok: &proprietaire_acceptable,
-        ancienne_version: &|r| !premiere_prise_en_charge(lire_marqueur(r), commun::lire_fichier_proprietaire(&r.join("etat.json")).is_some()),
+        ancienne_version: &|r| deja_prise_en_charge(r, &|p| commun::lire_controle_avec(p, true, false, false, TAILLE_PREUVE_ANCIENNE, &proprietaire_acceptable)),
         prete: &ATTENTE_PRETE,
         avant_mise_en_place: &|| {},
         arret: &|| ARRET.load(std::sync::atomic::Ordering::SeqCst),
+        libre: &crate::natif::espace_libre,
+        dire: &|m| crate::natif::journal_evenements(&format!("deR4Tizer : protection des données : {m}"), false),
+        echecs_copie: &ECHECS_COPIE,
     };
     let id = prendre_racine_avec(racine, &outils, messages)?;
     *RACINE_PRISE.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
@@ -1182,6 +1495,10 @@ fn imposer(racine: &Path, messages: &mut Vec<String>) -> Result<(), String> {
     if ecartes.iter().any(|e| e.contains("IMPOSSIBLE")) {
         return Err("un élément d'un autre propriétaire n'a pas pu être écarté".into());
     }
+    // Dossier « maj » : le script de mise à jour y écrit son compte rendu d'échec, même si la racine vient d'être créée
+    if let Err(e) = commun::creer_dossiers(racine.join("maj")) {
+        messages.push(format!("dossier maj non créé ({e})"));
+    }
     // Après le tri : plus rien à sa place n'empêche de l'écrire
     if lire_marqueur(racine) != Some(true) {
         ecrire_marqueur(true).map_err(|e| format!("marqueur de prise en charge non écrit ({e})"))?;
@@ -1233,12 +1550,13 @@ pub fn vider_racine() -> Result<(String, bool), String> {
     if !proprietaire_acceptable(&s.proprietaire) {
         return Err(format!("{} appartient à {} : contenu laissé (le service le mettra de côté)", racine.display(), s.proprietaire));
     }
-    // Dossier neuf d'une mise à niveau interrompue : il contient une copie des données, il part avec elles
-    if let Some((nom, id)) = preuve.attente.as_ref().filter(|(_, id)| Some(*id) != identite) {
-        supprimer_neuf(&racine.with_file_name(nom), *id);
-    }
-    if absente || (preuve.attente.is_some() && racine_reconnue(&preuve, identite)) {
-        CleMachine.ecrire(&Preuve { enregistree: true, identite, attente: None })?;
+    // Dossiers neufs d'une mise à niveau interrompue : ils contiennent une copie des données, ils partent avec elles
+    let neufs = preuve.attente.iter().map(|a| (&a.nom, a.id)).chain(preuve.preparation.iter().map(|(n, i)| (n, *i)));
+    let neufs_restes: Vec<String> = neufs.filter(|(_, id)| Some(*id) != identite)
+        .filter_map(|(nom, id)| supprimer_neuf(&racine.with_file_name(nom), id).err()).collect();
+    let reconnue = absente || racine_reconnue(&preuve, identite);
+    if reconnue && neufs_restes.is_empty() && (absente || preuve.attente.is_some() || preuve.preparation.is_some()) {
+        CleMachine.ecrire(&Preuve { enregistree: true, identite, ..Preuve::default() })?;
     }
     // Droits de la racine gardée, par le handle : SYSTEM et administrateurs seulement
     crate::natif::poser_droits_handle(&f, SDDL_DOSSIER).map_err(|e| format!("droits de la racine gardée refusés ({e})"))?;
@@ -1260,7 +1578,11 @@ pub fn vider_racine() -> Result<(String, bool), String> {
     if !restes.is_empty() {
         return Err(format!("suppression du contenu de {} incomplète : {}", racine.display(), restes.into_iter().take(10).collect::<Vec<_>>().join(" ; ")));
     }
-    Ok((texte_desinstallation(&racine.display().to_string(), &garde), garde != Ok(QuarantaineGardee::default())))
+    let mut texte = texte_desinstallation(&racine.display().to_string(), &garde);
+    for n in &neufs_restes {
+        texte.push_str(&format!(" ; ATTENTION : {n}"));
+    }
+    Ok((texte, garde != Ok(QuarantaineGardee::default()) || !neufs_restes.is_empty()))
 }
 
 /// Décision pure (audit du 2026-11-23, A-4-3) : élément gardé à la désinstallation réservé à SYSTEM et aux

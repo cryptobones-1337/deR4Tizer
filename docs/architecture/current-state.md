@@ -52,7 +52,7 @@ start and last window, with the breakdown by duration class. Precondition for an
 
 Owner Administrators, inheritance cut; SYSTEM and Administrators with full control; authorized accounts with
 read access. Created by the service; proof of creation (volume and FILE_ID) in `HKLM\SOFTWARE\deR4Tizer`, values `Racine`
-and, while a new folder is being put in place, `RacineEnAttente` (`protection.rs`, `prendre_racine_avec`). A folder that is
+and, during a replacement, `RacineEnPreparation` (copy in progress) then `RacineEnAttente` (ready) (`protection.rs`, `prendre_racine_avec`). A folder that is
 not the one recorded, or whose rights changed, is renamed `deR4Tizer.ecarte-*` next to it. Main content:
 
 | Item | Role |

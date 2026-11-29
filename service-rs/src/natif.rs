@@ -551,6 +551,17 @@ pub fn identite_fichier(chemin: &str) -> Option<IdentiteFichier> {
     identite_par_handle(&ouvrir_identite(chemin).ok()?)
 }
 
+/// Volume et FILE_ID d'un élément ouvert (lecture d'attributs suffit), sans rien lire d'autre
+pub fn volume_et_id(f: &std::fs::File) -> Option<(u64, [u8; 16])> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Storage::FileSystem::{FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO};
+    let mut id = FILE_ID_INFO::default();
+    unsafe {
+        GetFileInformationByHandleEx(HANDLE(f.as_raw_handle()), FileIdInfo, &mut id as *mut _ as *mut c_void, std::mem::size_of::<FILE_ID_INFO>() as u32).ok()?;
+    }
+    Some((id.VolumeSerialNumber, id.FileId.Identifier))
+}
+
 /// Identité lue sur un handle déjà ouvert (lecture d'attributs suffit)
 pub fn identite_par_handle(f: &std::fs::File) -> Option<IdentiteFichier> {
     use std::os::windows::io::AsRawHandle;
@@ -1786,6 +1797,56 @@ pub fn ouvrir_verifie(chemin: &std::path::Path, acces: u32, partage: u32, dossie
         return Err(ErreurOuverture::Detourne(reel));
     }
     Ok(f)
+}
+
+/// Ouvre un fichier ou un dossier pour lire ses droits et attributs seulement, sans suivre de lien, chemin final vérifié. Si
+/// ses droits le refusent, nouvel essai avec le privilège de sauvegarde, sur ce fil et pour cette seule ouverture : le
+/// contenu n'est jamais lu avec lui
+pub fn ouvrir_droits(chemin: &std::path::Path) -> Result<std::fs::File, ErreurOuverture> {
+    // READ_CONTROL, FILE_READ_ATTRIBUTES ; sémantique de sauvegarde (dossiers, et pour que le privilège agisse)
+    let ouvrir = || ouvrir_verifie(chemin, 0x0002_0080, 0x7, true);
+    match ouvrir() {
+        Err(ErreurOuverture::Autre(e)) => match avec_privilege("SeBackupPrivilege", ouvrir) {
+            Ok(r) => r,
+            Err(_) => Err(ErreurOuverture::Autre(e)),
+        },
+        r => r,
+    }
+}
+
+/// Échec de réouverture du contenu
+#[derive(Debug, Clone, PartialEq)]
+pub enum ErreurContenu {
+    /// Tenu ouvert sans partage par un autre programme (passager)
+    Tenu(String),
+    Autre(String),
+}
+
+/// Erreur passagère : violation de partage (32) ou de verrou (33)
+pub fn erreur_passagere(code: Option<i32>) -> bool {
+    matches!(code, Some(32) | Some(33))
+}
+
+/// Rouvre en lecture le contenu de l'objet déjà ouvert (ReOpenFile : le même objet, sans repasser par son chemin), sans
+/// privilège
+pub fn rouvrir_contenu(f: &std::fs::File) -> Result<std::fs::File, ErreurContenu> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, GENERIC_READ};
+    use windows::Win32::Storage::FileSystem::{ReOpenFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE};
+    match unsafe { ReOpenFile(HANDLE(f.as_raw_handle()), GENERIC_READ.0, FILE_SHARE_MODE(0x7), FILE_FLAGS_AND_ATTRIBUTES(0)) } {
+        Ok(h) => Ok(unsafe { std::fs::File::from_raw_handle(h.0 as _) }),
+        Err(e) if e.code() == ERROR_SHARING_VIOLATION.to_hresult() || e.code() == ERROR_LOCK_VIOLATION.to_hresult() => Err(ErreurContenu::Tenu(e.to_string())),
+        Err(e) => Err(ErreurContenu::Autre(e.to_string())),
+    }
+}
+
+/// Octets libres pour ce compte sur le volume du dossier
+pub fn espace_libre(dossier: &std::path::Path) -> Option<u64> {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let n = large(&dossier.to_string_lossy());
+    let mut libre = 0u64;
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(n.as_ptr()), Some(&mut libre), None, None) }.ok()?;
+    Some(libre)
 }
 
 /// Crée un fichier qui n'existe pas encore, sans suivre de lien, et vérifie son chemin final réel ; s'il ne
