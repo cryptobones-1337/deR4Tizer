@@ -520,7 +520,8 @@ fn prc_002_copie_renommee_par_nom_origine() {
 }
 
 /// D-12 : PowerShell lancé par son vrai programme, avec une ligne de commande dont le premier mot est choisi par
-/// l'attaquant (CreateProcess) ou le nom court 8.3 : l'image du processus suffit, sans nom d'origine (4688, WMI)
+/// l'attaquant (CreateProcess) : l'image du processus suffit, sans nom d'origine (4688, WMI). Ligne au nom court 8.3 :
+/// seulement si Windows écrit le nom long dans l'image (non vérifié, essai en VM) ; le code ne développe pas le nom court
 #[test]
 fn prc_002_image_du_processus() {
     use crate::processus::{alerte_processus, info_depuis_4688, lire_4688, InfoProcessus};
@@ -712,7 +713,15 @@ fn prc_005_alias_powershell() {
                   "powershell -c \"gcim CLI | % { rcim -InputObject $_ }\"", "powershell -c \"gcim CLI | foreach {$_ | rcim}\"",
                   "powershell -c \"gcim CLI | rcim;exit\"", "powershell -c \"$s = gwmi CLI; $s | rwmi\"",
                   "powershell -c \"gwmi CLI | ForEach-Object Delete\"", "powershell -c \"gwmi CLI | foreach -MemberName Delete\"",
-                  "powershell -c \"gwmi CLI | % 'Delete'\"", "powershell -c \"& {gwmi CLI | % Delete}\""] {
+                  "powershell -c \"gwmi CLI | % 'Delete'\"", "powershell -c \"& {gwmi CLI | % Delete}\"",
+                  // Relecture : redirection, commentaire, affectation, opérateurs d'appel, paramètre collé
+                  "powershell -c \"gcim CLI | rcim>$null\"", "powershell -c \"gcim CLI | rcim<#x#>\"", "powershell -c \"gwmi CLI | % Delete>$null\"",
+                  "powershell -c \"gcim CLI | % {$r=rcim $_}\"", "powershell -c \"gcim CLI | & 'rcim'\"", "powershell -c \"gcim CLI | &('rcim')\"",
+                  "powershell -c \"gcim CLI | . rcim\"", "powershell -c \"gwmi CLI | % -MemberName:Delete\"",
+                  // Sauts de ligne dans la commande (PRC-005 depuis PowerShell seulement)
+                  "powershell -c \"gcim CLI |\n rcim\"", "powershell -c \"gcim CLI |\r\n rcim\"", "powershell -c \"$s = gcim CLI\nrcim -InputObject $s\"",
+                  "powershell -c \"$s = gcim CLI\r\nrcim -InputObject $s\"", "powershell -c \"gwmi CLI |\r\n % Delete\"",
+                  "powershell -c \"gwmi CLI |\n Remove-WmiObject\"", "powershell -c \"gwmi CLI |\r\n % { $_.Delete() }\""] {
         let l = ligne.replace("CLI", "Win32_ShadowCopy");
         assert_eq!(regle_processus(POWERSHELL, Some(&l), Some(EXPLORATEUR)), regle_et_niveau("PRC-005", "Critique"), "{l}");
         assert_eq!(regle_processus(r"C:\Program Files\PowerShell\7\pwsh.exe", Some(&l), Some(EXPLORATEUR)), regle_et_niveau("PRC-005", "Critique"), "{l}");
@@ -731,7 +740,10 @@ fn prc_005_alias_powershell_negatif() {
                   "powershell -c \"gcim CLI | ? { $_.Name -ne 'delete' }\"", "powershell -c \"gcim CLI | % DeleteDate\"",
                   "powershell -c \"gcim CLI | rcimlog\"", "powershell -c \"gcim CLI | select @{n='x';e={'delete'}}\"",
                   "powershell -c \"gcim Win32_Process -Filter 'ProcessId=4242' | rcim\"", "powershell -c \"gwmi Win32_Share | % Delete\"",
-                  "powershell -c \"Get-Help rcim; gcim CLI\""] {
+                  "powershell -c \"Get-Help rcim; gcim CLI\"", "powershell -c \"gcim CLI | select @{n='rcim';e={'rwmi'}}\"",
+                  "powershell -c \"gcim CLI | ? Name -eq 'rcim'\"", "powershell -c \"gcim CLI | Out-File rcim.txt\"",
+                  "powershell -c \"gcim CLI | Out-File .\\notes.rcim\"", "powershell -c \"gcim CLI | % -MemberName:DeleteDate\"",
+                  "powershell -c \"gcim CLI |\r\n select ID\"", "powershell -c \"$s = gcim CLI\nrcimlog $s\""] {
         let l = ligne.replace("CLI", "Win32_ShadowCopy");
         assert_eq!(regle_processus(POWERSHELL, Some(&l), Some(EXPLORATEUR)), None, "{l}");
     }
