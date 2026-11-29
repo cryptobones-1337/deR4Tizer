@@ -955,7 +955,7 @@ pub fn chemin_final_a_isoler(chemin: &str) -> Result<String, String> {
         natif::ErreurOuverture::Absent => "Refusé : programme introuvable.".to_string(),
         natif::ErreurOuverture::Lien => "Refusé : le chemin est un lien (jonction ou lien symbolique).".to_string(),
         natif::ErreurOuverture::Detourne(p) => format!("Refusé : un dossier du chemin est un lien ({p}) ; donnez le chemin réel du programme."),
-        natif::ErreurOuverture::Autre(r) if r.starts_with("dossier absent") => "Refusé : programme introuvable.".to_string(),
+        natif::ErreurOuverture::DossierAbsent(_) => "Refusé : programme introuvable.".to_string(),
         natif::ErreurOuverture::Autre(r) => format!("Refusé : programme illisible ({r})."),
     })?;
     let reel = natif::chemin_final(&f).map_err(|e| format!("Refusé : chemin final illisible ({e})."))?;

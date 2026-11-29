@@ -466,10 +466,25 @@ fn ouvrir_identite(chemin: &str) -> Result<std::fs::File, ErreurOuverture> {
     ouvrir_sans_traverser_lien(std::path::Path::new(chemin), 0x80)
 }
 
-/// Le fichier est-il là, sans qu'aucun lien du chemin soit suivi (D-5) ? Un chemin qui passe par un lien compte comme
-/// présent : la lecture qui suit le refuse (lecture_fichier) et le rend non signé
-pub fn present_sans_lien(chemin: &str) -> bool {
-    matches!(ouvrir_identite(chemin), Ok(_) | Err(ErreurOuverture::Lien) | Err(ErreurOuverture::Detourne(_)))
+/// Ce qui se trouve à un chemin, sans qu'aucun lien soit suivi (D-5)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presence {
+    Fichier,
+    /// Le chemin passe par un lien (jonction, lien symbolique) : jamais suivi
+    Lien,
+    /// Fichier ou dossier du chemin introuvable : rien à lancer
+    Absent,
+    /// Dossier, accès refusé, partage refusé, autre erreur : jamais pris pour absent
+    Autre,
+}
+
+pub fn presence(chemin: &str) -> Presence {
+    match ouvrir_identite(chemin) {
+        Ok(_) => Presence::Fichier,
+        Err(ErreurOuverture::Lien) | Err(ErreurOuverture::Detourne(_)) => Presence::Lien,
+        Err(ErreurOuverture::Absent) | Err(ErreurOuverture::DossierAbsent(_)) => Presence::Absent,
+        Err(ErreurOuverture::Autre(_)) => Presence::Autre,
+    }
 }
 
 /// Lecture d'un fichier à échéance. Un chemin que le service ne doit pas ouvrir (lisible_en_systeme) ou qui passe par un
@@ -1474,6 +1489,8 @@ pub enum ErreurOuverture {
     Lien,
     /// Le chemin final réel n'est pas le chemin demandé (lien ou jonction plus haut dans le chemin)
     Detourne(String),
+    /// Un dossier du chemin n'existe pas (descente élément par élément)
+    DossierAbsent(String),
     Autre(String),
 }
 
@@ -1481,6 +1498,7 @@ impl std::fmt::Display for ErreurOuverture {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             ErreurOuverture::Absent => write!(f, "introuvable"),
+            ErreurOuverture::DossierAbsent(d) => write!(f, "dossier absent : {d}"),
             ErreurOuverture::Lien => write!(f, "le chemin est un lien"),
             ErreurOuverture::Detourne(r) => write!(f, "le chemin mène ailleurs ({r})"),
             ErreurOuverture::Autre(e) => write!(f, "{e}"),
@@ -1582,7 +1600,7 @@ pub fn element_descente(attributs: u32, etiquette: u32, dernier: bool) -> Elemen
 /// n'est jamais repassé à Windows en entier : un dossier remplacé par un lien après coup n'est ni traversé ni lu à sa
 /// place (audit de #119, S119-01, course entre la lecture des dossiers et l'ouverture). `Detourne` : premier dossier
 /// qui est un lien (bit 29) ; `Lien` : le fichier lui-même est un point d'analyse ; `Absent` : le fichier seul manque ;
-/// un dossier absent est `Autre`. Lecteur local à lettre seulement (pas de partage contacté)
+/// un dossier absent est `DossierAbsent`. Lecteur local à lettre seulement (pas de partage contacté)
 pub fn ouvrir_sans_traverser_lien(chemin: &std::path::Path, acces: u32) -> Result<std::fs::File, ErreurOuverture> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
@@ -1651,7 +1669,7 @@ pub fn ouvrir_sans_traverser_lien(chemin: &std::path::Path, acces: u32) -> Resul
         let s = statut.0 as u32;
         // STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND
         if s == 0xC000_0034 || s == 0xC000_003A {
-            return Err(if dernier { ErreurOuverture::Absent } else { ErreurOuverture::Autre(format!("dossier absent : {}", vu.display())) });
+            return Err(if dernier { ErreurOuverture::Absent } else { ErreurOuverture::DossierAbsent(vu.to_string_lossy().to_string()) });
         }
         if statut.0 < 0 {
             return Err(ErreurOuverture::Autre(format!("{} : NTSTATUS {s:#x}", vu.display())));
