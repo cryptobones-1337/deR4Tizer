@@ -393,8 +393,8 @@ pub fn serialiser_pol(entrees: &[EntreePol]) -> Vec<u8> {
 }
 
 /// Décision pure : ajoute ou remplace des entrées, retire celles demandées, conserve toutes les autres. Une entrée
-/// à retirer n'est retirée que si elle vaut encore la valeur posée (même type, mêmes données) ; changée depuis par
-/// un tiers, elle est gardée et rendue dans la seconde liste (audit du 2026-11-23, A-2-3)
+/// à retirer n'est retirée que si elle vaut encore la valeur posée (même type, mêmes données), par l'une quelconque des
+/// règles annulées qui la partagent (N-2) ; changée depuis par un tiers, elle est gardée et rendue dans la seconde liste (audit du 2026-11-23, A-2-3)
 pub fn fusionner_pol(entrees: Vec<EntreePol>, ajouts: &[EntreePol], retraits: &[EntreePol]) -> (Vec<EntreePol>, Vec<EntreePol>) {
     let mut gardees = Vec::new();
     let mut resultat: Vec<EntreePol> = entrees
@@ -403,14 +403,16 @@ pub fn fusionner_pol(entrees: Vec<EntreePol>, ajouts: &[EntreePol], retraits: &[
             if ajouts.iter().any(|a| a.meme_valeur(e)) {
                 return false;
             }
-            match retraits.iter().find(|r| r.meme_valeur(e)) {
-                Some(r) if r.type_ == e.type_ && r.donnees == e.donnees => false,
-                Some(_) => {
-                    gardees.push(e.clone());
-                    true
-                }
-                None => true,
+            // Plusieurs retraits pour la même valeur (deux règles annulées ensemble) : un seul qui vaut l'entrée suffit
+            let mut vises = retraits.iter().filter(|r| r.meme_valeur(e)).peekable();
+            if vises.peek().is_none() {
+                return true;
             }
+            if vises.any(|r| r.type_ == e.type_ && r.donnees == e.donnees) {
+                return false;
+            }
+            gardees.push(e.clone());
+            true
         })
         .collect();
     resultat.extend(ajouts.iter().cloned());
