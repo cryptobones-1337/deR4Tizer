@@ -6615,9 +6615,12 @@ fn phase3_evenement_siem_modele_et_regle() {
     assert_eq!(e.regle, "DEF-005");
     let ancienne: Evenement = serde_json::from_str(r#"{"Heure":"2026-10-20 10:00:00","Source":"alerte","Type":"detection","Niveau":"Info","Message":"m"}"#).unwrap();
     assert!(ancienne.modele == 0 && ancienne.regle.is_empty());
+    // Posé par `preparer`, par lequel passe `enregistrer` : comportement, puis contrôle de ce passage
+    assert!(crate::commun::MODELE_ALERTE != 0);
+    assert_eq!(crate::siem::preparer(ancienne).modele, crate::commun::MODELE_ALERTE, "modèle non posé à l'enregistrement");
     let s = include_str!("siem.rs");
     let d = s.find("pub fn enregistrer(").unwrap();
-    assert!(s[d..d + 300].contains("e.modele = commun::MODELE_ALERTE;"), "modèle non posé à l'enregistrement");
+    assert!(s[d..].split("\n}").next().unwrap_or("").contains("preparer(e)"), "enregistrer ne passe plus par preparer");
 }
 
 /// Phase 3.3 : une collecte active muette plus de trois intervalles devient indisponible ; une source à événements
