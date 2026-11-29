@@ -88,7 +88,10 @@ Reading a followed log:
   still present; if the bookmark is refused, the window falls back to a query on the range of numbers. That range query
   scans the whole log every time (measured on a 20 MB log: as slow as a full scan; seen on v4.4 on the maintainer's
   machine, where the Security log set to 1 GB by the baseline was full: read timeouts at every round, collection
-  "Indisponible" for days). The gain on a full 1 GB Security log is extrapolated, not yet measured;
+  "Indisponible" for days). Measured in the test VM on 2026-11-29
+  (full 1 GB log, 45 minutes per version, 90 readings of the collection state): signed v4.4 88 unavailable and 2
+  partial; CI build of main 8816670 90 active, SAN-001 not raised. Not covered: a log that fills during the measurement,
+  heavy process auditing, a real computer, the content of the events read;
 - disabled log (still readable, but Windows no longer writes to it): "Indisponible", one line in `journal.txt`; the
   DNS-Client log is re-enabled (one attempt per episode, D4), the others are only reported; a log switched off
   by the service itself (baseline rollback, requested by the administrator) is left off and recorded
@@ -450,7 +453,7 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   dash, payload in quotes), `iwr … -OutFile`, `Start-BitsTransfer`, renamed copy of powershell.exe
   when Sysmon gives the original name of the file (OriginalFileName field of event 1, read from the version
   resource of the program: `PowerShell.EXE`, `pwsh.dll`).
-- **Fixed false negative** (finding D-12, unit tests added, CI pending, to be tried in a VM): the real powershell.exe,
+- **Fixed false negative** (finding D-12, unit tests green in CI, PR #340, to be tried in a VM): the real powershell.exe,
   pwsh.exe or powershell_ise.exe launched with a command line that does not name it (first word chosen by the caller of
   CreateProcess, `x -enc …`): the file name of the process image is enough, from the 4688, WMI or Sysmon. To be tried in
   a VM: the content of the CommandLine field of a real 4688 in this case, and a launch by the 8.3 short name
@@ -582,7 +585,7 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   `vssadmin resize shadowstorage … /maxsize=401MB` (a size below 1,000 MB erases the snapshots),
   `wbadmin delete backup`, `bcdedit /set … bootstatuspolicy ignoreallfailures`, `diskshadow` whose line says
   `delete shadows` (including a script written then passed by `/s` in the same line).
-- **Fixed false negative** (finding D-16, unit tests added, CI pending, to be tried in a VM): `gcim Win32_ShadowCopy | rcim`,
+- **Fixed false negative** (finding D-16, unit tests green in CI, PR #340, to be tried in a VM): `gcim Win32_ShadowCopy | rcim`,
   `gwmi Win32_ShadowCopy | rwmi`, `… | % Delete`, `… | ForEach-Object -MemberName Delete`, and a line break between the
   class and the deletion (aliases not checked on a machine).
 - **Known false negatives**: PowerShell forms where the deletion comes before the class name
