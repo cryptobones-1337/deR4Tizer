@@ -965,6 +965,156 @@ fn journal_rotation_cinq_generations() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// Ouvre `f` en lecture avec ce partage seulement (1 lecture, 2 écriture, 4 suppression), comme un compte lecteur
+fn tenir(f: &std::path::Path, partage: u32) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).share_mode(partage).open(f).unwrap()
+}
+
+/// Audit du 2026-11-29, D-7 : journal.txt tenu ouvert sans partage de suppression ; la rotation refusée ne touche à aucune
+/// génération (le décalage était fait avant le renommage : quatre générations sur cinq détruites en quelques lignes)
+#[test]
+fn journal_rotation_refusee_garde_les_generations() {
+    use crate::commun::tourner_journal;
+    let d = dossier_test("journal-tenu");
+    let journal = d.join("journal.txt");
+    let lire = |n: usize| std::fs::read_to_string(d.join(format!("journal.{n}.txt"))).unwrap_or_default();
+    std::fs::write(&journal, "courant").unwrap();
+    for g in 1..=5 {
+        std::fs::write(d.join(format!("journal.{g}.txt")), format!("generation {g}")).unwrap();
+    }
+    let verrou = tenir(&journal, 0x3);
+    assert!(std::fs::rename(&journal, d.join("essai.txt")).is_err(), "témoin : le renommage est refusé tant que le fichier est tenu");
+    for n in 1..=6 {
+        assert!(tourner_journal(&d).is_none(), "appel {n}");
+        for g in 1..=5 {
+            assert_eq!(lire(g), format!("generation {g}"), "appel {n}");
+        }
+    }
+    assert_eq!(std::fs::read_to_string(&journal).unwrap(), "courant");
+    // Témoin : relâché, la rotation se fait, la plus ancienne seule est remplacée
+    drop(verrou);
+    assert!(tourner_journal(&d).is_some());
+    assert_eq!((lire(1), lire(2), lire(5)), ("courant".into(), "generation 1".into(), "generation 4".into()));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// D-7, même défaut par une autre génération tenue (chacune à son tour) : seule la plus ancienne est remplacée, même si la
+/// rotation est rappelée plusieurs fois ; le journal courant attend (journal.0.txt) et la rotation se termine une fois le
+/// fichier relâché
+#[test]
+fn journal_rotation_generation_tenue() {
+    use crate::commun::tourner_journal;
+    for tenue in 1..=5 {
+        let d = dossier_test(&format!("journal-generation-tenue-{tenue}"));
+        let journal = d.join("journal.txt");
+        let lire = |n: usize| std::fs::read_to_string(d.join(format!("journal.{n}.txt"))).unwrap_or_default();
+        std::fs::write(&journal, "nouveau 1").unwrap();
+        for g in 1..=5 {
+            std::fs::write(d.join(format!("journal.{g}.txt")), format!("generation {g}")).unwrap();
+        }
+        let verrou = tenir(&d.join(format!("journal.{tenue}.txt")), 0x3);
+        for n in 2..=6 {
+            assert!(tourner_journal(&d).is_none(), "journal.{tenue} tenu, appel {n}");
+            let gardees: Vec<String> = (0..=5).map(lire).collect();
+            for g in 1..=4 {
+                assert!(gardees.contains(&format!("generation {g}")), "journal.{tenue} tenu, appel {n} : generation {g} perdue, {gardees:?}");
+            }
+            if !journal.exists() {
+                std::fs::write(&journal, format!("nouveau {n}")).unwrap();
+            }
+        }
+        drop(verrou);
+        assert!(tourner_journal(&d).is_some(), "journal.{tenue} relâché : rotation en attente terminée");
+        let apres: Vec<String> = (1..=5).map(lire).collect();
+        assert_eq!(apres, ["nouveau 1", "generation 1", "generation 2", "generation 3", "generation 4"], "journal.{tenue}");
+        assert_eq!(std::fs::read_to_string(&journal).unwrap(), "nouveau 2", "rien de perdu dans le journal courant");
+        assert!(tourner_journal(&d).is_some());
+        assert_eq!((lire(1), lire(2)), ("nouveau 2".into(), "nouveau 1".into()));
+        assert!(!d.join("journal.0.txt").exists(), "plus rien en attente");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+/// D-7 : rotation refusée, journal.txt ne dépasse pas son plafond ; la ligne est rendue en échec (donc dite ailleurs), et
+/// l'écriture reprend, avec la ligne de rattrapage et celle de la rotation, quand le fichier est relâché
+#[test]
+fn journal_plafond_quand_la_rotation_echoue() {
+    use crate::commun::{ecrire_ligne, EtatJournal, PLAFOND_JOURNAL, TAILLE_JOURNAL};
+    let d = dossier_test("journal-plafond");
+    let journal = d.join("journal.txt");
+    let taille = || std::fs::metadata(&journal).unwrap().len();
+    let f = std::fs::File::create(&journal).unwrap();
+    f.set_len(TAILLE_JOURNAL + 1).unwrap();
+    let verrou = tenir(&journal, 0x3);
+    let mut etat = EtatJournal::default();
+    // Témoin : sous le plafond, rotation refusée, la ligne est écrite
+    assert!(ecrire_ligne(&d, "sous le plafond", &mut etat).is_ok());
+    assert!(taille() > TAILLE_JOURNAL + 1 && etat.non_ecrites == 0);
+    f.set_len(PLAFOND_JOURNAL).unwrap();
+    assert!(ecrire_ligne(&d, "au plafond", &mut etat).is_err(), "au plafond : pas écrite");
+    assert_eq!((taille(), etat.non_ecrites), (PLAFOND_JOURNAL, 1));
+    drop(verrou);
+    drop(f);
+    assert!(ecrire_ligne(&d, "apres le verrou", &mut etat).is_ok());
+    let texte = std::fs::read_to_string(&journal).unwrap();
+    assert!(texte.contains("journal : rotation") && texte.contains("1 ligne(s) non écrite(s)") && texte.contains("apres le verrou"), "{texte}");
+    assert!(texte.len() < 2000 && etat.non_ecrites == 0 && etat.rotation.is_none());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Audit du 2026-11-29, D-22 : journal.txt tenu ouvert sans partage d'écriture ; chaque ligne non écrite est rendue en échec et
+/// comptée, et le retour est dit dans le journal
+#[test]
+fn journal_lignes_non_ecrites_comptees() {
+    use crate::commun::{ecrire_ligne, EtatJournal};
+    let d = dossier_test("journal-muet");
+    let journal = d.join("journal.txt");
+    let mut etat = EtatJournal::default();
+    // Témoin : sans verrou, la ligne est écrite et rien n'est compté
+    assert!(ecrire_ligne(&d, "avant", &mut etat).is_ok());
+    assert!(etat.non_ecrites == 0 && std::fs::read_to_string(&journal).unwrap().ends_with("  avant\r\n"));
+    let verrou = tenir(&journal, 0x1);
+    for n in 1..=2 {
+        let r = ecrire_ligne(&d, "pendant", &mut etat);
+        assert!(r.as_ref().is_err_and(|e| !e.is_empty()), "{r:?}");
+        assert_eq!(etat.non_ecrites, n);
+    }
+    drop(verrou);
+    assert!(ecrire_ligne(&d, "apres", &mut etat).is_ok());
+    assert!(ecrire_ligne(&d, "ensuite", &mut etat).is_ok());
+    let texte = std::fs::read_to_string(&journal).unwrap();
+    let lignes: Vec<&str> = texte.lines().collect();
+    assert_eq!(lignes.len(), 4, "{texte}");
+    assert!(lignes[0].ends_with("  avant") && lignes[2].ends_with("  apres") && lignes[3].ends_with("  ensuite"), "{texte}");
+    assert!(lignes[1].contains("2 ligne(s) non écrite(s)"), "{texte}");
+    assert_eq!(etat.non_ecrites, 0);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// D-22 : constat à la première ligne non écrite, puis à une hausse une fois par 24 h au plus ; la ligne va au journal
+/// d'événements de Windows (en service), le compteur au fil « sante »
+#[test]
+fn sante_journal_du_service_incomplet() {
+    let mut s = crate::sante::Sante::default();
+    let t0 = 1_000_000;
+    assert!(s.observer_journal(0, t0).is_none(), "rien de perdu : rien");
+    let a = s.observer_journal(1, t0).expect("première ligne non écrite");
+    assert_eq!(sante_regles(&[a.clone()]), [("SAN-013".to_string(), "Alerte".to_string(), "journal du service".to_string())]);
+    assert!(a.raisons.contains("1 ligne(s)"), "{}", a.raisons);
+    assert!(s.observer_journal(9, t0 + 60).is_none(), "hausse : pas avant 24 h");
+    assert!(s.observer_journal(9, t0 + 200_000).is_some(), "hausse après 24 h");
+    assert!(s.observer_journal(9, t0 + 400_000).is_none(), "rien de nouveau");
+    assert!(s.observer_siem(crate::siem::CompteursSiem { pertes: 1, ..Default::default() }, t0).is_some(), "compté à part du SIEM");
+    assert!(include_str!("moniteur.rs").contains("constats.extend(sante.observer_journal(commun::lignes_non_ecrites(), t));"));
+    let commun = include_str!("commun.rs").replace("\r\n", "\n");
+    let i = commun.find("\npub fn journal(message: &str) {").unwrap();
+    let corps = &commun[i..i + commun[i..].find("\n}\n").unwrap()];
+    for piece in ["if let Err(raison) = ecrire_ligne(dossier(), &propre, &mut etat) {", "LIGNES_NON_ECRITES.fetch_add(1", "crate::natif::journal_evenements(&format!("] {
+        assert!(corps.contains(piece), "{piece} absent de journal()");
+    }
+}
+
 #[test]
 fn chemins_des_pilotes() {
     let w = crate::natif::dossier_windows();
@@ -7571,6 +7721,73 @@ fn masquer_net_un_seul_passage() {
     }
 }
 
+/// Tous les outils de `OPTIONS_PAR_OUTIL`
+const OUTILS_A_SECRET: &str = "schtasks gpresult systeminfo tasklist taskkill eventcreate getmac openfiles driverquery eventtriggers waitfor \
+    mysql mysqldump mysqladmin mysqlimport mysqlshow mariadb mariadb-dump psexec psexec64 paexec sshpass rdesktop 7z 7za 7zr 7zg rar winrar \
+    unrar plink pscp psftp putty winscp unzip zip pkzipc sqlcmd osql isql bcp openssl curl smbclient rpcclient smbmap";
+
+/// Audit du 2026-11-29, D-23 (garde de coût, pas une mesure de temps) : ligne de 32 000 caractères qui nomme tous les outils à
+/// secret, puis des mots nus ou cités ; les tables communes sont lues moins de 4 fois par mot (une fois par outil actif et par
+/// mot avant), et les options d'outil examinées restent celles des outils actifs
+#[test]
+fn masquer_secrets_tables_communes_lues_une_fois_par_mot() {
+    use crate::commun::{masquer_secrets, outil_a_secret, LECTURES_DES_TABLES};
+    let outils: Vec<&str> = OUTILS_A_SECRET.split_whitespace().collect();
+    assert_eq!(outils.len(), 47);
+    assert!(outils.iter().all(|o| outil_a_secret(o)), "témoin : chaque nom est un outil à secret");
+    for mot in ["a ", "-a ", "\"a\" "] {
+        let l: String = format!("{} {}", outils.join(" "), mot.repeat(16_384)).chars().take(32_000).collect();
+        let mots = l.split_whitespace().count() as u64;
+        LECTURES_DES_TABLES.with(|x| x.set((0, 0)));
+        let m = masquer_secrets(&l);
+        let (communes, options) = LECTURES_DES_TABLES.with(|x| x.get());
+        eprintln!("masquer_secrets, {mot:?} : {mots} mots, {communes} lectures des tables communes, {options} options examinées");
+        assert!(m == l, "{mot:?} : rien à masquer");
+        assert!(communes >= mots, "{mot:?} : compteur non relevé ({communes})");
+        assert!(communes < 4 * mots, "{mot:?} : {communes} lectures des tables communes pour {mots} mots");
+        assert!(options < 200 * mots, "{mot:?} : {options} options examinées pour {mots} mots");
+    }
+}
+
+/// D-23, non-régression (réussit avant et après) : le masque d'un mot est celui du premier outil actif qui en rend un, comme
+/// avant, pour chaque outil et chaque couple d'outils ; lignes entières : mêmes sorties, texte cité compris
+#[test]
+fn masquer_secrets_tables_communes_meme_resultat() {
+    use crate::commun::{masque_par_noms, masquer_secrets, secret_d_option, Masque};
+    let outils: Vec<&str> = OUTILS_A_SECRET.split_whitespace().chain([""]).collect();
+    let mots = ["/p", "/P", "/p:x", "/P:x", "/rp", "/RP", "-p", "-P", "-px", "-Px", "-pw", "-PW", "-p:x", "-pass", "-passin", "-passout", "-k", "-K",
+        "-u", "-ua:b", "-ua", "-ua:", "-u:b", "-U", "-Ua%b", "--user", "--proxy-user", "--password", "--PASSWORD=x", "--password=", "-Password:x", "-pwd",
+        "-Credential", "--token=x", "-token", "pgpassword=x", "a", "-", "/", "", "é", "-é", "/pé"];
+    let (mut dans, mut suivant, mut compte) = (0u32, 0u32, 0u32);
+    for a in &outils {
+        for b in &outils {
+            for mot in mots {
+                let attendu = [*a, *b, ""].into_iter().find_map(|o| secret_d_option(o, mot));
+                assert_eq!(masque_par_noms(&[*a, *b], mot), attendu, "{a} {b} : {mot}");
+                match attendu {
+                    Some(Masque::Dans(_)) => dans += 1,
+                    Some(Masque::Suivant(None)) => suivant += 1,
+                    Some(Masque::Suivant(Some(_))) => compte += 1,
+                    None => {}
+                }
+            }
+        }
+    }
+    assert!(dans > 0 && suivant > 0 && compte > 0, "témoin : chaque forme a été comparée ({dans}, {suivant}, {compte})");
+    for (i, (ligne, attendu)) in [
+        ("schtasks mysql curl /p S1 -pS2 -u a:S3 \"x /rp S4\" & echo /p ok", "schtasks mysql curl /p *** -p*** -u a:*** \"x /rp ***\" & echo /p ok"),
+        // Les outils d'un texte cité sont ceux d'avant lui : mysql, nommé après, n'y compte pas
+        ("schtasks \"-pC3\" mysql x", "schtasks \"-pC3\" mysql x"),
+        ("schtasks \"x /p A1\" mysql \"-pB2\" & \"x /p ok\"", "schtasks \"x /p ***\" mysql \"-p***\" & \"x /p ok\""),
+        ("sshpass -p S5 ssh \"x -p 22\" -p 22", "sshpass -p *** ssh \"x -p 22\" -p 22"),
+    ].into_iter().enumerate() {
+        assert!(masquer_secrets(ligne) == attendu, "cas {i}");
+    }
+    let l = format!("{OUTILS_A_SECRET} /p S6 -pwS7 --password S8 \"x --token=S9\"");
+    let m = masquer_secrets(&l);
+    assert!(!["S6", "S7", "S8", "S9"].iter().any(|x| m.contains(x)), "{m}");
+}
+
 /// Secret des essais « masquer avant de couper » : aucun de ses morceaux de 3 caractères n'apparaît ailleurs dans les
 /// lignes d'essai
 pub(crate) const SECRET_COUPE: &str = "Zq7Xw9Kp4Lm2Vb8N";
@@ -8373,10 +8590,102 @@ fn sante_san013_historique_incomplet() {
     assert!(s.observer_siem(CompteursSiem { pertes: 50, ..Default::default() }, t0 + 60).is_none(), "hausse : pas avant 24 h");
     let b = s.observer_siem(CompteursSiem { pertes: 50, plafonnes: 3, ..Default::default() }, t0 + 120).expect("premier plafond, même dans les 24 h");
     assert!(b.raisons.contains("plafond du jour") && b.raisons.contains("3 événement(s)"), "{}", b.raisons);
-    let c = s.observer_siem(CompteursSiem { pertes: 50, plafonnes: 3, purges_taille: 1 }, t0 + 180).expect("première purge par la taille");
+    let c = s.observer_siem(CompteursSiem { pertes: 50, plafonnes: 3, purges_taille: 1, ..Default::default() }, t0 + 180).expect("première purge par la taille");
     assert!(c.raisons.contains("supprimé(s) pour la taille"), "{}", c.raisons);
-    assert!(s.observer_siem(CompteursSiem { pertes: 50, plafonnes: 3, purges_taille: 1 }, t0 + 200_000).is_none(), "rien de nouveau");
-    assert!(s.observer_siem(CompteursSiem { pertes: 51, plafonnes: 3, purges_taille: 1 }, t0 + 200_000).is_some(), "hausse après 24 h");
+    assert!(s.observer_siem(CompteursSiem { pertes: 50, plafonnes: 3, purges_taille: 1, ..Default::default() }, t0 + 200_000).is_none(), "rien de nouveau");
+    assert!(s.observer_siem(CompteursSiem { pertes: 51, plafonnes: 3, purges_taille: 1, ..Default::default() }, t0 + 200_000).is_some(), "hausse après 24 h");
+}
+
+/// Écrivain d'essai du SIEM : garde ce qu'il reçoit ; en panne, il écrit trois octets puis refuse (disque plein)
+#[derive(Clone, Default)]
+struct EcrivainEssai {
+    recu: std::rc::Rc<std::cell::RefCell<Vec<u8>>>,
+    /// 0 : écrit ; 1 : trois octets puis refus ; 2 : refus
+    panne: std::rc::Rc<std::cell::Cell<u8>>,
+}
+
+impl std::io::Write for EcrivainEssai {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        match self.panne.get() {
+            0 => {
+                self.recu.borrow_mut().extend_from_slice(b);
+                Ok(b.len())
+            }
+            1 => {
+                self.panne.set(2);
+                let n = b.len().min(3);
+                self.recu.borrow_mut().extend_from_slice(&b[..n]);
+                Ok(n)
+            }
+            _ => Err(std::io::Error::other("disque plein (essai)")),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Audit du 2026-11-29, D-21 : ouverture ou écriture du fichier du jour en échec, l'événement n'est jamais tenu pour écrit ;
+/// après une écriture coupée, l'événement suivant reste lisible
+#[test]
+fn siem_echec_d_ecriture_rendu() {
+    use crate::siem::{ecrire_evenement, Ecriture, Evenement, FichierJour, PLAFOND_JOUR};
+    let ev = |heure: &str, message: &str| Evenement { heure: heure.into(), message: message.into(), ..Default::default() };
+    let w = EcrivainEssai::default();
+    let ouvrir = |taille: u64| { let w = w.clone(); move |jour: &str| { assert_eq!(jour.len(), 8); Ok((w, taille)) } };
+    let refus = |_: &str| Err(std::io::Error::other("violation de partage (essai)"));
+    let lisibles = || String::from_utf8_lossy(&w.recu.borrow()).lines().filter_map(|l| serde_json::from_str::<Evenement>(l).ok()).map(|e| e.message).collect::<Vec<_>>();
+    let mut f: Option<FichierJour<EcrivainEssai>> = None;
+    // Ouverture refusée (fichier tenu) : échec, avec sa raison ; essayée de nouveau à l'événement suivant
+    let r = ecrire_evenement(&mut f, &ev("2026-11-30 10:00:00", "a"), refus);
+    assert!(matches!(&r, Ecriture::Echec(x) if x.contains("violation de partage")), "{r:?}");
+    assert!(f.is_none() && lisibles().is_empty());
+    // Témoin : ouverture et écriture réussies
+    assert_eq!(ecrire_evenement(&mut f, &ev("2026-11-30 10:00:01", "b"), ouvrir(0)), Ecriture::Ecrit);
+    assert_eq!(lisibles(), ["b"]);
+    // Écriture coupée, puis refusée : deux échecs ; l'événement d'après est écrit sur sa propre ligne
+    w.panne.set(1);
+    for _ in 0..2 {
+        let r = ecrire_evenement(&mut f, &ev("2026-11-30 10:00:02", "c"), ouvrir(0));
+        assert!(matches!(&r, Ecriture::Echec(x) if x.contains("disque plein")), "{r:?}");
+    }
+    w.panne.set(0);
+    assert_eq!(ecrire_evenement(&mut f, &ev("2026-11-30 10:00:03", "d"), ouvrir(0)), Ecriture::Ecrit);
+    assert_eq!(ecrire_evenement(&mut f, &ev("2026-11-30 10:00:04", "e"), ouvrir(0)), Ecriture::Ecrit);
+    assert_eq!(lisibles(), ["b", "d", "e"]);
+    // Changement de jour refusé : jamais écrit dans le fichier de la veille
+    assert!(matches!(ecrire_evenement(&mut f, &ev("2026-12-01 00:00:00", "g"), refus), Ecriture::Echec(_)));
+    assert_eq!(lisibles(), ["b", "d", "e"]);
+    // Heure illisible : pas de fichier du jour, échec ; plafond du jour : sa propre issue
+    assert!(matches!(ecrire_evenement(&mut f, &ev("", "h"), ouvrir(0)), Ecriture::Echec(_)));
+    f = None;
+    assert_eq!(ecrire_evenement(&mut f, &ev("2026-11-30 10:00:05", "i"), ouvrir(PLAFOND_JOUR)), Ecriture::Plafonne);
+    assert_eq!(lisibles(), ["b", "d", "e"]);
+}
+
+/// D-21 : un événement non écrit est compté, et SAN-013 se lève à la première perte ; la boucle compte l'échec, et ne dit
+/// « enregistré » que ce qui a été écrit
+#[test]
+fn siem_non_ecrit_compte_et_san013() {
+    use crate::siem::{compter_non_ecrit, compteurs, CompteursSiem};
+    let avant = compteurs().non_ecrits;
+    compter_non_ecrit("essai");
+    assert_eq!(compteurs().non_ecrits, avant + 1);
+    let mut s = crate::sante::Sante::default();
+    let t0 = 1_000_000;
+    assert!(s.observer_siem(CompteursSiem::default(), t0).is_none(), "témoin : rien de perdu, rien");
+    assert!(s.observer_siem(CompteursSiem { pertes: 1, ..Default::default() }, t0).is_some());
+    let a = s.observer_siem(CompteursSiem { pertes: 1, non_ecrits: 1, ..Default::default() }, t0 + 60).expect("première perte à l'écriture, même dans les 24 h");
+    assert_eq!(sante_regles(&[a.clone()]), [("SAN-013".to_string(), "Alerte".to_string(), "mini-SIEM".to_string())]);
+    assert!(a.raisons.contains("1 événement(s) non écrit(s), fichier du jour"), "{}", a.raisons);
+    assert!(s.observer_siem(CompteursSiem { pertes: 1, non_ecrits: 9, ..Default::default() }, t0 + 120).is_none(), "hausse : pas avant 24 h");
+    assert!(s.observer_siem(CompteursSiem { pertes: 1, non_ecrits: 9, ..Default::default() }, t0 + 200_000).is_some(), "hausse après 24 h");
+    let siem = include_str!("siem.rs").replace("\r\n", "\n");
+    let i = siem.find("\nfn boucle(").unwrap();
+    let corps = &siem[i..i + siem[i..].find("\n}\n").unwrap()];
+    assert!(corps.contains("Ecriture::Echec(raison) => compter_non_ecrit(&raison),"));
+    let bras = corps.find("Ecriture::Ecrit => {").expect("bras de l'événement écrit");
+    assert!(corps[bras..].find("ecrits += 1;").is_some() && corps.matches("ecrits += 1;").count() == 1, "compté seulement une fois écrit");
 }
 
 #[test]
