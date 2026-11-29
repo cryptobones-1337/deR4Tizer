@@ -13343,11 +13343,44 @@ fn fuite_du_jeton(texte: &str) -> bool {
     (0..JETON_ESSAI.len() - 2).any(|i| texte.contains(&JETON_ESSAI[i..i + 3]))
 }
 
-/// Audit du 2026-11-29 (D-6, D-20) : toute la valeur d'un en-tête Authorization est masquée, schéma connu ou non, et une
-/// valeur à blancs dans un argument cité en entier l'est jusqu'au guillemet (ou au « ; » d'une chaîne de connexion)
+/// Écarts du masquage, tous les cas lus avant l'échec : une ligne par cas faux (attendu exact, puis masquage stable)
+fn ecarts_de_masquage(cas: &[(&str, &str)]) -> Vec<String> {
+    let mut ecarts = Vec::new();
+    for (ligne, attendu) in cas {
+        let m = crate::commun::masquer_secrets(ligne);
+        if m != *attendu {
+            ecarts.push(format!("{ligne} → {m} (attendu {attendu})"));
+        }
+        if crate::commun::masquer_secrets(attendu) != *attendu {
+            ecarts.push(format!("masquage instable : {attendu}"));
+        }
+    }
+    ecarts
+}
+
+/// Audit du 2026-11-29 (D-6) : la valeur d'un en-tête Authorization est masquée jusqu'au guillemet fermant s'il est cité
+/// (guillemets échappés compris), et le mot qui suit un schéma inconnu s'il ne l'est pas ; schéma connu, variable et
+/// expression PowerShell, option et adresse qui suivent gardés
 #[test]
-fn audit_d_6_autorisation_et_valeurs_a_blancs_masquees() {
-    use crate::commun::masquer_secrets;
+fn audit_d_6_autorisation_masquee() {
+    let mut ecarts = ecarts_de_masquage(&[
+        (r#"curl -H "Authorization: ApiKey S3cret" https://h/"#, r#"curl -H "Authorization: ***" https://h/"#),
+        (r#"curl -H "Authorization: Bearer S3cret" https://h/"#, r#"curl -H "Authorization: Bearer ***" https://h/"#),
+        (r#"curl -H "X-Authorization: ApiKey S3cret" https://h/"#, r#"curl -H "X-Authorization: ***" https://h/"#),
+        (r#"curl -H "Authorization: Snowflake Token=\"S3cret\"" https://h/"#, r#"curl -H "Authorization: ***" https://h/"#),
+        (r#"curl -H "Authorization: OAuth a=\"b\", oauth_signature=\"S3cret\"" https://h/"#, r#"curl -H "Authorization: ***" https://h/"#),
+        (r#"curl -H "Authorization: Digest username=\"u\", response=\"S3cret\"" https://h/"#, r#"curl -H "Authorization: Digest ***" https://h/"#),
+        (r#"curl -H "Authorization: Bearer \"S3cret\"" https://h/"#, r#"curl -H "Authorization: Bearer ***" https://h/"#),
+        (r#"irm https://h/ -Headers @{Authorization="ApiKey `"S3cret`" fin"; X="y"}"#, r#"irm https://h/ -Headers @{Authorization="***"; X="y"}"#),
+        (r#"curl -d "{\"Authorization\": \"OAuth k=\\\"S3cret\\\"\"}" https://h/"#, r#"curl -d "{\"Authorization\": \"***\"}" https://h/"#),
+        ("Authorization: ApiKey S3cret fin", "Authorization: *** *** fin"),
+        (r#"curl -H "Authorization: Bearer $jeton" https://h/"#, r#"curl -H "Authorization: Bearer $jeton" https://h/"#),
+        (r#"curl -H "Authorization: ApiKey $(Get-Content f) x" https://h/"#, r#"curl -H "Authorization: *** $(Get-Content f) x" https://h/"#),
+        ("x Authorization: S3cret --verbose", "x Authorization: *** --verbose"),
+        ("x Authorization: S3cret https://h/", "x Authorization: *** https://h/"),
+        ("Authorization: Bearer", "Authorization: Bearer"),
+        ("authorization facile", "authorization facile"),
+    ]);
     let mut essais = 0;
     for schema in ["ApiKey", "SSWS", "Bot", "Splunk", "OAuth", "Key", "GenieKey", "PVEAPIToken"] {
         for ligne in [format!(r#"curl -H "Authorization: {schema} S3cretJeton" https://h/"#),
@@ -13356,35 +13389,111 @@ fn audit_d_6_autorisation_et_valeurs_a_blancs_masquees() {
                       format!(r#"{{"Authorization": "{schema} S3cretJeton"}}"#),
                       format!(r#"curl -d "{{\"Authorization\": \"{schema} S3cretJeton\"}}" https://h/"#),
                       format!("Authorization: {schema} S3cretJeton")] {
-            let m = masquer_secrets(&ligne);
-            assert!(!m.contains("S3cretJeton"), "{ligne} → {m}");
-            assert_eq!(masquer_secrets(&m), m, "masquage stable : {m}");
+            let m = crate::commun::masquer_secrets(&ligne);
+            if m.contains("S3cretJeton") || crate::commun::masquer_secrets(&m) != m {
+                ecarts.push(format!("{ligne} → {m}"));
+            }
             essais += 1;
         }
     }
     assert_eq!(essais, 48);
-    // Contexte gardé, témoins inchangés
-    assert!(masquer_secrets(r#"curl -H "Authorization: ApiKey S3cret" https://h/"#).ends_with(r#"" https://h/"#));
-    for ligne in ["Authorization: Bearer", r#"curl -H "Authorization: Bearer $jeton" https://h/"#, "authorization facile"] {
-        assert_eq!(masquer_secrets(ligne), ligne);
-    }
-    assert_eq!(masquer_secrets(r#"curl -H "Authorization: Basic abc" https://h/"#), r#"curl -H "Authorization: Basic ***" https://h/"#);
-    // Sans guillemet : l'option et l'adresse qui suivent restent
-    assert_eq!(masquer_secrets("x Authorization: S3cret --verbose"), "x Authorization: *** --verbose");
-    assert_eq!(masquer_secrets("x Authorization: S3cret https://h/"), "x Authorization: *** https://h/");
-    // D-20 : valeur à blancs dans un argument cité en entier
-    for (ligne, attendu) in [
+    assert!(ecarts.is_empty(), "{}", ecarts.join("\n"));
+    torturer_texte(r#"curl -H "Authorization: ApiKey é\"x" 'proxy-authorization= "Digest a=\"b\" `"c`" $(x"#, &mut |s| {
+        let _ = crate::commun::masquer_secrets(s);
+    });
+}
+
+/// Audit du 2026-11-29 (D-20) : valeur à blancs d'un paramètre ou d'une variable, masquée jusqu'au guillemet de l'argument,
+/// au « ; » d'une chaîne de connexion (blanc avant le nom admis), ou en entier quand la valeur est citée
+#[test]
+fn audit_d_20_valeurs_a_blancs_masquees() {
+    let ecarts = ecarts_de_masquage(&[
         (r#"cmd /c set "DB_PASSWORD=my pass phrase" && app.exe"#, r#"cmd /c set "DB_PASSWORD=***" && app.exe"#),
         (r#"app --connection "Server=.;User Id=sa;Password=P4ss word;""#, r#"app --connection "Server=.;User Id=sa;Password=***;""#),
+        (r#"app --connection "Server=.; Password=P4ss word;""#, r#"app --connection "Server=.; Password=***;""#),
+        (r#"app --connection "Server=.; Password=P4ss word""#, r#"app --connection "Server=.; Password=***""#),
+        (r#"app --connection "Server=.;Password='P4ss word';X=1""#, r#"app --connection "Server=.;Password=***;X=1""#),
+        (r#"app password="a b" suite"#, "app password=*** suite"),
+        ("app token='a b' suite", "app token=*** suite"),
         (r#"app "token=un deux" suite"#, r#"app "token=***" suite"#),
         ("a;password=x & echo fin", "a;password=*** & echo fin"),
-    ] {
-        assert_eq!(masquer_secrets(ligne), attendu);
-        assert_eq!(masquer_secrets(attendu), attendu, "masquage stable");
-    }
-    torturer_texte(r#"curl -H "Authorization: ApiKey é\"x" 'proxy-authorization= "a;password=b c"#, &mut |s| {
-        let _ = masquer_secrets(s);
+        (r#"app "a;password=" & echo fin "x""#, r#"app "a;password=" & echo fin "x""#),
+        (r#"app "token=$jeton" suite"#, r#"app "token=$jeton" suite"#),
+    ]);
+    assert!(ecarts.is_empty(), "{}", ecarts.join("\n"));
+    torturer_texte(r#"app "é; Password=b c;token='d e'" "A_TOKEN=x \"y" password=\"z é\" fin"#, &mut |s| {
+        let _ = crate::commun::masquer_secrets(s);
     });
+}
+
+/// Relecture de #337 : jamais masquer moins qu'avant D-6 et D-20. Secret d'un schéma connu qui commence par - / & ou
+/// contient ://, outil dont les options portent un secret après un en-tête, guillemet fermant, guillemets croisés
+#[test]
+fn masquage_d_6_jamais_moins_qu_avant() {
+    let ecarts = ecarts_de_masquage(&[
+        ("x Authorization: Bearer -S3cret fin", "x Authorization: Bearer *** fin"),
+        (r#"curl -H " Authorization: Basic /S3cret==" https://h/"#, r#"curl -H " Authorization: Basic ***" https://h/"#),
+        (r#"curl -H "X-Authorization: Bearer -S3cret" https://h/"#, r#"curl -H "X-Authorization: Bearer ***" https://h/"#),
+        ("{Authorization: Bearer /S3cret}", "{Authorization: Bearer ***}"),
+        ("x Authorization: Basic &S3cret fin", "x Authorization: Basic *** fin"),
+        ("x Authorization: Bearer a://S3cret fin", "x Authorization: Bearer *** fin"),
+        ("env AUTHORIZATION=abc curl -u admin:S3cret https://h/", "env AUTHORIZATION=*** curl -u admin:*** https://h/"),
+        ("env AUTHORIZATION=abc mysql -pS3cret base", "env AUTHORIZATION=*** mysql -p*** base"),
+        ("env AUTHORIZATION=abc net user bob S3cret", "env AUTHORIZATION=*** net user bob ***"),
+        ("env AUTHORIZATION=abc schtasks /create /ru a /rp S3cret", "env AUTHORIZATION=*** schtasks /create /ru a /rp ***"),
+        ("x Authorization: abc curl -u admin:S3cret https://h/", "x Authorization: *** curl -u admin:*** https://h/"),
+        ("x Authorization: abc (schtasks) /create /ru a /rp S3cret", "x Authorization: *** (schtasks) /create /ru a /rp ***"),
+        (r"x Authorization: abc C:\W\net.exe user bob S3cret", r"x Authorization: *** C:\W\net.exe user bob ***"),
+        ("x Authorization: abc b&schtasks /create /ru a /rp S3cret", "x Authorization: *** ***&schtasks /create /ru a /rp ***"),
+        ("x Authorization: abc ConvertTo-SecureString S3cret", "x Authorization: *** ConvertTo-SecureString ***"),
+        (r"psexec -u Authorization:a \\srv -p S3cret cmd", r"psexec -u Authorization:*** \\srv -p *** cmd"),
+        (r#"findstr "Authorization:" f.txt & curl -H "X: y" -u a:S3cret"#, r#"findstr "Authorization:" *** & curl -H "X: y" -u a:***"#),
+        (r#"findstr "x Authorization:" f.txt & curl -H "X: y" -u a:S3cret"#, r#"findstr "x Authorization:" *** & curl -H "X: y" -u a:***"#),
+        (r#""Authorization: Foo x\schtasks" /ru a /rp S3cret"#, r#""Authorization: ***" /ru a /rp ***"#),
+        (r#""A_TOKEN=x B_TOKEN='y" S3cret'"#, r#""A_TOKEN=***"#),
+    ]);
+    assert!(ecarts.is_empty(), "{}", ecarts.join("\n"));
+}
+
+/// Relecture de #337 : aucune zone ajoutée pour un guillemet jamais fermé, un guillemet fermant, un séparateur de commandes
+/// ou « = » sans guillemet : la commande qui suit reste lisible
+#[test]
+fn masquage_d_6_commande_qui_suit_lisible() {
+    let ecarts = ecarts_de_masquage(&[
+        (r#"findstr "Authorization:" f.txt | powershell -File z.ps1"#, r#"findstr "Authorization:" *** | powershell -File z.ps1"#),
+        ("cmd /c echo 'token=x & evil.exe -enc AAAA", "cmd /c echo 'token=*** & evil.exe -enc AAAA"),
+        (r#"cmd /c echo "A_TOKEN=x & evil.exe -enc AAAA"#, r#"cmd /c echo "A_TOKEN=*** & evil.exe -enc AAAA"#),
+        (r#"cmd /c echo "Authorization: ApiKey x & evil.exe -enc AAAA"#, r#"cmd /c echo "Authorization: *** x & evil.exe -enc AAAA"#),
+        ("cmd /c echo Authorization='x & evil.exe -enc AAAA", "cmd /c echo Authorization='*** & evil.exe -enc AAAA"),
+        ("echo \"token=x\r\nevil.exe -enc AAAA \"fin\"", "echo \"token=***\r\nevil.exe -enc AAAA \"fin\""),
+        ("env AUTHORIZATION=abc evil.exe -enc AAAA", "env AUTHORIZATION=*** evil.exe -enc AAAA"),
+        ("x Authorization:a|evil.exe -enc AAAA", "x Authorization:*** -enc AAAA"),
+        ("tool d'Arc token=x 'b' & evil.exe", "tool d'Arc token=*** 'b' & evil.exe"),
+    ]);
+    assert!(ecarts.is_empty(), "{}", ecarts.join("\n"));
+}
+
+/// Relecture de #337 : coût linéaire des zones ajoutées (D-6, D-20), pire cas de chaque branche (32 768 caractères, sous
+/// 50 ms en release ; même seuil que `masquer_jetons_cout_lineaire`)
+#[test]
+fn masquage_d_6_cout_lineaire() {
+    let mut lents = Vec::new();
+    for motif in ["\"Authorization: ", ";password=x ", "\"A_TOKEN=x ", "Authorization:a -", "Authorization:", "Authorization:a b ",
+                  "\"'Authorization: x y ", "\\\"Authorization: x ", "password=\"a b\" ", ";password='", ";   ", "\\\\\\\"", "\"'", "Authorization:\\"] {
+        for tete in ["", "\"Authorization: ", "\"token="] {
+            let l: String = format!("{tete}{}", motif.repeat(32_768 / motif.len() + 1)).chars().take(32_767).chain(['"']).collect();
+            let meilleur = (0..5).map(|_| {
+                let t = std::time::Instant::now();
+                std::hint::black_box(crate::commun::masquer_secrets(std::hint::black_box(&l)));
+                t.elapsed()
+            }).min().unwrap_or_default();
+            eprintln!("masquage_d_6, {tete}{motif} : {meilleur:?}");
+            if meilleur >= std::time::Duration::from_millis(50) {
+                lents.push(format!("{tete}{motif} : {meilleur:?}"));
+            }
+        }
+    }
+    assert!(lents.is_empty(), "{lents:?}");
 }
 
 /// Revue de #324, A324-1 : jetons d'authentification HTTP et d'API (en-tête Authorization de curl -H ou
