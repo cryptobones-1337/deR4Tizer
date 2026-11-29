@@ -1833,7 +1833,7 @@ fn audit_a_2_3_annulation_respecte_un_durcissement_tiers() {
     let fin_branche = laisser.find("continue;").unwrap();
     assert!(laisser[..fin_branche].contains("retraits.push(entree(cle, nom, catalogue));"), "entrée posée retirée aussi pour une valeur d'un tiers");
     assert!(laisser[..fin_branche].contains("tiers.push((cle.to_string(), nom.to_string(), actuelle, texte, r.id));"), "valeur du tiers gardée pour être rétablie");
-    let gp = corps.find("etapes.push((\"mise à jour des stratégies (gpupdate)\"").unwrap();
+    let gp = corps.find("let echec_gpupdate = gpo::gpupdate().err();").unwrap();
     assert!(corps.find("if retablir_valeur(c, nm, v.as_deref(), *texte) {").expect("rétablie") > gp, "rétablie après gpupdate");
     assert!(corps.contains("tiers_echecs.push(("), "échec de rétablissement retenu");
     assert!(corps.contains(".chain(tiers_echecs.iter().map(|x| x.1)).collect();"), "règle gardée dans la sauvegarde");
@@ -1880,10 +1880,103 @@ fn audit_a_2_2_cablage_lecture_avant_ecriture() {
     let d = b.find("pub fn annuler(").unwrap();
     let corps = &b[d..d + b[d..].find("\npub fn ").unwrap()];
     assert!(corps.find("lire_gpo_avant_ecriture(&sauvegarde)?").expect("lecture vérifiée dans annuler") < corps.find("set_value").unwrap(), "avant toute écriture du registre");
-    // D-17 : le refus d'un fichier vide fait partie de cette lecture, avec les règles appliquées de la sauvegarde
+    // D-17, S-D2 : les copies d'une réécriture interrompue puis les fichiers vides sont refusés dans cette lecture
     let d = b.find("fn lire_gpo_avant_ecriture(").unwrap();
     let corps = &b[d..d + b[d..].find("\n}").unwrap()];
-    assert!(corps.contains("refus_si_vide(&gpo::racine(), !sauvegarde.regles.is_empty())"), "fichier vide refusé à la lecture");
+    let copies = corps.find("refus_copies(&gpo::racine())?").expect("copies contrôlées avant toute écriture");
+    let vides = corps.find("vides_admis(&dossier_gpo_origine(), sauvegarde.regles.values()").expect("fichiers vides jugés avec la sauvegarde");
+    assert!(copies < vides && vides < corps.find("gpo::lire_pol(vide.pol)?").unwrap());
+    assert!(corps.contains("gpo::lire_gpt(vide.gpt)?") && corps.contains("gpo::lire_audit(vide.audit)?"));
+    // S-D5 : la lecture fusionnée refuse aussi le vide, à l'application comme à l'annulation
+    assert_eq!(b.matches("vide.pol)").count(), 3, "lecture, application, annulation");
+    assert_eq!(b.matches("gpo::marquer_gpt(audit_modifie, vide.gpt)").count(), 2);
+    // S-D2 : une étape en échec de l'annulation ne dit jamais « rien n'a été modifié »
+    let d = b.find("pub fn annuler(").unwrap();
+    let corps = &b[d..d + b[d..].find("\npub fn ").unwrap()];
+    let faite = corps.find("vec![(\"remise du registre, de l'audit et des journaux\", Box::new(|| Ok(())))]").expect("étape déjà faite");
+    assert!(faite < corps.find("(\"Registry.pol\"").unwrap());
+}
+
+#[test]
+fn audit_s_d1_gpupdate_en_echec_remise_et_relecture_faites() {
+    // S-D1, D-05 : gpupdate n'est plus une étape de l'annulation ; en échec, remise, rétablissement et relecture sont
+    // faits, et les règles qu'il n'a pas pu vérifier reviennent dans la sauvegarde
+    use crate::baseline::a_reverifier;
+    let o = |m: &str| vec![(m.to_string(), Some("0".to_string()))];
+    assert!(a_reverifier(&o(r"reg|SOFTWARE\X|Y")) && a_reverifier(&o("audit|{G}|N")));
+    assert!(!a_reverifier(&o("journal|Microsoft-Windows-DNS-Client/Operational")) && !a_reverifier(&o("taille|Security")) && !a_reverifier(&[]));
+    let b = include_str!("baseline.rs");
+    let d = b.find("pub fn annuler(").unwrap();
+    let corps = &b[d..d + b[d..].find("\npub fn ").unwrap()];
+    assert!(!corps.contains("Box::new(gpo::gpupdate)"), "plus une étape");
+    let gp = corps.find("let echec_gpupdate = gpo::gpupdate().err();").expect("gpupdate, sans sortie");
+    assert!(corps.find("executer_etapes(&mut etapes)").unwrap() < gp);
+    let fin = corps.find("if echec_gpupdate.is_some() || !pas_remises.is_empty()").expect("échec dit");
+    let entre = &corps[gp..fin];
+    assert!(!entre.contains("return"), "aucune sortie avant la relecture");
+    for x in ["retablir_valeur(", "in &audit_tiers {", "in &audit_remis {", "remettre_valeurs(&valeurs_a_remettre)"] {
+        assert!(entre.contains(x), "{x}");
+    }
+    let apres = &corps[fin..];
+    let gardees = apres.find("annulees.iter().filter(|(_, o)| a_reverifier(o))").expect("règles non vérifiées gardées");
+    assert!(gardees < apres.find("ecrire_sauvegarde(&sauvegarde)").unwrap(), "avant d'écrire la sauvegarde");
+    assert!(apres.contains("{non_remises_txt}{laissees_txt}"), "valeurs laissées citées");
+}
+
+#[test]
+fn audit_s_d2_s_d3_copie_interrompue_refusee_dans_tous_les_modes() {
+    // S-D2, S-D3 : copie présente et fichier absent ou différent : refus, même quand le fichier serait remplacé d'un
+    // bloc (droits hérités) ou créé ; copie identique : l'écriture a lieu et la copie ne reste pas
+    use crate::baseline::{refus_copies, FICHIERS_GPO};
+    use crate::gpo::ecrire_d_un_bloc;
+    let racine = dossier_gpo_test("copies");
+    assert_eq!(refus_copies(&racine), Ok(()), "aucun fichier");
+    for (src, nom) in FICHIERS_GPO {
+        let f = racine.join(src);
+        let copie = f.with_file_name(format!("{nom}.d4t.orig"));
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&copie, b"avant").unwrap();
+        for contenu in [None, Some(b"".as_slice()), Some(b"autre".as_slice())] {
+            match contenu {
+                None => { let _ = std::fs::remove_file(&f); }
+                Some(c) => std::fs::write(&f, c).unwrap(),
+            }
+            for e in [refus_copies(&racine).expect_err("refus avant toute écriture"), ecrire_d_un_bloc(&f, b"neuf").expect_err("refus à l'écriture")] {
+                assert!(e.contains(&format!("{nom}.d4t.orig")) && e.contains("CONTENU") && e.contains("retirer la copie"), "{e}");
+            }
+            assert_eq!(std::fs::read(&f).ok().as_deref(), contenu, "{nom} inchangé");
+            assert_eq!(std::fs::read(&copie).unwrap(), b"avant");
+        }
+        // Témoins : identique, puis sans copie
+        std::fs::write(&f, b"avant").unwrap();
+        assert_eq!(refus_copies(&racine), Ok(()));
+        ecrire_d_un_bloc(&f, b"neuf").unwrap();
+        assert!(std::fs::read(&f).unwrap() == b"neuf" && !copie.exists(), "écrit, copie retirée");
+        assert_eq!(refus_copies(&racine), Ok(()));
+    }
+    // S-D9 : temporaire de la copie retiré, motif exact seulement
+    use crate::gpo::est_voisin_orphelin;
+    assert!(est_voisin_orphelin("Registry.pol.d4t.tmp-1234", "Registry.pol"));
+    for n in ["Registry.pol.d4t.tmp-", "Registry.pol.d4t.tmp-12a", "Registry.pol.d4t.tmp-12.x", "Registry.pol.d4t.orig", "gpt.ini.d4t.tmp-1"] {
+        assert!(!est_voisin_orphelin(n, "Registry.pol"), "{n}");
+    }
+    let _ = std::fs::remove_dir_all(&racine);
+}
+
+#[test]
+fn audit_d_08_libelle_d_audit_inconnu_illisible() {
+    // D-08 : un libellé ni reconnu ni « aucun » est illisible à l'annulation, jamais « aucun »
+    use crate::gpo::libelle_audit;
+    for (l, v) in [("Success and Failure", 3), ("Success", 1), ("Failure", 2), ("No Auditing", 0), ("Succès et échec", 3), ("Succ?s", 1), ("?chec", 2), ("Pas d'audit", 0), ("Aucun audit", 0)] {
+        assert_eq!(libelle_audit(l), Some(v), "{l}");
+    }
+    for l in ["Erfolg und Fehler", "Keine Überwachung", "", "Not specified"] {
+        assert_eq!(libelle_audit(l), None, "{l}");
+    }
+    let b = include_str!("baseline.rs");
+    let d = b.find("pub fn annuler(").unwrap();
+    let corps = &b[d..d + b[d..].find("\npub fn ").unwrap()];
+    assert!(corps.contains("gpo::audit_effectif_sur(") && !corps.contains("gpo::audit_effectif("), "annulation : lecture sûre seulement");
 }
 
 /// Fichier verrouillé sur un octet par un autre handle (LockFileEx) : l'ouverture et la troncature réussissent,
@@ -1946,7 +2039,7 @@ fn audit_d_17_reecriture_en_place_garde_l_original() {
     // Original illisible (octet verrouillé en exclusif) : refus avant la troncature
     {
         let _verrou = verrouiller_octet(&f, 0, true);
-        assert!(ecrire_d_un_bloc(&f, b"nouveau").unwrap_err().contains("rien n'est modifié"));
+        assert!(ecrire_d_un_bloc(&f, b"nouveau").unwrap_err().contains("fichier inchangé"));
     }
     assert_eq!(std::fs::read(&f).unwrap(), o, "jamais tronqué sans copie");
     // Remise impossible elle aussi (octet 0 verrouillé partagé : lisible, jamais écrit) : la copie reste et c'est dit
@@ -1962,7 +2055,7 @@ fn audit_d_17_reecriture_en_place_garde_l_original() {
     assert!(s.aces.iter().all(|a| ["S-1-5-18", "S-1-5-32-544", "S-1-3-4"].contains(&a.sid.as_str())), "copie réservée : {:?}", s.aces);
     // Copie d'une réécriture interrompue : jamais écrasée, rien n'est écrit tant qu'elle diffère du fichier
     let e = ecrire_d_un_bloc(&f, b"nouveau").unwrap_err();
-    assert!(e.contains("Registry.pol.d4t.orig") && e.contains("rien n'est modifié"), "{e}");
+    assert!(e.contains("Registry.pol.d4t.orig") && e.contains("fichier inchangé"), "{e}");
     assert_eq!(std::fs::read(&copie).unwrap(), o);
     assert!(std::fs::read(&f).unwrap().is_empty());
     // Original remis par l'administrateur : copie identique, l'écriture reprend et la copie est retirée
@@ -1975,22 +2068,43 @@ fn audit_d_17_reecriture_en_place_garde_l_original() {
 
 #[test]
 fn audit_d_17_fichier_vide_refuse_si_des_regles_sont_appliquees() {
-    // D-17 : deR4Tizer n'écrit jamais un fichier de la GPO vide ; vide alors que des règles sont appliquées, il a pu
-    // être tronqué : refus, jamais « aucune stratégie ». Absent, plein, ou sans règle appliquée : comme avant
-    use crate::baseline::{refus_si_vide, FICHIERS_GPO};
-    let racine = dossier_gpo_test("vide");
-    assert_eq!(refus_si_vide(&racine, true), Ok(()), "absents : rien à refuser");
-    for (src, nom) in FICHIERS_GPO {
-        let f = racine.join(src);
-        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-        std::fs::write(&f, b"").unwrap();
-        assert_eq!(refus_si_vide(&racine, false), Ok(()), "{nom} vide sans règle appliquée : admis");
-        let e = refus_si_vide(&racine, true).expect_err("fichier vide, règles appliquées");
-        assert!(e.contains(nom) && e.contains("vide"), "{e}");
-        std::fs::write(&f, b"x").unwrap();
-        assert_eq!(refus_si_vide(&racine, true), Ok(()), "{nom} non vide : admis ici, jugé par sa lecture");
+    // D-17 : un fichier de la GPO vide alors que deR4Tizer l'a écrit a pu être tronqué : refus, jamais « aucune
+    // stratégie ». D-01 : jugé par fichier ; audit.csv seulement si une règle d'audit est appliquée ; vide dès l'origine
+    // (première application en échec) : admis
+    use crate::baseline::vides_admis;
+    use crate::gpo::{lire_audit_si, lire_gpt_si, marquer_gpt_si, modifier_pol_si, VideAdmis};
+    let origine = dossier_gpo_test("vide-origine");
+    let regle = |m: &str| vec![(m.to_string(), Some("0".to_string()))];
+    let (reg, aud) = (regle(r"reg|SOFTWARE\X|Y"), regle("audit|{G}|N"));
+    let admis = |l: &[&Vec<(String, Option<String>)>]| vides_admis(&origine, l.iter().map(|r| r.as_slice()));
+    assert_eq!(admis(&[]), VideAdmis { pol: true, gpt: true, audit: true }, "aucune règle appliquée");
+    assert_eq!(admis(&[&reg]), VideAdmis { pol: false, gpt: false, audit: true }, "audit.csv jamais écrit par deR4Tizer");
+    assert_eq!(admis(&[&reg, &aud]), VideAdmis { pol: false, gpt: false, audit: false });
+    for n in ["Registry.pol", "gpt.ini", "audit.csv"] {
+        std::fs::write(origine.join(n), b"plein").unwrap();
     }
-    let _ = std::fs::remove_dir_all(&racine);
+    assert_eq!(admis(&[&aud]), VideAdmis { pol: false, gpt: false, audit: false }, "plein à l'origine");
+    std::fs::write(origine.join("Registry.pol"), b"").unwrap();
+    assert_eq!(admis(&[&aud]), VideAdmis { pol: true, gpt: false, audit: false }, "vide à l'origine : admis");
+    // S-D5 : la lecture fusionnée elle-même refuse le vide, rien n'est écrit, et le message dit la sortie
+    let d = dossier_gpo_test("vide");
+    let f = d.join("Registry.pol");
+    let notre = crate::gpo::EntreePol::dword(r"Software\X", "Y", 1);
+    std::fs::write(&f, b"").unwrap();
+    for e in [
+        modifier_pol_si(&f, &[notre.clone()], &[], false).unwrap_err(),
+        marquer_gpt_si(&f, false, false).unwrap_err(),
+        lire_gpt_si(&f, false).unwrap_err(),
+        lire_audit_si(&f, false).unwrap_err(),
+    ] {
+        assert!(e.contains("Registry.pol vide") && e.contains("retirer le fichier vide"), "{e}");
+    }
+    assert!(std::fs::read(&f).unwrap().is_empty(), "rien n'est écrit");
+    assert_eq!(modifier_pol_si(&f, &[notre.clone()], &[], true), Ok(vec![]), "témoin : vide admis");
+    assert_eq!(modifier_pol_si(&f, &[notre.clone()], &[], false), Ok(vec![]), "témoin : plein");
+    assert_eq!(modifier_pol_si(&d.join("absent.pol"), &[notre], &[], false), Ok(vec![]), "témoin : absent");
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&origine);
 }
 
 #[test]
@@ -2025,7 +2139,16 @@ fn audit_d_18_audit_renforce_par_un_tiers_laisse() {
     let d = src.find("pub fn annuler(").unwrap();
     let corps = &src[d..d + src[d..].find("\npub fn ").unwrap()];
     let branche = &corps[corps.find("[\"audit\", guid, _] => {").unwrap()..corps.find("[\"journal\", canal] => {").unwrap()];
-    let lue = branche.find("gpo::audit_effectif(guid) else {").expect("valeur actuelle lue");
+    let lue = branche.find("gpo::audit_effectif_sur(guid) else {").expect("valeur actuelle lue");
+    // S-D7 : origine absente ou hors de 0..3 : pas de remise, citée, jamais 0
+    use crate::baseline::{message_origines, origine_audit};
+    for (v, attendu) in [(Some("0"), Some(0)), (Some(" 3 "), Some(3)), (Some("4"), None), (Some("-1"), None), (Some("abc"), None), (None, None)] {
+        assert_eq!(origine_audit(v), attendu, "{v:?}");
+    }
+    assert!(message_origines(&[]).is_empty() && message_origines(&["audit.x".into()]).contains("audit.x"));
+    let origine = branche.find("origine_audit(valeur.as_deref()) else {").expect("origine vérifiée");
+    let inutilisable = &branche[origine..origine + branche[origine..].find("continue;").unwrap()];
+    assert!(origine < lue && inutilisable.contains("remise = false;") && inutilisable.contains("origines.push("), "règle gardée et dite");
     let decision = branche.find("decision_annulation_audit(reglage, avant, actuelle) == Decision::Laisser").expect("décision");
     let pose = branche.find("poser_audit(guid, avant)").expect("remise");
     assert!(lue < decision && decision < pose, "lue, décidée, puis remise");
@@ -2033,7 +2156,7 @@ fn audit_d_18_audit_renforce_par_un_tiers_laisse() {
     assert!(illisible.contains("remise = false;") && illisible.contains("illisibles.push("), "illisible : règle gardée et dite");
     assert!(branche.contains("audit_tiers.push("), "valeur du tiers gardée pour être rétablie");
     assert!(!corps.contains("audit.lignes.retain(|l| l.2 != 0)"), "lignes d'autres outils jamais retirées");
-    let gp = corps.find("etapes.push((\"mise à jour des stratégies (gpupdate)\"").unwrap();
+    let gp = corps.find("let echec_gpupdate = gpo::gpupdate().err();").unwrap();
     let boucle = corps.find("in &audit_tiers {").expect("rétablie après gpupdate");
     assert!(boucle > gp, "après gpupdate");
     let apres = &corps[boucle..];
@@ -2045,17 +2168,29 @@ fn audit_d_18_audit_renforce_par_un_tiers_laisse() {
 fn audit_d_18_taille_de_journal_jamais_reduite_sous_celle_d_un_tiers() {
     // D-18 : la taille d'origine n'est remise que si la taille actuelle est celle posée ou déjà l'origine ; une taille
     // plus grande que celle de la règle (journal ou stratégie d'un tiers) n'est jamais réduite
-    use crate::baseline::{decision_annulation_taille, Decision};
+    use crate::baseline::{strategie_taille_tiers, taille_a_remettre};
+    use crate::gpo::EntreePol;
     const CIBLE: u32 = 1_048_576;
     const MO: u64 = 1024 * 1024;
-    assert_eq!(decision_annulation_taille(CIBLE, 20 * MO, 1024 * MO, None), Decision::RemettreOrigine, "actuelle = posée");
-    assert_eq!(decision_annulation_taille(CIBLE, 20 * MO, 20 * MO, None), Decision::RemettreOrigine, "déjà l'origine");
-    assert_eq!(decision_annulation_taille(CIBLE, 4096 * MO, 4096 * MO, None), Decision::RemettreOrigine, "déjà l'origine, plus grande que la règle");
-    assert_eq!(decision_annulation_taille(CIBLE, 20 * MO, 4096 * MO, None), Decision::Laisser, "agrandie par un tiers");
-    assert_eq!(decision_annulation_taille(CIBLE, 20 * MO, 512 * MO, None), Decision::Laisser, "changée par un tiers");
-    assert_eq!(decision_annulation_taille(CIBLE, 20 * MO, 1024 * MO, Some(4_194_304)), Decision::Laisser, "stratégie d'un tiers plus grande, pas encore relue par Windows");
-    assert_eq!(decision_annulation_taille(CIBLE, 20 * MO, 1024 * MO, Some(20_480)), Decision::RemettreOrigine);
-    assert_eq!(decision_annulation_taille(CIBLE, 20 * MO, 1024 * MO, Some(u64::MAX)), Decision::Laisser, "aucun débordement");
+    assert_eq!(taille_a_remettre(CIBLE, 20 * MO, 1024 * MO, None), Some(20 * MO), "actuelle = posée");
+    assert_eq!(taille_a_remettre(CIBLE, 20 * MO, 20 * MO, None), Some(20 * MO), "déjà l'origine");
+    assert_eq!(taille_a_remettre(CIBLE, 4096 * MO, 4096 * MO, None), Some(4096 * MO), "déjà l'origine, plus grande que la règle");
+    assert_eq!(taille_a_remettre(CIBLE, 20 * MO, 4096 * MO, None), None, "agrandie par un tiers");
+    assert_eq!(taille_a_remettre(CIBLE, 20 * MO, 512 * MO, None), None, "changée par un tiers");
+    assert_eq!(taille_a_remettre(CIBLE, 20 * MO, 1024 * MO, Some(4_194_304)), None, "stratégie d'un tiers plus grande, pas encore relue par Windows");
+    assert_eq!(taille_a_remettre(CIBLE, 20 * MO, 1024 * MO, Some(20_480)), Some(20 * MO));
+    assert_eq!(taille_a_remettre(CIBLE, 20 * MO, 1024 * MO, Some(u64::MAX)), None, "aucun débordement");
+    // D-04 (c) : stratégie d'un tiers entre l'origine et la règle : jamais en dessous ; plus petite que l'origine : l'origine
+    assert_eq!(taille_a_remettre(CIBLE, 20 * MO, 1024 * MO, Some(524_288)), Some(512 * MO), "512 Mo d'un tiers");
+    assert_eq!(taille_a_remettre(CIBLE, 20 * MO, 1024 * MO, Some(1_024)), Some(20 * MO));
+    // D-04 (a) : stratégie d'un tiers dans Registry.pol seul (gpupdate pas encore passé) ; la valeur de la règle n'en est pas une
+    let cle = r"SOFTWARE\Policies\Microsoft\Windows\EventLog\Security";
+    let pol = |v: u32| vec![EntreePol::dword(cle, "MaxSize", v)];
+    assert_eq!(strategie_taille_tiers(&pol(CIBLE), cle, CIBLE, None), None, "valeur de la règle");
+    assert_eq!(strategie_taille_tiers(&pol(4_194_304), &cle.to_lowercase(), CIBLE, None), Some(4_194_304));
+    assert_eq!(strategie_taille_tiers(&pol(20_480), cle, CIBLE, Some("524288")), Some(524_288), "la plus grande");
+    assert_eq!(strategie_taille_tiers(&[], cle, CIBLE, Some("abc")), None);
+    assert_eq!(strategie_taille_tiers(&[EntreePol::texte(cle, "MaxSize", "9")], cle, CIBLE, None), None, "type texte : pas une taille");
     // Câblage : taille lue et décidée avant wevtutil ; illisible : règle gardée et dite
     let src = include_str!("baseline.rs");
     let d = src.find("pub fn annuler(").unwrap();
@@ -2063,7 +2198,13 @@ fn audit_d_18_taille_de_journal_jamais_reduite_sous_celle_d_un_tiers() {
     let branche = &corps[corps.find("[\"taille\", canal] => {").unwrap()..];
     let branche = &branche[..branche.find("_ => {}").unwrap()];
     let lue = branche.find("lire_taille_journal(canal) else {").expect("taille actuelle lue");
-    let decision = branche.find("decision_annulation_taille(").expect("décision");
+    // D-04 (b) : stratégie MaxSize illisible : rien n'est touché
+    let reg = &corps[corps.find("LectureRegistre::Illisible(e) => {").unwrap()..];
+    assert!(reg[..reg.find("continue;").unwrap()].contains("tailles_illisibles.extend(canal_taille(cle, nom));"), "stratégie illisible retenue");
+    let retenue = branche.find("if tailles_illisibles.iter().any(").expect("stratégie illisible relue");
+    let bloc = &branche[retenue..retenue + branche[retenue..].find("continue;").unwrap()];
+    assert!(bloc.contains("remise = false;") && retenue < branche.find("wevtutil.exe").unwrap());
+    let decision = branche.find("taille_a_remettre(ko, t, actuelle, strategie_taille_tiers(&pol, cle_taille, ko, registre))").expect("décision");
     assert!(lue < decision && decision < branche.find("wevtutil.exe").unwrap(), "lue, décidée, puis remise");
     let illisible = &branche[lue..lue + branche[lue..].find("continue;").unwrap()];
     assert!(illisible.contains("remise = false;") && illisible.contains("illisibles.push("), "illisible : règle gardée et dite");
@@ -13320,7 +13461,7 @@ fn baseline_t3_annulation_rend_les_valeurs_d_origine_apres_gpupdate() {
     let src = include_str!("baseline.rs");
     let d = src.find("pub fn annuler(").unwrap();
     let corps = &src[d..];
-    let gp = corps.find("etapes.push((\"mise à jour des stratégies (gpupdate)\"").expect("gpupdate");
+    let gp = corps.find("let echec_gpupdate = gpo::gpupdate().err();").expect("gpupdate");
     let rm = corps.find("let pas_remises = remettre_valeurs(&valeurs_a_remettre);").expect("remise après gpupdate");
     assert!(rm > gp, "valeurs d'origine remises après gpupdate");
     assert!(corps.contains("valeurs_a_remettre.retain(|(c, nm, _, _, _)| !ajouts.iter()"), "réglage partagé encore utilisé : non remis");

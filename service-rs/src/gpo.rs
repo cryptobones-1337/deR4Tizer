@@ -154,6 +154,47 @@ pub fn ecrire_d_un_bloc(chemin: &Path, contenu: &[u8]) -> Result<(), String> {
     }
 }
 
+// Coutures de test (relecture et audit du lot D), hors du binaire : le comportement actuel, que les tests doivent
+// refuser. Remplacées par le correctif qui suit.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VideAdmis {
+    pub pol: bool,
+    pub gpt: bool,
+    pub audit: bool,
+}
+
+#[cfg(test)]
+pub fn modifier_pol_si(f: &Path, ajouts: &[EntreePol], retraits: &[EntreePol], _vide_admis: bool) -> Result<Vec<EntreePol>, String> {
+    modifier_pol_de(f, ajouts, retraits)
+}
+
+#[cfg(test)]
+pub fn marquer_gpt_si(f: &Path, audit: bool, _vide_admis: bool) -> Result<(), String> {
+    marquer_gpt_de(f, audit)
+}
+
+#[cfg(test)]
+pub fn lire_gpt_si(f: &Path, _vide_admis: bool) -> Result<String, String> {
+    lire_gpt_de(f)
+}
+
+#[cfg(test)]
+pub fn lire_audit_si(f: &Path, _vide_admis: bool) -> Result<AuditCsv, String> {
+    lire_audit_de(f)
+}
+
+#[cfg(test)]
+pub fn libelle_audit(libelle: &str) -> Option<u32> {
+    let l = libelle.to_lowercase();
+    Some(match (l.contains("succ"), l.contains("fail") || l.contains("chec")) {
+        (true, true) => 3,
+        (true, false) => 1,
+        (false, true) => 2,
+        _ => 0,
+    })
+}
+
 /// Droits de la copie de l'original : SYSTEM, administrateurs et son propriétaire (« OW »), sans rien hériter du dossier,
 /// les droits de l'original pouvant être plus stricts que ceux du dossier
 const DROITS_COPIE: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)";
