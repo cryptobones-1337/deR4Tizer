@@ -1015,14 +1015,17 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
     substring, SID that decides when both are known (`cor_r3_compte_exact_pas_sous_chaine`), and from the XML of the
     logs to the incident for a local account matched by its SID (`cor_r3_bout_en_bout_par_sid`);
   - COR-R4: clearing of a log, once per hour;
-  - COR-R5: service from a temporary folder, `ProgramData` or PowerShell; not from Program Files or Windows;
+  - COR-R5: service from a temporary folder, `ProgramData` or PowerShell; not from Program Files or Windows; read on
+    the text before secret masking, kept in memory only (audit of #337, S337-02: a made-up service name such as
+    `A_TOKEN='` hid the path; `cor_r5_lit_le_texte_d_origine`);
   - COR-R6: three different detections of the same program, case ignored; not two, nor three
     programs, nor Info alerts;
   - COR-R7: security service stopped, audit policy changed; not an Info state change;
   - COR-R9: Remote Desktop from a public address (Critical), other session (Alert); not from the local
     network.
   The time windows (5 min, 30 min, 10 min, one hour) are not exercised: the engine reads the clock itself.
-  COR-R10 is not tested: its check downloads the LOLDrivers list. None is exercised in the VM scenarios;
+  COR-R10 is not tested: its check downloads the LOLDrivers list; only the image path it reads, before masking, is
+  (`cor_r10_image_du_texte_d_origine`). None is exercised in the VM scenarios;
   the Kali campaign measures several of them (`campagne-kali-premier-passage.md` and `campagne-kali-sixieme-lot.md`): COR-R1,
   COR-R2, COR-R4, COR-R5, COR-R7 and COR-R9 as TP, not consolidated. Known limit, not fixed: COR-R9 through
   Remote Desktop measured as Alert and not as Critical (order of logons type 3 then type 10). COR-R3 was measured as
