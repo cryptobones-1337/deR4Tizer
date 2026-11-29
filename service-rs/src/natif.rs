@@ -466,6 +466,12 @@ fn ouvrir_identite(chemin: &str) -> Result<std::fs::File, ErreurOuverture> {
     ouvrir_sans_traverser_lien(std::path::Path::new(chemin), 0x80)
 }
 
+/// Le fichier est-il là, sans qu'aucun lien du chemin soit suivi (D-5) ? Un chemin qui passe par un lien compte comme
+/// présent : la lecture qui suit le refuse (lecture_fichier) et le rend non signé
+pub fn present_sans_lien(chemin: &str) -> bool {
+    matches!(ouvrir_identite(chemin), Ok(_) | Err(ErreurOuverture::Lien) | Err(ErreurOuverture::Detourne(_)))
+}
+
 /// Lecture d'un fichier à échéance. Un chemin que le service ne doit pas ouvrir (lisible_en_systeme) ou qui passe par un
 /// lien (jonction, lien symbolique, vers un partage peut-être) n'est jamais lu : Ok(None), c'est-à-dire non signé, hors
 /// catalogue, empreinte illisible (sens méfiant). La clé porte l'identité du fichier lue par handle (identite_fichier,
