@@ -65,6 +65,9 @@ pub struct Sante {
     /// SAN-013 : compteurs du SIEM déjà signalés, et heure du dernier constat
     siem_signale: crate::siem::CompteursSiem,
     san013: Option<i64>,
+    /// SAN-013, journal du service : lignes non écrites déjà signalées, et heure du dernier constat (D-22)
+    journal_signale: u64,
+    san013_journal: Option<i64>,
     /// SAN-014 : heure du dernier constat de la configuration non chargée
     san014: Option<i64>,
 }
@@ -201,13 +204,15 @@ impl Sante {
 
 impl Sante {
     /// SAN-013 (pure, testée ; audit du 2026-11-23, A-6-3) : historique du SIEM incomplet. Constat à la première perte
-    /// d'événements (file pleine), au premier événement non écrit faute de place dans le fichier du jour, et à la première
-    /// suppression d'un jour précédent pour la taille totale, chacun aussitôt ; une hausse d'un compteur déjà signalé : une
-    /// fois par 24 h au plus. Une inondation d'événements qui masquerait une attaque est donc dite, jamais tue
+    /// d'événements (file pleine), au premier événement non écrit faute de place dans le fichier du jour, ou parce que ce
+    /// fichier ne s'ouvre ou ne s'écrit pas (audit du 2026-11-29, D-21), et à la première suppression d'un jour précédent pour
+    /// la taille totale, chacun aussitôt ; une hausse d'un compteur déjà signalé : une fois par 24 h au plus. Une inondation
+    /// d'événements qui masquerait une attaque est donc dite, jamais tue
     pub fn observer_siem(&mut self, c: crate::siem::CompteursSiem, t: i64) -> Option<Alerte> {
         let s = self.siem_signale;
-        let premiere = (c.pertes > 0 && s.pertes == 0) || (c.plafonnes > 0 && s.plafonnes == 0) || (c.purges_taille > 0 && s.purges_taille == 0);
-        let hausse = c.pertes > s.pertes || c.plafonnes > s.plafonnes || c.purges_taille > s.purges_taille;
+        let premiere = (c.pertes > 0 && s.pertes == 0) || (c.plafonnes > 0 && s.plafonnes == 0) || (c.purges_taille > 0 && s.purges_taille == 0)
+            || (c.non_ecrits > 0 && s.non_ecrits == 0);
+        let hausse = c.pertes > s.pertes || c.plafonnes > s.plafonnes || c.purges_taille > s.purges_taille || c.non_ecrits > s.non_ecrits;
         if !premiere && !(hausse && self.san013.is_none_or(|x| t - x >= RAPPEL_S)) {
             return None;
         }
@@ -220,19 +225,32 @@ impl Sante {
         if c.plafonnes > 0 {
             parties.push(format!("{} événement(s) non écrit(s), plafond du jour atteint ({} Mo)", c.plafonnes, crate::siem::PLAFOND_JOUR / (1024 * 1024)));
         }
+        if c.non_ecrits > 0 {
+            parties.push(format!("{} événement(s) non écrit(s), fichier du jour impossible à ouvrir ou à écrire (tenu ouvert, disque plein)", c.non_ecrits));
+        }
         if c.purges_taille > 0 {
             parties.push(format!("{} fichier(s) d'un jour précédent supprimé(s) pour la taille totale (1 Go)", c.purges_taille));
         }
         Some(constat(regles::SAN_013, "Alerte", "mini-SIEM",
-            format!("historique du mini-SIEM incomplet depuis le démarrage : {} ; une inondation d'événements peut masquer une attaque (les alertes restent dans la liste des alertes)", parties.join(" ; "))))
+            format!("historique du mini-SIEM incomplet depuis le démarrage : {} ; une inondation d'événements ou un fichier tenu ouvert peut masquer une attaque (les alertes restent dans la liste des alertes)", parties.join(" ; "))))
     }
 }
 
 impl Sante {
-    /// Lignes non écrites dans journal.txt
-    #[allow(dead_code)]
-    pub fn observer_journal(&mut self, _non_ecrites: u64, _t: i64) -> Option<Alerte> {
-        None
+    /// SAN-013 pour le journal du service (pure, testée ; audit du 2026-11-29, D-22) : lignes non écrites dans journal.txt
+    /// depuis le démarrage (fichier tenu ouvert par un compte lecteur, plafond, disque plein). Constat à la première ; une
+    /// hausse : une fois par 24 h au plus
+    pub fn observer_journal(&mut self, non_ecrites: u64, t: i64) -> Option<Alerte> {
+        let premiere = non_ecrites > 0 && self.journal_signale == 0;
+        let hausse = non_ecrites > self.journal_signale;
+        if !premiere && !(hausse && self.san013_journal.is_none_or(|x| t - x >= RAPPEL_S)) {
+            return None;
+        }
+        self.san013_journal = Some(t);
+        self.journal_signale = non_ecrites;
+        Some(constat(regles::SAN_013, "Alerte", "journal du service",
+            format!("journal du service incomplet : {non_ecrites} ligne(s) non écrite(s) dans journal.txt depuis le démarrage (fichier tenu ouvert par un autre \
+                programme, plafond atteint ou disque plein) ; elles sont dans le journal d'événements de Windows (Application, source deR4Tizer)")))
     }
 }
 

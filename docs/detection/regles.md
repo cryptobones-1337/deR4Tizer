@@ -1117,7 +1117,7 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
 | SAN-010 | Interface absent from an active session for more than 15 min (after a grace period of 5 min at session opening or at service startup), despite the restart task | `sante.rs`, `natif.rs` | Critical (maintainer's decision, 2026-10-31: without an interface, a local finding is seen by no one) | aucune (none) |
 | SAN-011 | Interface repeatedly stopped: 3 disappearances within one hour in the same session | `sante.rs`, `natif.rs` | Alert | aucune (none) |
 | SAN-012 | Alerts not followed for lack of room: more than 500 unclosed incidents (the alert stays in `alertes.json`) | `sante.rs` | Critical | aucune (none) |
-| SAN-013 | Mini-SIEM history incomplete: events lost (queue of 20,000 full), events not written (file of the day at the cap of 1 GB / 30, about 34 MB), or file of a previous day deleted because of the total size (1 GB) | `sante.rs`, `siem.rs` | Alert | aucune (none) |
+| SAN-013 | Mini-SIEM history incomplete: events lost (queue of 20,000 full), events not written (file of the day at the cap of 1 GB / 30, about 34 MB, or impossible to open or to write), or file of a previous day deleted because of the total size (1 GB); or service log incomplete (lines not written to `journal.txt`) | `sante.rs`, `siem.rs`, `commun.rs` | Alert | aucune (none) |
 | SAN-014 | Configuration present but not loaded: `config.json` unreadable, refused (owner, hard links) or malformed after three attempts; the service runs with the default configuration and does not rewrite the file | `sante.rs`, `moniteur.rs`, `commun.rs` | Critical | aucune (none) |
 
 - **Rationale**: a switched-off collection silences the rules that depend on it; without a finding, this silence looks like
@@ -1170,6 +1170,22 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   memory. **Limit**: a standard account can still saturate the current day (what it does next that day is no
   longer written to the SIEM, the alerts stay in `alertes.json`): that is what SAN-013 says; cap to be measured in a
   VM on an ordinary machine. Tests: `siem_purge_par_jour`, `sante_san013_historique_incomplet`.
+  Audit of 2026-11-29, D-21: an event whose file of the day could not be opened (held open without write sharing by a
+  reader account, for example just after a restart of the service) or written (disk full) was lost without a counter
+  and counted as recorded; it is now counted, a line of the service log says so (1st, 10th, 100th…) and SAN-013 is
+  raised at the first one. The file is opened again at the next event; after a cut write, the next event starts on its
+  own line. Unit tests added, not run yet (`siem_echec_d_ecriture_rendu`, `siem_non_ecrit_compte_et_san013`); the real
+  lock during a restart has not been tried.
+- **SAN-013, service log** (audit of 2026-11-29, D-22): `journal.txt` is opened again for each line; a reader account
+  that held it open without write sharing made every line disappear, without a trace. A line that cannot be written
+  is now counted, sent to the Windows event log (Application, source deR4Tizer), and the next line written says how
+  many are missing at that place; finding at the first one (destination "journal du service"), then once per 24 h at
+  most on a rise. The lock itself is not prevented: the lines stay out of `journal.txt` while it lasts, and the
+  Application log is readable by any interactive account and can be pushed out by noise. A lock that makes the open
+  wait instead of failing (oplock) is not covered. Same counter when the rotation is refused and `journal.txt` reaches
+  4 MB (D-7). Unit tests added, not run yet (`journal_lignes_non_ecrites_comptees`,
+  `sante_journal_du_service_incomplet`, `journal_plafond_quand_la_rotation_echoue`); the write to the event log by the
+  installed service has not been tried.
 - **SAN-014** (audit of 2026-11-23, C-3): a `config.json` present but unreadable (lock, rights, owner refused,
   several hard links) or malformed passed for absent: the service ran with the default configuration, and
   the first settings command wrote it over the legitimate configuration. Now `commun::lire_etat` distinguishes
