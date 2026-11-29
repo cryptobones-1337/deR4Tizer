@@ -21,7 +21,7 @@ cargo test --release
 - The `windows` job of the CI runs the same command (MSVC toolchain) on every PR and on `main`, and checks that the
   service does not depend on the Visual C++ runtime (`dumpbin /dependents`). GitHub Actions was disabled from
   2026-10-22 to 2026-11-17; since then, this job runs on every PR (469 passed on 2026-11-19, run 44480286774 (PR #205, `cd36ee4`, 2026-11-19)).
-- 2026-11-30, batch D (D-17, D-18): `cargo check --tests --locked` (MSVC toolchain, local): no error. Unit tests
+- 2026-11-30, batch D (D-17, D-18, then the fixes after its review and security audit): `cargo check --tests --locked` (MSVC toolchain, local): no error. Unit tests
   added, not run yet.
 
 ## Build
