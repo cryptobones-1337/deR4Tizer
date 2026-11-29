@@ -7377,7 +7377,10 @@ fn structure_4688_et_siem_masques() {
     assert!(branche.contains(r#"let ligne = commun::masquer_secrets(&v("CommandLine"));"#), "{branche}");
     let enregistrer = &siem[siem.find("pub fn enregistrer(").unwrap()..];
     let enregistrer = &enregistrer[..enregistrer.find("\n}").unwrap()];
-    assert!(enregistrer.contains("masquer_secrets(&e.message)"), "{enregistrer}");
+    assert!(enregistrer.contains("let e = preparer(e);"), "{enregistrer}");
+    let preparer = &siem[siem.find("pub(crate) fn preparer(").unwrap()..];
+    let preparer = &preparer[..preparer.find("\n}").unwrap()];
+    assert!(preparer.contains("masquer_secrets(&e.message)") && preparer.contains("masquer_secrets(&e.destination)"), "{preparer}");
     // Les règles PRC voient la ligne non masquée : le masquage de processus.rs ne sert qu'aux copies publiées
     // (`ligne_publiee`, appelée pour l'alerte après la décision, et copies bornées de l'arbre et du cache)
     let processus = include_str!("processus.rs");
