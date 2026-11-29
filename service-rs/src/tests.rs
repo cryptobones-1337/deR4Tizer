@@ -13343,6 +13343,50 @@ fn fuite_du_jeton(texte: &str) -> bool {
     (0..JETON_ESSAI.len() - 2).any(|i| texte.contains(&JETON_ESSAI[i..i + 3]))
 }
 
+/// Audit du 2026-11-29 (D-6, D-20) : toute la valeur d'un en-tête Authorization est masquée, schéma connu ou non, et une
+/// valeur à blancs dans un argument cité en entier l'est jusqu'au guillemet (ou au « ; » d'une chaîne de connexion)
+#[test]
+fn audit_d_6_autorisation_et_valeurs_a_blancs_masquees() {
+    use crate::commun::masquer_secrets;
+    let mut essais = 0;
+    for schema in ["ApiKey", "SSWS", "Bot", "Splunk", "OAuth", "Key", "GenieKey", "PVEAPIToken"] {
+        for ligne in [format!(r#"curl -H "Authorization: {schema} S3cretJeton" https://h/"#),
+                      format!(r#"curl -H 'Proxy-Authorization: {schema} S3cretJeton' https://h/"#),
+                      format!(r#"irm https://h/ -Headers @{{Authorization="{schema} S3cretJeton"; X="y"}}"#),
+                      format!(r#"{{"Authorization": "{schema} S3cretJeton"}}"#),
+                      format!(r#"curl -d "{{\"Authorization\": \"{schema} S3cretJeton\"}}" https://h/"#),
+                      format!("Authorization: {schema} S3cretJeton")] {
+            let m = masquer_secrets(&ligne);
+            assert!(!m.contains("S3cretJeton"), "{ligne} → {m}");
+            assert_eq!(masquer_secrets(&m), m, "masquage stable : {m}");
+            essais += 1;
+        }
+    }
+    assert_eq!(essais, 48);
+    // Contexte gardé, témoins inchangés
+    assert!(masquer_secrets(r#"curl -H "Authorization: ApiKey S3cret" https://h/"#).ends_with(r#"" https://h/"#));
+    for ligne in ["Authorization: Bearer", r#"curl -H "Authorization: Bearer $jeton" https://h/"#, "authorization facile"] {
+        assert_eq!(masquer_secrets(ligne), ligne);
+    }
+    assert_eq!(masquer_secrets(r#"curl -H "Authorization: Basic abc" https://h/"#), r#"curl -H "Authorization: Basic ***" https://h/"#);
+    // Sans guillemet : l'option et l'adresse qui suivent restent
+    assert_eq!(masquer_secrets("x Authorization: S3cret --verbose"), "x Authorization: *** --verbose");
+    assert_eq!(masquer_secrets("x Authorization: S3cret https://h/"), "x Authorization: *** https://h/");
+    // D-20 : valeur à blancs dans un argument cité en entier
+    for (ligne, attendu) in [
+        (r#"cmd /c set "DB_PASSWORD=my pass phrase" && app.exe"#, r#"cmd /c set "DB_PASSWORD=***" && app.exe"#),
+        (r#"app --connection "Server=.;User Id=sa;Password=P4ss word;""#, r#"app --connection "Server=.;User Id=sa;Password=***;""#),
+        (r#"app "token=un deux" suite"#, r#"app "token=***" suite"#),
+        ("a;password=x & echo fin", "a;password=*** & echo fin"),
+    ] {
+        assert_eq!(masquer_secrets(ligne), attendu);
+        assert_eq!(masquer_secrets(attendu), attendu, "masquage stable");
+    }
+    torturer_texte(r#"curl -H "Authorization: ApiKey é\"x" 'proxy-authorization= "a;password=b c"#, &mut |s| {
+        let _ = masquer_secrets(s);
+    });
+}
+
 /// Revue de #324, A324-1 : jetons d'authentification HTTP et d'API (en-tête Authorization de curl -H ou
 /// Invoke-WebRequest -Headers, options -Token / --token, paramètres token= / access_token= / api_key= d'une adresse ou
 /// d'un argument, variables d'environnement *_TOKEN, *_SECRET, *_API_KEY, adresse https://<jeton>@hôte) : masqués,
