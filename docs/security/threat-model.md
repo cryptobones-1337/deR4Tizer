@@ -216,7 +216,9 @@ as the service on the channel.
   computed on the same command bounded and unmasked, never written (review of #324, test
   `tache_longue_detection_sur_commande_non_masquee`). Each 4688 line is masked once, and masking costs linear time
   (a 32,768-character line built to slow it down is masked in a few milliseconds, test
-  `masquer_secrets_cout_lineaire`). Alerts and response events written before this version keep the pieces of a
+  `masquer_secrets_cout_lineaire`; a line that names all the tools with a secret cost 17 to 24 times more, measured by
+  the audit of 2026-11-29 outside the service, D-23: the common tables are now read once per word, cost guard by counter
+  added, not run yet, time not measured). Alerts and response events written before this version keep the pieces of a
   secret cut before its `@` until they leave the history. Masking follows known patterns: for any tool (`net use`, `net user`, `/pass:`,
   `/password:`, `--password`, `-Password`, `-Credential`, `ConvertTo-SecureString`, `PGPASSWORD=` and similar
   variables, `compte:motdepasse@` in an address; since the review of #324, A324-1: the value of an `Authorization:`
@@ -361,8 +363,15 @@ Privileged operations, audit of 2026-11-23: the local GPO is read fail-closed be
   processes in a loop no longer pushes the previous days out of the SIEM (A-6-3, fixed in the lab): the file of the day
   is never deleted, and beyond its ceiling (1 GB / 30) the events of the day are no longer written but counted;
   it can therefore still silence the SIEM for the rest of the day, and make its queue overflow: finding SAN-013 says so
-  (first loss, first ceiling, first purge by size). The service log rotates over 5 generations
-  (A-8-3, fixed in the lab): provoked noise must write more than 10 MB to erase a line. The SIEM (`siem\`, 30 days
+  (first loss, first ceiling, first purge by size; since D-21, audit of 2026-11-29, also the first event whose file of
+  the day cannot be opened or written, unit tests added, not run yet). The service log rotates over 5 generations
+  (A-8-3, fixed in the lab): provoked noise must write more than 10 MB to erase a line. A reader account that holds
+  `journal.txt` open without delete sharing made each line destroy a generation (four out of five lost) and the file
+  grow without bound (D-7); one that holds it without write sharing silenced it without a trace (D-22). Now a refused
+  rotation replaces no generation by a newer one, `journal.txt` stops at 4 MB (28 MB in all at worst), and a line that cannot be
+  written is counted, sent to the Windows event log (Application) and reported by SAN-013; unit tests added, not run
+  yet, nothing tried with a real service. Such an account can still keep the lines out of `journal.txt` while it holds
+  it, and the Application log, readable by every interactive account, can be pushed out by noise. The SIEM (`siem\`, 30 days
   and 1 GB at most) and the service log (`journal.txt`, 2 MB, then `journal.1.txt` to `journal.5.txt`, each
   rotation stating the interval covered) stay on the monitored machine: an administrator can
   erase them, and an intrusion older than these limits is no longer there. Only a copy already sent elsewhere escapes this,

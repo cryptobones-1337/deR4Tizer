@@ -1501,8 +1501,31 @@ fn nom_outil(v: &str) -> String {
 
 /// Outil qui porte un secret dans ses options (`OPTIONS_PAR_OUTIL`)
 pub(crate) fn outil_a_secret(nom: &str) -> bool {
-    OPTIONS_PAR_OUTIL.iter().any(|(outils, _, _)| outils.contains(&nom))
+    outil_connu(nom).is_some()
 }
+
+/// Outil de `OPTIONS_PAR_OUTIL` avec ses seules options, dans l'ordre de la table (D-23)
+struct OutilASecret {
+    nom: &'static str,
+    options: Vec<(&'static str, Forme)>,
+}
+
+fn outil_connu(nom: &str) -> Option<&'static OutilASecret> {
+    static OUTILS: OnceLock<Vec<OutilASecret>> = OnceLock::new();
+    OUTILS.get_or_init(|| {
+        let mut v: Vec<OutilASecret> = Vec::new();
+        for nom in OPTIONS_PAR_OUTIL.iter().flat_map(|(outils, _, _)| outils.iter().copied()) {
+            if !v.iter().any(|o| o.nom == nom) {
+                let options = OPTIONS_PAR_OUTIL.iter().filter(|(outils, _, _)| outils.contains(&nom)).map(|&(_, o, f)| (o, f)).collect();
+                v.push(OutilASecret { nom, options });
+            }
+        }
+        v
+    }).iter().find(|o| o.nom == nom)
+}
+
+/// Outils actifs, partagés (jamais copiés tant qu'ils ne changent pas) entre les mots cités d'une ligne (D-23)
+type Actifs = std::rc::Rc<Vec<&'static OutilASecret>>;
 
 /// Lanceurs dont la commande suit une option : `cmd /c …`, `powershell -c …`. Après cette option, le mot suivant est en tête
 /// de commande
@@ -1563,12 +1586,56 @@ thread_local! {
 /// Masque d'un mot pour les outils actifs `noms`, dans leur ordre, comme `zones_de_mots` (tests)
 #[cfg(test)]
 pub(crate) fn masque_par_noms(noms: &[&str], mot: &str) -> Option<Masque> {
-    noms.iter().copied().chain([""]).find_map(|o| secret_d_option(o, mot))
+    let actifs: Vec<&OutilASecret> = noms.iter().filter_map(|n| outil_connu(n)).collect();
+    masque_du_mot(&actifs, mot)
 }
 
-pub(crate) fn secret_d_option(outil: &str, mot: &str) -> Option<Masque> {
+/// `mot` commence par l'option `o`, avec au moins un caractère de plus
+fn commence_par(mot: &str, o: &str, casse: bool) -> bool {
+    mot.len() > o.len() && mot.get(..o.len()).is_some_and(|x| if casse { x == o } else { x.eq_ignore_ascii_case(o) })
+}
+
+/// Masque d'un mot (décision pure, testée contre `secret_d_option`) : les tables communes, qui ne dépendent pas de l'outil et
+/// passent avant lui, sont lues une seule fois, puis les seules options des outils actifs, dans leur ordre (audit du
+/// 2026-11-29, D-23 : toutes les tables étaient relues pour chaque outil actif, à chaque mot)
+fn masque_du_mot(actifs: &[&'static OutilASecret], mot: &str) -> Option<Masque> {
+    secret_commun(mot).or_else(|| actifs.iter().find_map(|o| secret_de_l_outil(o, mot)))
+}
+
+fn secret_commun(mot: &str) -> Option<Masque> {
     #[cfg(test)]
-    LECTURES_DES_TABLES.with(|l| l.set((l.get().0 + 1, l.get().1 + OPTIONS_PAR_OUTIL.len() as u64)));
+    LECTURES_DES_TABLES.with(|l| l.set((l.get().0 + 1, l.get().1)));
+    if let Some(p) = PREFIXES_DU_SECRET.iter().find(|p| commence_par(mot, p, false)) {
+        return Some(Masque::Dans(p.len()));
+    }
+    OPTIONS_SUIVIES_DU_SECRET.iter().any(|o| mot.eq_ignore_ascii_case(o)).then_some(Masque::Suivant(None))
+}
+
+fn secret_de_l_outil(outil: &OutilASecret, mot: &str) -> Option<Masque> {
+    #[cfg(test)]
+    LECTURES_DES_TABLES.with(|l| l.set((l.get().0, l.get().1 + outil.options.len() as u64)));
+    for &(option, forme) in &outil.options {
+        let sans_casse = option.starts_with('/');
+        let egal = if sans_casse { mot.eq_ignore_ascii_case(option) } else { mot == option };
+        match forme {
+            Forme::Suivie if egal => return Some(Masque::Suivant(None)),
+            Forme::CompteSuivi(c) if egal => return Some(Masque::Suivant(Some(c))),
+            Forme::Collee if commence_par(mot, option, !sans_casse) => return Some(Masque::Dans(option.len())),
+            Forme::CompteColle(c) if commence_par(mot, option, !sans_casse) => {
+                let reste = mot.get(option.len()..).unwrap_or("");
+                if let Some(i) = reste.find(c).filter(|i| i + 1 < reste.len()) {
+                    return Some(Masque::Dans(option.len() + i + 1));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Décision d'avant D-23 pour un outil et un mot, gardée telle quelle : référence des tests de `masque_du_mot`
+#[cfg(test)]
+pub(crate) fn secret_d_option(outil: &str, mot: &str) -> Option<Masque> {
     let commence = |o: &str, casse: bool| mot.len() > o.len() && mot.get(..o.len()).is_some_and(|x| if casse { x == o } else { x.eq_ignore_ascii_case(o) });
     if let Some(p) = PREFIXES_DU_SECRET.iter().find(|p| commence(p, false)) {
         return Some(Masque::Dans(p.len()));
@@ -1601,7 +1668,7 @@ pub(crate) fn secret_d_option(outil: &str, mot: &str) -> Option<Masque> {
 /// Ligne de commande secrets masqués, pour tout ce qui est stocké ou publié (SIEM, alertes, etat.json, exports) ; jamais pour
 /// la détection, qui analyse la ligne entière (pur, testé ; audit du 2026-11-23, A-6-1). Remplace par `***` : la valeur des
 /// options de `OPTIONS_SUIVIES_DU_SECRET` et `PREFIXES_DU_SECRET` (tout outil), celle des options de `OPTIONS_PAR_OUTIL` pour
-/// leurs seuls outils (`secret_d_option`, revue de #269), la valeur de `ConvertTo-SecureString`, les mots de passe
+/// leurs seuls outils (`masque_du_mot`, revue de #269), la valeur de `ConvertTo-SecureString`, les mots de passe
 /// de `net use` (tout argument qui n'est ni une option, ni un lecteur, ni un chemin réseau, ni `*`) et de `net user <compte>
 /// <mot de passe>`, et le mot de passe d'une adresse `schéma://compte:motdepasse@hôte`. Une valeur entre guillemets est
 /// masquée en entier ; une valeur qui est une expression PowerShell (`$variable`, `(…)`) ne l'est pas. Le texte entre
@@ -1618,16 +1685,16 @@ pub fn masquer_secrets(ligne: &str) -> String {
     let sans_ajout = emettre(&s, &jetons);
     let ajoutees = zones_ajoutees(&s);
     if ajoutees.is_empty() {
-        return masquer_mots(&sans_ajout, 0, &[]);
+        return masquer_mots(&sans_ajout);
     }
     // Jamais moins que sans zone ajoutée : une zone ajoutée peut couvrir le nom d'outil ou le guillemet dont `masquer_mots`
     // a besoin pour la suite ; ce qu'il masque sans elles est donc réuni aux zones, puis il relit le texte réuni
     let mut mots = Vec::new();
-    zones_de_mots(&sans_ajout, 0, &[], 0, &mut mots);
+    zones_de_mots(&sans_ajout, 0, &Actifs::default(), 0, &mut mots);
     let mut toutes = replacer_zones(&mots, &jetons);
     toutes.extend(jetons);
     toutes.extend(ajoutees);
-    masquer_mots(&emettre(&s, &reunir(toutes)), 0, &[])
+    masquer_mots(&emettre(&s, &reunir(toutes)))
 }
 
 /// Zones (début, fin en octets) triées, celles qui se recouvrent ou se touchent réunies, les vides retirées
@@ -2066,27 +2133,28 @@ fn mots_de_net(s: &str, mots: &[(usize, usize)]) -> Vec<bool> {
     net
 }
 
-/// `herites` : outils à secret actifs là où ce texte est cité (`Start-Process schtasks -ArgumentList '/p x'`, revue de #269)
-fn masquer_mots(s: &str, profondeur: u8, herites: &[String]) -> String {
+fn masquer_mots(s: &str) -> String {
     let mut zones = Vec::new();
-    zones_de_mots(s, profondeur, herites, 0, &mut zones);
+    zones_de_mots(s, 0, &Actifs::default(), 0, &mut zones);
     emettre(s, &reunir(zones))
 }
 
-/// Zones que `masquer_mots` remplace, décalées de `base` (début de `s` dans le texte lu), dans l'ordre du texte
-fn zones_de_mots(s: &str, profondeur: u8, herites: &[String], base: usize, zones: &mut Vec<(usize, usize)>) {
+/// Zones que `masquer_mots` remplace, décalées de `base` (début de `s` dans le texte lu), dans l'ordre du texte ; `herites` :
+/// outils à secret actifs là où ce texte est cité (`Start-Process schtasks -ArgumentList '/p x'`, revue de #269)
+fn zones_de_mots(s: &str, profondeur: u8, herites: &Actifs, base: usize, zones: &mut Vec<(usize, usize)>) {
     let mots = mots_de_commande(s);
     let texte = |k: usize| mots.get(k).and_then(|&(a, b)| s.get(a..b)).unwrap_or("");
     // Pour chaque mot : partie masquée (octets du mot, début et fin) ; outils à secret actifs pour un mot entre guillemets
     let mut masques: Vec<Option<(usize, usize)>> = vec![None; mots.len()];
-    let mut contextes: Vec<Vec<String>> = vec![Vec::new(); mots.len()];
+    let sans_outil = Actifs::default();
+    let mut contextes: Vec<Actifs> = vec![Actifs::clone(&sans_outil); mots.len()];
     // Deux états (revue de #269, D2 et D3). `actifs` : les outils qui portent un secret vus dans la commande ; le passage vers
     // l'un d'eux est permis sur n'importe quel mot (`start /b schtasks`, `call schtasks`, `psexec … -d schtasks`, « Processus
     // créé: schtasks ») et reste acquis jusqu'au séparateur suivant (verrou : au pire on masque trop). `outil` : l'outil
     // courant, qui ne passe à un outil sans secret qu'en tête de commande (premier mot, après un séparateur, après « : »,
     // après `cmd /c` ou `powershell -c`) ou comme commande d'un lanceur direct, jamais sur la valeur d'une option (`/tr
     // cmd.exe`). La commande d'un lanceur met fin à ses options : le lanceur quitte `actifs` (`sshpass -p x ssh -p 22`)
-    let mut actifs: Vec<String> = herites.to_vec();
+    let mut actifs = Actifs::clone(herites);
     let mut outil = String::new();
     let mut tete = true;
     let net = mots_de_net(s, &mots);
@@ -2103,7 +2171,7 @@ fn zones_de_mots(s: &str, profondeur: u8, herites: &[String], base: usize, zones
         let (a, z) = interieur(brut);
         let t = brut.get(a..z).unwrap_or("");
         if separateur_de_commandes(brut) {
-            actifs.clear();
+            actifs = Actifs::clone(&sans_outil);
             outil.clear();
             tete = true;
             continue;
@@ -2111,12 +2179,12 @@ fn zones_de_mots(s: &str, profondeur: u8, herites: &[String], base: usize, zones
         let nom = nom_outil(t);
         let precedent = if k > 0 { texte(k - 1).get(interieur(texte(k - 1)).0..interieur(texte(k - 1)).1).unwrap_or("") } else { "" };
         let lancee = commande_lancee(&outil, brut, precedent);
-        if lancee {
-            actifs.retain(|a| *a != outil);
+        if lancee && actifs.iter().any(|a| a.nom == outil) {
+            Actifs::make_mut(&mut actifs).retain(|a| a.nom != outil);
         }
-        if outil_a_secret(&nom) {
-            if !actifs.contains(&nom) {
-                actifs.push(nom.clone());
+        if let Some(connu) = outil_connu(&nom) {
+            if !actifs.iter().any(|a| a.nom == nom) {
+                Actifs::make_mut(&mut actifs).push(connu);
             }
             outil = nom;
             tete = false;
@@ -2133,10 +2201,9 @@ fn zones_de_mots(s: &str, profondeur: u8, herites: &[String], base: usize, zones
             tete = true;
         }
         if brut.starts_with('"') || brut.starts_with('\'') {
-            contextes[k] = actifs.clone();
+            contextes[k] = Actifs::clone(&actifs);
         }
-        let masque = actifs.iter().map(String::as_str).chain([""]).find_map(|o| secret_d_option(o, t));
-        match masque {
+        match masque_du_mot(&actifs, t) {
             Some(Masque::Dans(o)) => masques[k] = Some((a + o, z)),
             Some(Masque::Suivant(separateur)) => {
                 let brut_v = texte(k + 1);
@@ -2171,7 +2238,7 @@ fn zones_de_mots(s: &str, profondeur: u8, herites: &[String], base: usize, zones
         }
         // Texte entre guillemets : lu comme une ligne (powershell -c "…"), trois niveaux au plus
         let t = s.get(a..b).unwrap_or("");
-        let herites = contextes.get(k).map_or(&[] as &[String], Vec::as_slice);
+        let herites = contextes.get(k).unwrap_or(&sans_outil);
         if let Some(q) = t.chars().next().filter(|c| *c == '"' || *c == '\'') {
             let ferme = t.len() > 1 && t.ends_with(q);
             let dedans = t.get(1..if ferme { t.len() - 1 } else { t.len() }).unwrap_or("");
@@ -2275,10 +2342,14 @@ pub fn avec_echeance_unique<T: Send + 'static>(garde: &'static std::sync::atomic
 }
 
 /// Taille au-delà de laquelle journal.txt tourne, et générations gardées : journal.1.txt (la plus récente) à journal.5.txt,
-/// 12 Mo au plus en tout (audit du 2026-11-23, A-8-3 : une seule génération, un bruit provoqué effaçait l'historique en
-/// deux rotations)
+/// 12 Mo environ en tout (audit du 2026-11-23, A-8-3 : une seule génération, un bruit provoqué effaçait l'historique en
+/// deux rotations) ; rotation empêchée par un fichier tenu ouvert : sept fichiers (une génération en attente, journal.0.txt,
+/// et journal.txt compris) de `PLAFOND_JOURNAL` au plus, 28 Mo
 pub const TAILLE_JOURNAL: u64 = 2 * 1024 * 1024;
 pub const GENERATIONS_JOURNAL: usize = 5;
+/// Plafond de journal.txt quand sa rotation échoue (fichier tenu ouvert sans partage de suppression par un compte lecteur ;
+/// audit du 2026-11-29, D-7) : au-delà, les lignes vont au journal d'événements de Windows
+pub const PLAFOND_JOURNAL: u64 = 2 * TAILLE_JOURNAL;
 
 /// Rotation due (pure, testée)
 pub fn rotation_due(taille: u64) -> bool {
@@ -2310,24 +2381,32 @@ fn bornes_journal(f: &Path) -> (String, String) {
     (debut.unwrap_or_else(|| "inconnu".into()), fin.unwrap_or_else(|| "inconnu".into()))
 }
 
-/// Fait tourner journal.txt du dossier `d` : journal.4 → journal.5 (l'ancien journal.5 est remplacé), …, journal.txt →
-/// journal.1 ; rend la ligne qui dit l'intervalle couvert par journal.1, écrite en tête du nouveau journal ; None sans
-/// journal.txt ou si son renommage échoue (testé). Un renommage dans le même dossier garde les droits du fichier, hérités du
-/// dossier de données (lecteurs compris) ; la désinstallation efface tout le contenu du dossier
+/// Fait tourner journal.txt du dossier `d` : journal.txt → journal.0 (attente), journal.4 → journal.5 (l'ancien journal.5 est
+/// remplacé), …, journal.0 → journal.1 ; rend la ligne qui dit l'intervalle couvert par journal.1, écrite en tête du nouveau
+/// journal ; None sans journal.txt ou si un renommage échoue (testé). Audit du 2026-11-29, D-7 : journal.txt est déplacé
+/// d'abord, et le décalage s'arrête au premier refus, donc aucune génération n'est remplacée par une plus récente qui ne
+/// peut pas suivre (fichier tenu ouvert par un compte lecteur) ; journal.0, s'il reste, est repris à l'appel suivant, avant
+/// journal.txt. Un renommage dans le même dossier garde les droits du fichier, hérités du dossier de données (lecteurs
+/// compris) ; la désinstallation efface tout le contenu du dossier
 pub fn tourner_journal(d: &Path) -> Option<String> {
     let f = d.join("journal.txt");
     fs::metadata(&f).ok()?;
-    let (debut, fin) = bornes_journal(&f);
-    for g in (1..GENERATIONS_JOURNAL).rev() {
-        let _ = fs::rename(d.join(format!("journal.{g}.txt")), d.join(format!("journal.{}.txt", g + 1)));
+    let generation = |g: usize| d.join(format!("journal.{g}.txt"));
+    // Seule l'absence constatée permet de prendre la place d'une génération en attente
+    let absent = |p: &Path| matches!(fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    if absent(&generation(0)) {
+        fs::rename(&f, generation(0)).ok()?;
     }
-    fs::rename(&f, d.join("journal.1.txt")).ok()?;
+    let (debut, fin) = bornes_journal(&generation(0));
+    // Décalage jusqu'à la première place libre seulement (laissée par un décalage interrompu), sinon jusqu'à la dernière, qui
+    // est remplacée : répété, un décalage interrompu ne pousse pas d'autre génération dehors
+    let place = (1..=GENERATIONS_JOURNAL).find(|&g| absent(&generation(g))).unwrap_or(GENERATIONS_JOURNAL);
+    for g in (0..place).rev() {
+        fs::rename(generation(g), generation(g + 1)).ok()?;
+    }
     Some(format!("journal : rotation au-delà de {} Mo ; journal.1.txt couvre {debut} à {fin} ; générations gardées : journal.1 à journal.{GENERATIONS_JOURNAL}",
         TAILLE_JOURNAL / (1024 * 1024)))
 }
-
-/// Plafond de journal.txt quand sa rotation échoue
-pub const PLAFOND_JOURNAL: u64 = 2 * TAILLE_JOURNAL;
 
 /// Ce que `journal` garde d'une ligne à l'autre, sous son verrou : lignes non écrites depuis la dernière ligne écrite, et
 /// ligne de rotation pas encore écrite
@@ -2337,24 +2416,51 @@ pub(crate) struct EtatJournal {
     pub(crate) rotation: Option<String>,
 }
 
-/// Écrit une ligne dans journal.txt du dossier `d`, rotation comprise (essayée sous Windows par les tests)
-pub(crate) fn ecrire_ligne(d: &Path, ligne: &str, _etat: &mut EtatJournal) -> Result<(), String> {
+/// Écrit une ligne dans journal.txt du dossier `d`, rotation comprise (essayée sous Windows par les tests). Échec (fichier tenu
+/// ouvert sans partage d'écriture, plafond atteint, disque plein) : la raison est rendue et la ligne comptée ; l'écriture
+/// suivante qui réussit dit d'abord combien de lignes manquent à cet endroit (audit du 2026-11-29, D-22)
+pub(crate) fn ecrire_ligne(d: &Path, ligne: &str, etat: &mut EtatJournal) -> Result<(), String> {
     let f = d.join("journal.txt");
+    let taille = || fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
     // Rotation : au-delà de 2 Mo, sur 5 générations (un bruit provoqué n'efface pas tout)
-    let rotation = if fs::metadata(&f).map(|m| rotation_due(m.len())).unwrap_or(false) { tourner_journal(d) } else { None };
-    if let Ok(mut fichier) = fs::OpenOptions::new().create(true).append(true).open(&f) {
-        if let Some(r) = rotation {
-            let _ = writeln!(fichier, "{}  {}\r", maintenant(), r);
+    if rotation_due(taille()) {
+        if let Some(r) = tourner_journal(d) {
+            etat.rotation = Some(r);
         }
-        let _ = writeln!(fichier, "{}  {}\r", maintenant(), ligne);
     }
-    Ok(())
+    let heure = maintenant();
+    let mut texte = String::new();
+    if let Some(r) = &etat.rotation {
+        texte.push_str(&format!("{heure}  {r}\r\n"));
+    }
+    if etat.non_ecrites > 0 {
+        texte.push_str(&format!("{heure}  journal : {} ligne(s) non écrite(s) ici (fichier tenu ouvert, plafond ou disque plein) ; en service, voir le \
+            journal d'événements de Windows (Application, source deR4Tizer)\r\n", etat.non_ecrites));
+    }
+    texte.push_str(&format!("{heure}  {ligne}\r\n"));
+    let ecrit = (|| {
+        if taille().saturating_add(texte.len() as u64) > PLAFOND_JOURNAL {
+            return Err(std::io::Error::other(format!("plafond de {} Mo atteint, rotation impossible", PLAFOND_JOURNAL / (1024 * 1024))));
+        }
+        fs::OpenOptions::new().create(true).append(true).open(&f)?.write_all(texte.as_bytes())
+    })();
+    match ecrit {
+        Ok(()) => {
+            *etat = EtatJournal::default();
+            Ok(())
+        }
+        Err(e) => {
+            etat.non_ecrites = etat.non_ecrites.saturating_add(1);
+            Err(e.to_string())
+        }
+    }
 }
 
-/// Lignes non écrites dans journal.txt depuis le démarrage
-#[allow(dead_code)]
+/// Lignes non écrites dans journal.txt depuis le démarrage, lues par le fil « sante » (SAN-013, D-22)
+static LIGNES_NON_ECRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub fn lignes_non_ecrites() -> u64 {
-    0
+    LIGNES_NON_ECRITES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub fn journal(message: &str) {
@@ -2371,7 +2477,13 @@ pub fn journal(message: &str) {
         crate::natif::journal_evenements(&propre, false);
         return;
     }
-    let _ = ecrire_ligne(dossier(), &propre, &mut etat);
+    // Ligne non écrite (D-22) : comptée, et en service écrite au journal d'événements de Windows, jamais perdue sans trace
+    if let Err(raison) = ecrire_ligne(dossier(), &propre, &mut etat) {
+        LIGNES_NON_ECRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if crate::natif::est_systeme() {
+            crate::natif::journal_evenements(&format!("journal.txt non écrit ({}) : {propre}", ligne_de_journal(&raison)), false);
+        }
+    }
 }
 
 /// Table de déduplication (clé → dernière fois) bornée : entrées plus anciennes que `age` retirées, puis, au-delà de

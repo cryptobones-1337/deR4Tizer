@@ -177,6 +177,8 @@ pub fn pertes() -> u64 {
 /// parce que le total dépassait 1 Go, depuis le démarrage (audit du 2026-11-23, A-6-3)
 static PLAFONNES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static PURGES_TAILLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Événements non écrits parce que le fichier du jour ne s'ouvre ou ne s'écrit pas, depuis le démarrage (audit du 2026-11-29, D-21)
+static NON_ECRITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Compteurs d'un historique incomplet, lus par le fil « sante » (SAN-013)
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -189,7 +191,7 @@ pub struct CompteursSiem {
 
 pub fn compteurs() -> CompteursSiem {
     use std::sync::atomic::Ordering::Relaxed;
-    CompteursSiem { pertes: pertes(), plafonnes: PLAFONNES.load(Relaxed), purges_taille: PURGES_TAILLE.load(Relaxed), non_ecrits: 0 }
+    CompteursSiem { pertes: pertes(), plafonnes: PLAFONNES.load(Relaxed), purges_taille: PURGES_TAILLE.load(Relaxed), non_ecrits: NON_ECRITS.load(Relaxed) }
 }
 
 /// Actions de réponse journalisées dans le SIEM (phase 4, PR 4.1) : les commandes qui agissent sur le poste
@@ -607,6 +609,8 @@ pub(crate) struct FichierJour<W> {
     jour: String,
     f: W,
     taille: u64,
+    /// Dernière écriture en échec, peut-être coupée : la suivante commence par une fin de ligne
+    coupee: bool,
 }
 
 /// Issue de l'écriture d'un événement
@@ -619,30 +623,55 @@ pub(crate) enum Ecriture {
 }
 
 /// Écrit un événement dans le fichier de son jour, ouvert par `ouvrir` (fichier et taille actuelle) s'il n'est pas déjà ce
-/// fichier (testé avec un écrivain fourni)
+/// fichier (testé avec un écrivain fourni). Ouverture ou écriture impossible, heure illisible : rendu en échec, jamais tenu
+/// pour écrit (audit du 2026-11-29, D-21) ; une ouverture refusée est essayée de nouveau à l'événement suivant
 pub(crate) fn ecrire_evenement<W: Write>(fichier: &mut Option<FichierJour<W>>, e: &Evenement,
                                          ouvrir: impl FnOnce(&str) -> std::io::Result<(W, u64)>) -> Ecriture {
     // Fichier du jour de l'événement (AAAAMMJJ)
     let jour: String = e.heure.chars().filter(|c| c.is_ascii_digit()).take(8).collect();
-    if jour.len() == 8 {
-        if fichier.as_ref().is_none_or(|x| x.jour != jour) {
-            *fichier = ouvrir(&jour).ok().map(|(f, taille)| FichierJour { jour, f, taille });
-        }
-        if let Some(x) = fichier.as_mut() {
-            if let Ok(ligne) = serde_json::to_string(e) {
-                if !place_du_jour(x.taille, ligne.len()) {
-                    return Ecriture::Plafonne;
-                } else if writeln!(x.f, "{ligne}").is_ok() {
-                    x.taille = x.taille.saturating_add(ligne.len() as u64 + 1);
-                }
-            }
+    if jour.len() != 8 {
+        return Ecriture::Echec("heure de l'événement illisible".into());
+    }
+    let mut ligne = match serde_json::to_string(e) {
+        Ok(l) => l,
+        Err(er) => return Ecriture::Echec(format!("mise en forme : {er}")),
+    };
+    if fichier.as_ref().is_none_or(|x| x.jour != jour) {
+        *fichier = None;
+        match ouvrir(&jour) {
+            Ok((f, taille)) => *fichier = Some(FichierJour { jour, f, taille, coupee: false }),
+            Err(er) => return Ecriture::Echec(format!("ouverture : {er}")),
         }
     }
-    Ecriture::Ecrit
+    let Some(x) = fichier.as_mut() else { return Ecriture::Echec("fichier du jour non ouvert".into()) };
+    if !place_du_jour(x.taille, ligne.len() + usize::from(x.coupee)) {
+        return Ecriture::Plafonne;
+    }
+    ligne.push('\n');
+    if x.coupee {
+        ligne.insert(0, '\n');
+    }
+    match x.f.write_all(ligne.as_bytes()) {
+        Ok(()) => {
+            x.taille = x.taille.saturating_add(ligne.len() as u64);
+            x.coupee = false;
+            Ecriture::Ecrit
+        }
+        Err(er) => {
+            x.coupee = true;
+            Ecriture::Echec(format!("écriture : {er}"))
+        }
+    }
 }
 
-/// Événement non écrit, ouverture ou écriture du fichier du jour impossible
-pub(crate) fn compter_non_ecrit(_raison: &str) {}
+/// Événement non écrit, ouverture ou écriture du fichier du jour impossible : compté (SAN-013), une ligne de journal à la 1re,
+/// 10e, 100e… (testé)
+pub(crate) fn compter_non_ecrit(raison: &str) {
+    let n = NON_ECRITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if puissance_de_dix(n) {
+        commun::journal(&format!("mini-SIEM : fichier du jour ({raison}), {n} événement(s) non écrit(s) depuis le démarrage"));
+    }
+}
 
 fn boucle(rx: Receiver<Evenement>, alertes: Arc<Mutex<Vec<Alerte>>>) {
     let mut correlation = Correlation::default();
@@ -653,23 +682,28 @@ fn boucle(rx: Receiver<Evenement>, alertes: Arc<Mutex<Vec<Alerte>>>) {
     let mut dernier_menage = Instant::now().checked_sub(Duration::from_secs(86_400)).unwrap_or_else(Instant::now);
     let mut ecrits = 0u64;
     while let Ok(e) = rx.recv() {
-        ecrits += 1;
-        if ecrits == 1 || ecrits % 5000 == 0 {
-            commun::journal(&format!("mini-SIEM : {ecrits} événement(s) enregistré(s) depuis le démarrage"));
-        }
         let ecriture = ecrire_evenement(&mut fichier, &e, |jour| {
             let f = commun::ouvrir_pour_ecrire(fs::OpenOptions::new().create(true).append(true),
                 dossier().join(format!("evenements-{jour}.ndjson")))?;
             let taille = f.metadata().map(|m| m.len()).unwrap_or(0);
             Ok((f, taille))
         });
-        if ecriture == Ecriture::Plafonne {
-            // Plafond du jour atteint : l'événement n'est pas écrit (compté ; une ligne de journal à la 1re, 10e,
-            // 100e…) ; la corrélation le voit quand même
-            let n = PLAFONNES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            if puissance_de_dix(n) {
-                commun::journal(&format!("mini-SIEM : plafond du jour atteint ({} Mo), {n} événement(s) non écrit(s) depuis le démarrage", PLAFOND_JOUR / (1024 * 1024)));
+        // Plafond du jour atteint, ou fichier du jour impossible à ouvrir ou à écrire (D-21) : l'événement n'est pas écrit
+        // (compté ; une ligne de journal à la 1re, 10e, 100e…) ; la corrélation le voit quand même
+        match ecriture {
+            Ecriture::Ecrit => {
+                ecrits += 1;
+                if ecrits == 1 || ecrits % 5000 == 0 {
+                    commun::journal(&format!("mini-SIEM : {ecrits} événement(s) enregistré(s) depuis le démarrage"));
+                }
             }
+            Ecriture::Plafonne => {
+                let n = PLAFONNES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if puissance_de_dix(n) {
+                    commun::journal(&format!("mini-SIEM : plafond du jour atteint ({} Mo), {n} événement(s) non écrit(s) depuis le démarrage", PLAFOND_JOUR / (1024 * 1024)));
+                }
+            }
+            Ecriture::Echec(raison) => compter_non_ecrit(&raison),
         }
         let nouveaux = correlation.analyser(&e);
         if !nouveaux.is_empty() {

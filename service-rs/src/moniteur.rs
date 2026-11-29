@@ -614,6 +614,8 @@ impl Moniteur {
                     constats.extend(sante.observer_remontee(crate::notifications::echec_depuis(), t));
                     // SAN-013 : historique du SIEM incomplet (audit du 2026-11-23, A-6-3)
                     constats.extend(sante.observer_siem(crate::siem::compteurs(), t));
+                    // SAN-013 : journal du service incomplet (audit du 2026-11-29, D-22)
+                    constats.extend(sante.observer_journal(commun::lignes_non_ecrites(), t));
                     // SAN-014 : configuration présente mais non chargée (audit du 2026-11-23, C-3)
                     constats.extend(sante.observer_config(configuration_non_chargee(), t));
                     crate::notifications::publier_compteurs(crate::sante::compteurs(&etats, non_clos));
