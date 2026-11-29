@@ -153,8 +153,10 @@ as the service on the channel.
   published chains are cut at 1,000 and 1,024 characters. Feedback on detection (audit of #323, S323-02): `Lien` and
   `Signaux` tell reader accounts, and so any program running under the console account, what the detection sees:
   why a chain was cut at its head (`pid-reutilise`, `parent-termine`, `parent-service`...) and which rule codes fired
-  on which process. This helps an attacker tune an evasion (check that a reused parent PID cuts the chain, or which
-  command line stops raising a code); it opens no new evasion, since the rule itself is public in the repository and
+  on which process. This helps an attacker tune an evasion (check which command line stops raising a code; since
+  D-13, on main after v4.4, unit tests added, not run yet, a reused parent PID no longer cuts the chain of a child already
+  followed, within one hour after the parent was last seen and 4,096 previous holders; beyond, or when an ended process has
+  no followed child, its signals are still lost); it opens no new evasion, since the rule itself is public in the repository and
   unchanged. Same category as the published blind spots (collections), accepted on the same basis. The SIEM also keeps 400 characters of the command line of each process creation (4688),
   all accounts, 30 days, readable by reader accounts, and the syslog export or the API transmits them. Since the audit
   of 2026-11-23 (A-6-1, fixed in the lab), recognized secrets are masked (`***`) before any storage or publication:

@@ -1770,6 +1770,40 @@ fn d13_alerte_sans_pid_repris() {
     assert_eq!(a.iter().map(|a| (a.processus.as_str(), a.score, a.pid)).collect::<Vec<_>>(), [("cmd", 12, None)]);
 }
 
+/// D-13, mémoire bornée : un ancien porteur dont plus aucun processus suivi ne descend est oublié ; au-delà d'`ANCIENS_MAX`
+/// le plus ancien sans signal est retiré, celui qui porte un signal reste. L'enfant d'un ancien porteur retiré est sa
+/// propre tête (« parent-inconnu ») : il n'est jamais rattaché au repreneur
+#[test]
+fn d13_anciens_porteurs_bornes() {
+    use crate::chaines::ANCIENS_MAX;
+    let explorateur = format!(r"{}\explorer.exe", crate::natif::dossier_windows());
+    let mut arbre = arbre_avec_chemins(&[(100, "explorer", 4), (200, "cmd", 100), (300, "pwsh", 200)], &[(100, &explorateur)]);
+    arbre.maj(&liste_t1(&[(100, "explorer", 4), (200, "git", 100), (300, "pwsh", 200)]));
+    assert_eq!(arbre.anciens(), 1);
+    arbre.maj(&liste_t1(&[(100, "explorer", 4), (200, "git", 100), (300, "autre", 100)]));
+    assert_eq!(arbre.anciens(), 0, "enfant repris à son tour, sans enfant : plus personne n'en descend");
+    let t = 134_000_000_000_000_000u64;
+    let mut arbre = crate::chaines::Arbre::default();
+    arbre.fixer_pid_service(PID_SERVICE_ESSAI);
+    arbre.creation_a(100, Some(4), &explorateur, None, Some(t));
+    for i in 0..=(ANCIENS_MAX as u32 + 10) {
+        let h = t + 10 + 2 * u64::from(i);
+        arbre.creation_a(200, Some(100), &format!(r"C:\X\p{i}.exe"), None, Some(h));
+        arbre.creation_a(1000 + i, Some(200), &format!(r"C:\X\e{i}.exe"), None, Some(h + 1));
+        if i == 0 {
+            arbre.signaler(200, 5, "premier");
+        }
+    }
+    assert_eq!(arbre.anciens(), ANCIENS_MAX);
+    arbre.signaler(1000, 7, "second");
+    arbre.signaler(1001, 7, "orphelin");
+    arbre.signaler(200, 7, "porteur présent");
+    assert_eq!(chaine_de(&arbre, "e0"), Some(("p0 → e0".into(), 12)), "ancien porteur avec un signal : gardé");
+    assert_eq!(chaine_de(&arbre, "e1"), Some(("e1".into(), 7)), "ancien porteur retiré");
+    let orphelin = arbre.chaines().into_iter().find(|c| c.racine == "e1").expect("chaîne de e1");
+    assert_eq!(orphelin.noeuds[0].lien, "parent-inconnu");
+}
+
 /// D-13, interface (contrôle de source, l'action elle-même n'est pas exercée) : tuer et suspendre sont refusés sur un
 /// processus de chaîne dont la fin est publiée, avant la question ; jamais sur la seule absence de la liste (« Vivant »
 /// faux aussi pour un processus né depuis la dernière liste, qui doit rester arrêtable)

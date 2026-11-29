@@ -9,8 +9,9 @@
 //! sa création : un PID de parent réutilisé (entrée gardée une heure) ne rattache plus un enfant à un inconnu. Un PID
 //! repris repart sans signaux, même à nom égal. Les programmes lancés par le service sortent des chaînes.
 //!
-//! Audit du 2026-11-29 : une liste illisible ne termine personne (D-14) ; l'identité et l'entité d'une chaîne sont figées à
-//! sa première alerte, tant que sa tête est gardée (D-15).
+//! Audit du 2026-11-29 : l'ancien porteur d'un PID repris, parent d'un processus suivi, garde sa place et ses signaux sous
+//! une clé à lui (`Cle`, D-13) ; une liste illisible ne termine personne (D-14) ; l'identité et l'entité d'une chaîne sont
+//! figées à sa première alerte, tant que sa tête est gardée (D-15).
 
 use crate::commun::{self, Alerte};
 use crate::natif::InfoListe;
@@ -42,6 +43,28 @@ pub(crate) fn racine(chemin: &str, dossier_windows: &str) -> bool {
 }
 const SEUIL_CHAINE: i32 = 12;
 const DUREE_SIGNAL: Duration = Duration::from_secs(3600);
+
+/// Clé d'un processus dans l'arbre (D-13) : le PID pour son porteur présent ; pour un ancien porteur gardé, un numéro
+/// d'ordre (à partir de 1) au-dessus des 32 bits du PID
+pub(crate) type Cle = u64;
+
+fn cle(pid: u32) -> Cle {
+    Cle::from(pid)
+}
+
+/// PID d'une clé (les 32 bits bas), porteur présent ou ancien
+fn pid_de(cle: Cle) -> u32 {
+    (cle & Cle::from(u32::MAX)) as u32
+}
+
+/// Ancien porteur d'un PID repris ?
+fn est_ancien(cle: Cle) -> bool {
+    cle > Cle::from(u32::MAX)
+}
+
+/// Anciens porteurs gardés au plus (D-13, mémoire bornée) : au-delà, le plus ancien sans signal est retiré (à défaut, le
+/// plus ancien), compté dans mesures.json sous « chaines.anciens_retires »
+pub(crate) const ANCIENS_MAX: usize = 4096;
 
 /// Alertes CHA-001 au plus par chaîne et par heure (T-1) : au-delà, l'alerte n'est pas levée et elle est comptée
 /// (`alertes_plafonnees`, publié dans mesures.json sous « chaines.alertes_plafonnees »)
@@ -135,6 +158,9 @@ pub struct NoeudChaine {
     pub(crate) naissance_ft: u64,
     #[serde(skip)]
     pub(crate) fin_ft: Option<u64>,
+    /// Clé dans l'arbre (deux nœuds peuvent avoir le même PID : ancien porteur et repreneur) ; jamais écrite
+    #[serde(skip)]
+    pub(crate) cle: Cle,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -395,6 +421,9 @@ struct Processus {
     /// Lancé par le service ou par l'un de ses descendants (fixé à l'entrée : un PID de parent repris plus tard ne le
     /// change pas)
     du_service: bool,
+    /// Parent dont le PID a été repris après la création de ce processus : clé de l'ancien porteur (D-13), jamais le
+    /// repreneur, même une fois l'ancien porteur retiré
+    ancien_parent: Option<Cle>,
     /// Tête de chaîne : identité et entité d'incident de la première alerte CHA-001 (D-15)
     alertee: Option<(String, String)>,
 }
@@ -510,8 +539,14 @@ struct Signal {
 
 #[derive(Default)]
 pub struct Arbre {
-    processus: HashMap<u32, Processus>,
-    signaux: HashMap<u32, Vec<Signal>>,
+    processus: HashMap<Cle, Processus>,
+    signaux: HashMap<Cle, Vec<Signal>>,
+    /// PID nommés comme parent par une entrée (sur-ensemble, refait à chaque purge) : la reprise d'un autre PID n'a pas
+    /// d'enfant à chercher
+    parents: HashSet<u32>,
+    /// Anciens porteurs gardés, du plus ancien au plus récent, et dernier numéro d'ordre donné (D-13)
+    anciens: Vec<Cle>,
+    numero_ancien: u64,
     /// Par chaîne (programme de tête, PID et heure de création) : score déjà alerté, et quand
     deja_alertees: HashMap<String, (i32, Instant)>,
     /// Par chaîne : début de la fenêtre d'une heure et alertes levées dans cette fenêtre (plafond)
@@ -563,7 +598,7 @@ impl Arbre {
     fn marquer(&mut self, pid: u32, windows: &str) {
         let d = self.descend_du_service(pid, windows);
         let service = self.pid_service();
-        let Some(e) = self.processus.get_mut(&pid) else { return };
+        let Some(e) = self.processus.get_mut(&cle(pid)) else { return };
         e.du_service = d;
         let usurpe = !d && e.parent == service && pid != service && !e.chemin.is_empty() && !programme_du_service(&e.chemin, windows);
         if usurpe {
@@ -571,13 +606,77 @@ impl Arbre {
         }
     }
 
-    /// Oublie ce qui a plus d'une heure
+    /// Le PID est repris (D-13) : son ancien porteur quitte la clé du PID, avec ses signaux. Il est gardé, terminé, sous
+    /// une clé à lui si une entrée suivie est son enfant (il vivait à sa création, avant celle du repreneur) ; ses enfants
+    /// désignent cette clé, jamais le repreneur. Sans enfant, il est oublié avec ses signaux (T-1). `naissance` : celle du
+    /// repreneur, une entrée née en même temps ou après elle n'est jamais un enfant de l'ancien porteur
+    fn archiver(&mut self, pid: u32, naissance: u64) {
+        let signaux = self.signaux.remove(&cle(pid));
+        let Some(mut p) = self.processus.remove(&cle(pid)) else { return };
+        // Le service et les PID du système ne changent pas de porteur pendant que le service tourne
+        if pid <= 4 || pid == self.pid_service() || !self.parents.contains(&pid) {
+            return;
+        }
+        p.vivant = false;
+        p.fin = Some(p.fin.unwrap_or(u64::MAX).min(naissance.saturating_sub(1)));
+        let ordonne = p.exacte || p.par_4688;
+        let enfants: Vec<Cle> = self.processus.iter()
+            .filter(|(_, e)| e.parent == pid && e.ancien_parent.is_none() && parent_vivait(p.naissance, ordonne, p.fin, e.naissance))
+            .map(|(c, _)| *c).collect();
+        if enfants.is_empty() {
+            return;
+        }
+        if self.anciens.len() >= ANCIENS_MAX {
+            let i = self.anciens.iter().position(|c| !self.signaux.contains_key(c)).unwrap_or(0);
+            let c = self.anciens.remove(i);
+            self.processus.remove(&c);
+            self.signaux.remove(&c);
+            crate::mesure::compter("chaines.anciens_retires");
+        }
+        self.numero_ancien += 1;
+        let ancienne = (self.numero_ancien << 32) | cle(pid);
+        for c in enfants {
+            if let Some(e) = self.processus.get_mut(&c) {
+                e.ancien_parent = Some(ancienne);
+            }
+        }
+        self.processus.insert(ancienne, p);
+        self.anciens.push(ancienne);
+        if let Some(s) = signaux {
+            self.signaux.insert(ancienne, s);
+        }
+    }
+
+    /// Entrée du parent d'un processus : l'ancien porteur de son PID s'il a été repris depuis, sinon le porteur présent
+    fn cle_parent(p: &Processus) -> Cle {
+        p.ancien_parent.unwrap_or(cle(p.parent))
+    }
+
+    /// Anciens porteurs gardés (tests)
+    #[cfg(test)]
+    pub(crate) fn anciens(&self) -> usize {
+        self.anciens.len()
+    }
+
+    /// Oublie ce qui a plus d'une heure, et les anciens porteurs dont aucun processus suivi ne descend plus
     fn purger(&mut self) {
         self.processus.retain(|_, p| p.vu.elapsed() < DUREE_SIGNAL);
+        let mut designes: HashSet<Cle> = HashSet::new();
+        for p in self.processus.iter().filter(|(c, _)| !est_ancien(**c)).map(|(_, p)| p) {
+            // Remontée d'ancien porteur en ancien porteur (chacun visité une fois)
+            let mut suivant = p.ancien_parent;
+            while let Some(c) = suivant.filter(|c| designes.insert(*c)) {
+                suivant = self.processus.get(&c).and_then(|a| a.ancien_parent);
+            }
+        }
+        self.processus.retain(|c, _| !est_ancien(*c) || designes.contains(c));
+        let processus = &self.processus;
+        self.anciens.retain(|c| processus.contains_key(c));
+        self.parents = processus.values().map(|p| p.parent).collect();
         for s in self.signaux.values_mut() {
             s.retain(|x| x.vu.elapsed() < DUREE_SIGNAL);
         }
-        self.signaux.retain(|_, s| !s.is_empty());
+        self.signaux.retain(|c, s| !s.is_empty() && (!est_ancien(*c) || processus.contains_key(c)));
         self.deja_alertees.retain(|_, (_, t)| t.elapsed() < DUREE_SIGNAL);
         self.plafond.retain(|_, (t, _, _)| t.elapsed() < DUREE_SIGNAL);
     }
@@ -590,9 +689,9 @@ impl Arbre {
     /// `maj`, avec la lecture du chemin d'un programme vivant (`natif::chemin_processus` ; synthétique dans les tests) :
     /// le chemin d'un candidat racine (nom de RACINES) est lu tant qu'il manque, car c'est lui seul qui en fait une
     /// racine (audit du 2026-11-23, A-7-5). Un PID de la liste dont l'entrée a été vue terminée, ou dont le parent ou le
-    /// nom diffère, est un autre processus : nouvelle entrée, sans les signaux de l'ancien (T-1). Liste vide : elle
-    /// n'a pas pu être lue (le service s'y voit toujours ; `natif::processus_lu` en erreur) : seuls les délais d'une heure
-    /// passent, aucune fin n'est posée (D-14)
+    /// nom diffère, est un autre processus : nouvelle entrée, sans les signaux de l'ancien (T-1 ; `archiver`). Liste vide :
+    /// elle n'a pas pu être lue (le service s'y voit toujours ; `natif::processus_lu` en erreur) : seuls les délais d'une
+    /// heure passent, aucune fin n'est posée (D-14)
     pub fn maj_avec(&mut self, liste: &HashMap<u32, InfoListe>, chemin_de: &dyn Fn(u32) -> String) {
         if liste.is_empty() {
             self.purger();
@@ -605,19 +704,18 @@ impl Arbre {
         for (&pid, p) in liste {
             let neuf = || Processus {
                 nom: p.nom.clone(), parent: p.parent, chemin: String::new(), ligne: String::new(), vu: maintenant, vivant: true,
-                naissance: heure, exacte: false, par_4688: false, fin: None, du_service: false, alertee: None,
+                naissance: heure, exacte: false, par_4688: false, fin: None, du_service: false, ancien_parent: None, alertee: None,
             };
-            if !self.processus.contains_key(&pid) {
-                nouveaux.push(pid);
-            }
-            let e = self.processus.entry(pid).or_insert_with(neuf);
-            let autre = !e.nom.eq_ignore_ascii_case(&p.nom) || e.fin.is_some() || (e.parent != 0 && e.parent != p.parent);
+            let autre = self.processus.get(&cle(pid))
+                .is_some_and(|e| !e.nom.eq_ignore_ascii_case(&p.nom) || e.fin.is_some() || (e.parent != 0 && e.parent != p.parent));
             if autre {
                 // Identifiant réutilisé par un autre programme, ou par le même programme relancé
-                *e = neuf();
-                self.signaux.remove(&pid);
+                self.archiver(pid, heure);
+            }
+            if !self.processus.contains_key(&cle(pid)) {
                 nouveaux.push(pid);
             }
+            let e = self.processus.entry(cle(pid)).or_insert_with(neuf);
             if e.parent == 0 {
                 e.parent = p.parent;
             }
@@ -633,8 +731,9 @@ impl Arbre {
             self.marquer(pid, &windows);
         }
         let precedente = self.derniere_maj;
-        for (pid, p) in self.processus.iter_mut() {
-            let present = liste.contains_key(pid);
+        for (c, p) in self.processus.iter_mut() {
+            // Un ancien porteur (déjà terminé) n'est jamais celui que la liste montre sous son PID
+            let present = !est_ancien(*c) && liste.contains_key(&pid_de(*c));
             // Absent : terminé avant cette liste s'il était dans la précédente, ou s'il est né avant elle (un processus
             // créé après la lecture de la liste, connu par son 4688, n'y est pas encore)
             if !present && p.fin.is_none() && (p.vivant || p.naissance <= precedente) {
@@ -647,7 +746,7 @@ impl Arbre {
     }
 
     pub fn completer(&mut self, pid: u32, chemin: &str, ligne: Option<&str>) {
-        if let Some(p) = self.processus.get_mut(&pid) {
+        if let Some(p) = self.processus.get_mut(&cle(pid)) {
             if p.chemin.is_empty() {
                 p.chemin = chemin.to_string();
             }
@@ -666,9 +765,10 @@ impl Arbre {
 
     /// Création vue par l'audit (4688) avec son heure (TimeCreated, `heure_4688`) : un processus bref, terminé avant la
     /// lecture de la liste, garde sa place dans l'arbre et son parent. PID réutilisé (autre programme, ou même programme
-    /// créé à une autre heure) : l'entrée est remplacée et ses signaux effacés (T-1), sauf si la création est plus
-    /// ancienne que l'entrée (un 4688 en retard, d'un ancien processus de ce PID, n'efface jamais les signaux du processus
-    /// qui tourne ; audit de #244, S244-01)
+    /// créé à une autre heure) : l'entrée est remplacée et ses signaux effacés (T-1 ; gardés sous la clé de l'ancien
+    /// porteur s'il est le parent d'un processus suivi, `archiver`), sauf si la création est plus ancienne que l'entrée (un
+    /// 4688 en retard, d'un ancien processus de ce PID, n'efface jamais les signaux du processus qui tourne ; audit de
+    /// #244, S244-01)
     pub fn creation_a(&mut self, pid: u32, parent: Option<u32>, chemin: &str, ligne: Option<&str>, heure: Option<u64>) {
         if pid <= 4 {
             return;
@@ -679,12 +779,13 @@ impl Arbre {
             Some(h) => h,
             None => self.tic(),
         };
-        let inconnu = !self.processus.contains_key(&pid);
-        match self.processus.get_mut(&pid) {
+        let inconnu = !self.processus.contains_key(&cle(pid));
+        match self.processus.get_mut(&cle(pid)) {
             Some(e) if meme_processus(&e.nom, e.parent, e.naissance, e.exacte, e.par_4688, e.fin, &nom, parent, heure) => {
                 if e.parent == 0 {
                     e.parent = parent.unwrap_or(0);
                 }
+                self.parents.insert(e.parent);
                 // Heure exacte connue : elle remplace l'heure de première vue (toujours plus tardive)
                 if heure.is_some() && !e.exacte {
                     e.naissance = t;
@@ -696,25 +797,24 @@ impl Arbre {
             // Création plus ancienne que l'entrée (4688 en retard) ; sans heure, entrée vivante (S244-01)
             Some(e) if heure.map_or(e.vivant, |h| h < e.naissance) => {}
             _ => {
-                self.processus.insert(pid, Processus {
-                    nom, parent: parent.unwrap_or(0), chemin: chemin.to_string(), ligne: ligne_gardee(ligne.unwrap_or_default()),
-                    vu: maintenant, vivant: false, naissance: t, exacte: heure.is_some(), par_4688: true, fin: None, du_service: false,
-                    alertee: None,
-                });
                 // Processus encore inconnu de l'arbre : les signaux posés depuis sa création (Sysmon, lu avant le 4688) sont
-                // les siens ; ceux d'avant, ceux d'un ancien processus de ce PID.
-                // PID encore dans l'arbre : indécidable, tout est effacé (limite : le signal du nouveau processus aussi)
+                // les siens ; ceux d'avant, ceux d'un ancien processus de ce PID. PID encore dans l'arbre : ses signaux suivent
+                // l'ancien porteur ou sont effacés (limite : le signal du nouveau processus aussi)
                 match heure.filter(|_| inconnu) {
                     Some(h) => {
                         let f = commun::filetime(SystemTime::now());
-                        if let Some(s) = self.signaux.get_mut(&pid) {
+                        if let Some(s) = self.signaux.get_mut(&cle(pid)) {
                             s.retain(|x| f.saturating_sub((x.vu.elapsed().as_nanos() / 100) as u64) >= h);
                         }
                     }
-                    None => {
-                        self.signaux.remove(&pid);
-                    }
+                    None => self.archiver(pid, t),
                 }
+                self.parents.insert(parent.unwrap_or(0));
+                self.processus.insert(cle(pid), Processus {
+                    nom, parent: parent.unwrap_or(0), chemin: chemin.to_string(), ligne: ligne_gardee(ligne.unwrap_or_default()),
+                    vu: maintenant, vivant: false, naissance: t, exacte: heure.is_some(), par_4688: true, fin: None, du_service: false,
+                    ancien_parent: None, alertee: None,
+                });
                 self.marquer(pid, &crate::natif::dossier_windows());
             }
         }
@@ -722,13 +822,13 @@ impl Arbre {
 
     #[cfg(test)]
     pub(crate) fn signal_test(&self, pid: u32) -> (i32, Vec<String>, String) {
-        let x = &self.signaux[&pid][0];
+        let x = &self.signaux[&cle(pid)][0];
         (x.score, x.techniques.clone(), x.code.clone())
     }
 
     #[cfg(test)]
     pub(crate) fn signaux_test(&self, pid: u32) -> usize {
-        self.signaux.get(&pid).map_or(0, |s| s.len())
+        self.signaux.get(&cle(pid)).map_or(0, |s| s.len())
     }
 
     /// Ajoute un signal à un processus (une même raison n'est comptée qu'une fois), sans technique
@@ -748,7 +848,7 @@ impl Arbre {
         if score <= 0 || pid <= 4 {
             return;
         }
-        let s = self.signaux.entry(pid).or_default();
+        let s = self.signaux.entry(cle(pid)).or_default();
         // Même raison : un seul signal, au score (et au code) le plus fort, avec les techniques des deux
         if let Some(x) = s.iter_mut().find(|x| x.raison == raison) {
             for t in techniques {
@@ -765,8 +865,8 @@ impl Arbre {
         }
     }
 
-    fn nom(&self, pid: u32) -> String {
-        self.processus.get(&pid).map(|p| p.nom.clone()).unwrap_or_else(|| format!("PID {pid}"))
+    fn nom(&self, c: Cle) -> String {
+        self.processus.get(&c).map(|p| p.nom.clone()).unwrap_or_else(|| format!("PID {}", pid_de(c)))
     }
 
     /// L'ascendance réelle de ce processus passe-t-elle par un programme du service ? Parent suivi seulement s'il vivait
@@ -775,9 +875,9 @@ impl Arbre {
     /// (règle 5 : un autre programme créé avec le service pour parent reste dans les chaînes)
     fn descend_du_service(&self, pid: u32, windows: &str) -> bool {
         let service = self.pid_service();
-        let mut courant = pid;
+        let mut courant = cle(pid);
         for _ in 0..PROFONDEUR_MAX {
-            if courant == service {
+            if courant == cle(service) {
                 return true;
             }
             let Some(p) = self.processus.get(&courant) else { return false };
@@ -785,29 +885,30 @@ impl Arbre {
                 return true;
             }
             if p.parent == service {
-                let service_vivait = self.processus.get(&service).is_none_or(|s| parent_vivait(s.naissance, s.exacte || s.par_4688, s.fin, p.naissance));
+                let service_vivait = self.processus.get(&cle(service)).is_none_or(|s| parent_vivait(s.naissance, s.exacte || s.par_4688, s.fin, p.naissance));
                 return service_vivait && programme_du_service(&p.chemin, windows);
             }
-            let Some(pp) = self.processus.get(&p.parent) else { return false };
-            if p.parent == courant || !parent_vivait(pp.naissance, pp.exacte || pp.par_4688, pp.fin, p.naissance) {
+            let parent = Self::cle_parent(p);
+            let Some(pp) = self.processus.get(&parent) else { return false };
+            if parent == courant || !parent_vivait(pp.naissance, pp.exacte || pp.par_4688, pp.fin, p.naissance) {
                 return false;
             }
-            courant = p.parent;
+            courant = parent;
         }
         false
     }
 
-    /// Remonte jusqu'à la racine : liste [racine, …, pid], vrai si l'ascendance réelle passe par le service, et la raison
-    /// de l'arrêt (T-20, publiée comme lien de la tête). Un parent n'est suivi que s'il vivait à la création de l'enfant
+    /// Remonte jusqu'à la racine (clés des processus) : liste [racine, …, processus], vrai si l'ascendance réelle passe par
+    /// le service, et la raison de l'arrêt (T-20, publiée comme lien de la tête). Un parent n'est suivi que s'il vivait à la création de l'enfant
     /// (`parent_vivait`) : sinon l'enfant est sa propre racine. Le service n'est jamais un maillon : un enfant direct qui
     /// n'est pas l'un de ses programmes est sa propre tête. Décision d'arrêt : `arret_remontee` (mêmes tests, même ordre)
-    fn ascendance(&self, pid: u32) -> (Vec<u32>, bool, Lien) {
+    fn ascendance(&self, depart: Cle) -> (Vec<Cle>, bool, Lien) {
         let windows = crate::natif::dossier_windows();
-        let service = self.pid_service();
-        let mut chemin = vec![pid];
-        let mut vus = HashSet::from([pid]);
-        let mut courant = pid;
-        if pid == service {
+        let service = cle(self.pid_service());
+        let mut chemin = vec![depart];
+        let mut vus = HashSet::from([depart]);
+        let mut courant = depart;
+        if depart == service {
             return (chemin, true, Lien::ParentService);
         }
         let mut arret = Lien::ParentInconnu;
@@ -815,12 +916,12 @@ impl Arbre {
             if p.du_service {
                 return (chemin, true, Lien::ParentService);
             }
-            let parent = p.parent;
+            let parent = Self::cle_parent(p);
             let pp = self.processus.get(&parent);
             let lien = pp.map(|pp| lien_parent(pp.naissance, pp.exacte || pp.par_4688, pp.fin, p.naissance));
             let parent_racine = pp.is_some_and(|pp| racine(&pp.chemin, &windows));
             if let Some(raison) = arret_remontee(lien, parent == service, parent_racine, vus.contains(&parent), parent <= 4, chemin.len()) {
-                arret = raison_publiee(parent, raison);
+                arret = raison_publiee(p.parent, raison);
                 break;
             }
             vus.insert(parent);
@@ -836,15 +937,15 @@ impl Arbre {
     /// comportement (code du signal) répété au même endroit de la chaîne (même suite de programmes depuis la tête) :
     /// un outil qui relance cent fois la même commande ne fait pas monter le score cent fois (T-1)
     pub fn chaines(&self) -> Vec<Chaine> {
-        let mut par_racine: HashMap<u32, Vec<Vec<u32>>> = HashMap::new();
+        let mut par_racine: HashMap<Cle, Vec<Vec<Cle>>> = HashMap::new();
         // Raison de l'arrêt à chaque tête (T-20) : la même pour toutes les remontées sauf profondeur ou boucle ; la plus
         // petite (ordre de `Lien`) pour un résultat qui ne dépend pas de l'ordre de la table
-        let mut liens_tete: HashMap<u32, Lien> = HashMap::new();
-        for &pid in self.signaux.keys() {
-            if !self.processus.contains_key(&pid) {
+        let mut liens_tete: HashMap<Cle, Lien> = HashMap::new();
+        for &c in self.signaux.keys() {
+            if !self.processus.contains_key(&c) {
                 continue;
             }
-            let (a, du_service, arret) = self.ascendance(pid);
+            let (a, du_service, arret) = self.ascendance(c);
             if du_service {
                 continue;
             }
@@ -856,24 +957,24 @@ impl Arbre {
             .into_iter()
             .map(|(racine, chemins)| {
                 // Arbre de la chaîne : ordre de parcours en profondeur depuis la racine
-                let mut membres: Vec<(u32, u32)> = Vec::new(); // (pid, profondeur)
+                let mut membres: Vec<(Cle, u32)> = Vec::new(); // (clé, profondeur)
                 for c in &chemins {
-                    for (i, &pid) in c.iter().enumerate() {
-                        if !membres.iter().any(|(p, _)| *p == pid) {
-                            membres.push((pid, i as u32));
+                    for (i, &m) in c.iter().enumerate() {
+                        if !membres.iter().any(|(p, _)| *p == m) {
+                            membres.push((m, i as u32));
                         }
                     }
                 }
-                membres.sort_by_key(|(pid, prof)| (chemins.iter().position(|c| c.contains(pid)).unwrap_or(0), *prof));
+                membres.sort_by_key(|(m, prof)| (chemins.iter().position(|c| c.contains(m)).unwrap_or(0), *prof));
                 let noeuds: Vec<NoeudChaine> = membres
                     .iter()
-                    .map(|&(pid, prof)| {
-                        let p = self.processus.get(&pid);
-                        let s = self.signaux.get(&pid);
+                    .map(|&(m, prof)| {
+                        let p = self.processus.get(&m);
+                        let s = self.signaux.get(&m);
                         // T-20 : lien au parent. Tête : raison de l'arrêt de la remontée ; maillon : son parent dans la
                         // chaîne, suivi (même décision que la remontée, relue sur la table)
                         let parent_pid = p.map(|p| p.parent).unwrap_or(0);
-                        let parent = self.processus.get(&parent_pid);
+                        let parent = p.and_then(|p| self.processus.get(&Self::cle_parent(p)));
                         let lien = if prof == 0 {
                             liens_tete.get(&racine).copied().unwrap_or(Lien::ParentInconnu)
                         } else {
@@ -885,8 +986,8 @@ impl Arbre {
                         let signaux = s.map(|v| v.as_slice()).unwrap_or(&[]);
                         NoeudChaine {
                             profondeur: prof,
-                            pid,
-                            nom: self.nom(pid),
+                            pid: pid_de(m),
+                            nom: self.nom(m),
                             chemin: p.map(|p| p.chemin.clone()).unwrap_or_default(),
                             ligne_commande: p.map(|p| borner(&p.ligne, LIGNE_PUBLIEE)).unwrap_or_default(),
                             score: s.map(|s| s.iter().map(|x| x.score).sum()).unwrap_or(0),
@@ -903,16 +1004,17 @@ impl Arbre {
                             signaux_tronques: u32::try_from(signaux.len().saturating_sub(SIGNAUX_PUBLIES)).unwrap_or(u32::MAX),
                             naissance_ft: p.map(|p| p.naissance).unwrap_or(0),
                             fin_ft: p.and_then(|p| p.fin),
+                            cle: m,
                         }
                     })
                     .collect();
                 // Score : chaque comportement compté une fois par place dans la chaîne (suite des noms depuis la tête)
                 let mut comptes: HashSet<String> = HashSet::new();
                 let mut score = 0;
-                for &(pid, _) in &membres {
-                    let place = chemins.iter().find_map(|c| c.iter().position(|p| *p == pid).map(|i| &c[..=i])).unwrap_or(&[]);
+                for &(m, _) in &membres {
+                    let place = chemins.iter().find_map(|c| c.iter().position(|p| *p == m).map(|i| &c[..=i])).unwrap_or(&[]);
                     let place = place.iter().map(|&p| self.nom(p).to_lowercase()).collect::<Vec<_>>().join("/");
-                    for s in self.signaux.get(&pid).into_iter().flatten() {
+                    for s in self.signaux.get(&m).into_iter().flatten() {
                         let comportement = if s.code.is_empty() { &s.raison } else { &s.code };
                         if comptes.insert(format!("{place}|{comportement}")) {
                             score += s.score;
@@ -944,8 +1046,7 @@ impl Arbre {
     /// chaîne, qui change quand elle grossit). Figée à la première alerte, tant que la tête est gardée (D-15) : l'heure
     /// exacte d'un 4688 arrivé ensuite ne la change plus
     fn identite(&self, c: &Chaine) -> String {
-        let pid = c.noeuds.first().map(|n| n.pid).unwrap_or(0);
-        let p = self.processus.get(&pid);
+        let (pid, p) = c.noeuds.first().map(|n| (n.pid, self.processus.get(&n.cle))).unwrap_or((0, None));
         if let Some((identite, _)) = p.and_then(|p| p.alertee.as_ref()) {
             return identite.clone();
         }
@@ -956,7 +1057,7 @@ impl Arbre {
     /// chemin de la tête appris ensuite ne la change plus
     fn entite(&self, c: &Chaine, identite: &str) -> String {
         let tete = c.noeuds.first();
-        match tete.and_then(|n| self.processus.get(&n.pid)).and_then(|p| p.alertee.as_ref()) {
+        match tete.and_then(|n| self.processus.get(&n.cle)).and_then(|p| p.alertee.as_ref()) {
             Some((_, entite)) => entite.clone(),
             None => entite_chaine(tete.map(|n| n.chemin.as_str()).unwrap_or_default(), identite),
         }
@@ -973,28 +1074,28 @@ impl Arbre {
             if c.score < SEUIL_CHAINE || signaux < 2 {
                 continue;
             }
-            let cle = self.identite(c);
-            if self.deja_alertees.get(&cle).map(|&(s, _)| s >= c.score).unwrap_or(false) {
+            let identite = self.identite(c);
+            if self.deja_alertees.get(&identite).map(|&(s, _)| s >= c.score).unwrap_or(false) {
                 continue;
             }
-            let entite = self.entite(c, &cle);
-            if let Some(p) = c.noeuds.first().and_then(|n| self.processus.get_mut(&n.pid)) {
-                p.alertee.get_or_insert_with(|| (cle.clone(), entite.clone()));
+            let entite = self.entite(c, &identite);
+            if let Some(p) = c.noeuds.first().and_then(|n| self.processus.get_mut(&n.cle)) {
+                p.alertee.get_or_insert_with(|| (identite.clone(), entite.clone()));
             }
-            self.deja_alertees.insert(cle.clone(), (c.score, Instant::now()));
+            self.deja_alertees.insert(identite.clone(), (c.score, Instant::now()));
             // Techniques de la chaîne : celles de ses signaux, dans l'ordre de la chaîne, sans doublon
             let mut techniques: Vec<String> = Vec::new();
-            for t in c.noeuds.iter().filter_map(|n| self.signaux.get(&n.pid)).flatten().flat_map(|s| s.techniques.iter()) {
+            for t in c.noeuds.iter().filter_map(|n| self.signaux.get(&n.cle)).flatten().flat_map(|s| s.techniques.iter()) {
                 if !techniques.contains(t) {
                     techniques.push(t.clone());
                 }
             }
-            let signaux: Vec<&Signal> = c.noeuds.iter().filter_map(|n| self.signaux.get(&n.pid)).flatten().collect();
+            let signaux: Vec<&Signal> = c.noeuds.iter().filter_map(|n| self.signaux.get(&n.cle)).flatten().collect();
             // Apports de l'alerte : techniques et signaux forts. Le plafond ne retient que l'alerte qui n'apporte rien de
             // nouveau (une hausse de score par des signaux déjà vus) ; la technique nouvelle ou le signal fort passe, compté
             let apports: Vec<String> = techniques.iter().map(|t| format!("t:{t}"))
                 .chain(signaux.iter().filter(|s| signal_fort(&s.code)).map(|s| format!("f:{}", s.code))).collect();
-            let fenetre = self.plafond.entry(cle).or_insert_with(|| (Instant::now(), 0, HashSet::new()));
+            let fenetre = self.plafond.entry(identite).or_insert_with(|| (Instant::now(), 0, HashSet::new()));
             if fenetre.0.elapsed() >= DUREE_SIGNAL {
                 *fenetre = (Instant::now(), 0, HashSet::new());
             }
@@ -1026,7 +1127,8 @@ impl Arbre {
                     c.score,
                     c.noeuds.iter().filter(|n| n.score > 0).map(|n| format!("{} [{}]", n.nom, n.raisons)).collect::<Vec<_>>().join(" → ")
                 ),
-                pid: Some(dernier.pid),
+                // PID repris depuis (D-13) : il désigne un autre programme, il n'est pas donné
+                pid: (!est_ancien(dernier.cle)).then_some(dernier.pid),
                 mitre: techniques.join(" / "),
                 entite,
                 ..Default::default()
