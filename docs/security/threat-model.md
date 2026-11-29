@@ -250,7 +250,12 @@ as the service on the channel.
   "set DB_PASSWORD=a b"`; `$env:X_TOKEN = 'y'` (blanks around `=`). Masking a text twice gives the same text in the
   tested cases, not for every mix of unbalanced quotes. Over-masking is accepted for
   readability only (detection reads the unmasked text): `sig=1`, `authorization=granted`, `password=` in ordinary text,
-  the user name of `https://user@host`. and the SIEM files written before this version
+  the user name of `https://user@host`. A command can be hidden that way from the people who read the published text
+  (SIEM, alerts, chains): inside a closed quote, `cmd /c "authorization:x & evil.exe"` and `'token=x & evil.exe'` show a
+  mask up to the closing quote. The PRC rules read the unmasked line and the child process has its own event; the
+  correlations other than COR-R5 and COR-R10 read the masked text. A `\"` read as escaped (`app "C:\dir\" "token=a b"`)
+  shifts the quotes: the words after the first one stay readable there, as before. Masking twice is not always stable on
+  hostile lines (measured on a Python port only, not on the Rust binary). and the SIEM files written before this version
   keep their whole lines until they are purged (30 days). The first account seen at the console becomes a reader;
   since A-6-2 (fixed in the lab), the Settings page and the first-run setup summary display the reader accounts and
   what they can read; no command removes a reader yet (to be planned: it would be a new privileged
