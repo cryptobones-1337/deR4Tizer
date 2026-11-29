@@ -2462,6 +2462,7 @@ fn service_installe(nom: &str, image: &str) -> crate::siem::Evenement {
 #[test]
 fn cor_r5_lit_le_texte_d_origine() {
     let mut manques = Vec::new();
+    let mut fuites = Vec::new();
     for (nom, image) in [("A_TOKEN='", r"C:\Users\Public\origine.exe"), ("net user bob", r"C:\Users\Public\origine.exe"),
                          ("maj", r"C:\Program Files\Editeur\s.exe A_TOKEN='C:\Users\Public\origine.exe'"),
                          ("maj", r"C:\Users\Public\s.exe --password origine")] {
@@ -2471,13 +2472,21 @@ fn cor_r5_lit_le_texte_d_origine() {
         if i.len() != 1 || i[0].regle != "R5" || i[0].niveau != "Critique" {
             manques.push(format!("{nom} ({image}) : {:?}", i.iter().map(|x| x.regle.clone()).collect::<Vec<_>>()));
         }
-        // Publiés : événement (fichier, recherche, API), incident (incidents.json) et son alerte
-        for x in [serde_json::to_string(&e).expect("JSON"), serde_json::to_string(&i).expect("JSON"),
-                  i.iter().map(|x| serde_json::to_string(&crate::siem::alerte_de_correlation(x)).expect("JSON")).collect()] {
-            assert!(!x.contains("origine"), "texte masqué publié, {nom} : {x}");
+        // Publiés : le message masqué, jamais son texte d'origine (événement, incident, alerte). Le chemin de l'image reste
+        // dans Destination, comme avant, sauf la partie masquée (les deux derniers cas la portent)
+        if image.contains("A_TOKEN=") || image.contains("--password") {
+            for x in [serde_json::to_string(&e).expect("JSON"), serde_json::to_string(&i).expect("JSON"),
+                      i.iter().map(|x| serde_json::to_string(&crate::siem::alerte_de_correlation(x)).expect("JSON")).collect()] {
+                if x.contains("origine") {
+                    fuites.push(format!("{nom} ({image}) : {x}"));
+                }
+            }
+        } else if e.message.contains("origine") || i.iter().any(|x| x.resume.contains("origine")) {
+            fuites.push(format!("{nom} ({image}) : {}", e.message));
         }
     }
     assert!(manques.is_empty(), "{}", manques.join("\n"));
+    assert!(fuites.is_empty(), "texte d'origine publié : {}", fuites.join("\n"));
     for nom in ["A_TOKEN='", "net user bob"] {
         assert!(incidents(&[service_installe(nom, r"C:\Program Files\Editeur\s.exe")]).is_empty(), "{nom}");
     }
