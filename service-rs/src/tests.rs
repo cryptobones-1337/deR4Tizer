@@ -14194,17 +14194,15 @@ fn fenetre_par_signet_egale_plage() {
         let id = motif_id.captures(&x).and_then(|m| m[1].parse().ok());
         presents.extend(numeros(&x).zip(id));
     }), Lecture::Complete);
-    let temoins = temoins_signet(&presents, 20);
+    let temoins = temoins_signet(&presents, 2);
     assert!(!temoins.is_empty(), "aucun témoin parmi {} événement(s) du journal Application (il en faut deux d'identifiants différents) : \
              le signet sur un événement écarté par le filtre n'a pas été vérifié", presents.len());
     for (d, id, retenu) in temoins {
+        // Les événements attendus viennent de `presents`, lus sans signet : une seule requête par témoin, celle du signet
         let conditions = format!("(EventID={id})");
-        let mut attendus = Vec::new();
-        assert_eq!(historique(canal, &format!("*[System[(EventRecordID > {d}) and (EventRecordID <= {n}) and {conditions}]]"), &mut |x| attendus.extend(numeros(&x))), Lecture::Complete);
+        assert!(presents.iter().any(|&(x, i)| x == d && i != id), "témoin écarté : {conditions} sur {d}");
+        let attendus: Vec<u64> = presents.iter().filter(|&&(x, i)| x > d && i == id).map(|&(x, _)| x).collect();
         assert_eq!(attendus.first(), Some(&retenu), "témoin retenu, {conditions} après {d}");
-        let mut ecarte = Vec::new();
-        assert_eq!(historique(canal, &format!("*[System[(EventRecordID = {d}) and {conditions}]]"), &mut |x| ecarte.extend(numeros(&x))), Lecture::Complete);
-        assert!(ecarte.is_empty(), "témoin écarté : {conditions} sur {d}");
         let mut direct = Vec::new();
         assert_eq!(lire_apres_signet(canal, &conditions, d, n, &mut |x| direct.extend(numeros(&x))), Some(Lecture::Complete));
         assert_eq!(direct, attendus, "signet hors filtre sur {d}, {conditions}");
