@@ -1539,6 +1539,95 @@ fn t1_creation_heures_exactes() {
     assert_eq!(arbre.chaines()[0].noeuds.last().map(|n| n.nom.clone()), Some("pwsh".into()), "4688 en retard d'un ancien processus ignoré");
 }
 
+// ------------------------------------------------------------ CHA-001 : mémoire des chaînes (audit du 2026-11-29, D-14 et D-15)
+
+/// Suite des noms et score de la chaîne qui contient ce processus nommé (`None` : aucune)
+fn chaine_de(arbre: &crate::chaines::Arbre, nom: &str) -> Option<(String, i32)> {
+    arbre.chaines().into_iter().find(|c| c.noeuds.iter().any(|n| n.nom == nom)).map(|c| (c.resume, c.score))
+}
+
+/// D-14 : une liste vide est une liste illisible (`natif::processus_lu` en erreur ; le service s'y voit toujours) : aucune
+/// fin n'est posée, signaux, heures et liens vers un parent déjà terminé sont gardés. Témoin : une liste lue où le
+/// processus manque pose bien sa fin, et son retour est un autre processus
+#[test]
+fn d14_liste_illisible_ne_termine_personne() {
+    let explorateur = format!(r"{}\explorer.exe", crate::natif::dossier_windows());
+    let mut arbre = arbre_avec_chemins(&[(100, "explorer", 4), (200, "cmd", 100), (300, "pwsh", 200)], &[(100, &explorateur)]);
+    let vivants = liste_t1(&[(100, "explorer", 4), (300, "pwsh", 200)]);
+    arbre.signaler(200, 5, "premier");
+    arbre.signaler(300, 5, "deuxième");
+    arbre.completer(300, r"C:\P\pwsh.exe", Some("pwsh -c x"));
+    arbre.maj(&vivants);
+    let avant = arbre.chaines();
+    arbre.maj(&std::collections::HashMap::new());
+    let pendant = arbre.chaines();
+    assert_eq!(pendant.iter().map(|c| (c.resume.clone(), c.score)).collect::<Vec<_>>(), [("cmd → pwsh".to_string(), 10)]);
+    assert_eq!((pendant[0].noeuds[1].vivant, pendant[0].noeuds[1].fin_ft), (true, None), "état de la dernière liste lue");
+    arbre.maj(&vivants);
+    let apres = arbre.chaines();
+    let vue = |c: &[crate::chaines::Chaine]| c.iter().flat_map(|c| c.noeuds.iter())
+        .map(|n| (n.pid, n.score, n.chemin.clone(), n.ligne_commande.clone(), n.naissance_ft, n.fin_ft, n.vivant)).collect::<Vec<_>>();
+    assert_eq!(vue(&apres), vue(&avant));
+    arbre.signaler(300, 5, "troisième");
+    assert_eq!(arbre.alertes(&arbre.chaines()).len(), 1, "chaîne en cours gardée");
+    // Témoin : liste lue sans pwsh, puis de retour
+    arbre.maj(&liste_t1(&[(100, "explorer", 4)]));
+    assert!(arbre.chaines()[0].noeuds[1].fin_ft.is_some());
+    arbre.maj(&vivants);
+    assert!(chaine_de(&arbre, "pwsh").is_none_or(|(_, s)| s == 0), "autre processus, sans les signaux de l'ancien");
+}
+
+/// D-15, cas 1 : le chemin de la tête (non générique) est appris après la première alerte : l'alerte suivante garde la
+/// même entité d'incident, et la chaîne publiée aussi. Témoin : chemin connu avant la première alerte, entité « programme: »
+#[test]
+fn d15_entite_figee_chemin_de_tete_appris_ensuite() {
+    let explorateur = format!(r"{}\explorer.exe", crate::natif::dossier_windows());
+    let arbre_neuf = || arbre_avec_chemins(&[(100, "explorer", 4), (200, "outil", 100), (300, "cmd", 200), (400, "certutil", 300)], &[(100, &explorateur)]);
+    let mut arbre = arbre_neuf();
+    arbre.signaler(300, 5, "a");
+    arbre.signaler(400, 7, "b");
+    let a1 = arbre.alertes(&arbre.chaines());
+    arbre.completer(200, r"C:\O\outil.exe", None);
+    assert!(arbre.alertes(&arbre.chaines()).is_empty(), "pas de nouvelle alerte sans hausse de score");
+    arbre.signaler(400, 3, "c");
+    let chaines = arbre.chaines();
+    let a2 = arbre.alertes(&chaines);
+    assert_eq!((a1.len(), a2.len()), (1, 1));
+    assert!(a1[0].entite.starts_with("chaine:outil#200@"), "{}", a1[0].entite);
+    assert_eq!(crate::incidents::entite(&a1[0]), crate::incidents::entite(&a2[0]));
+    assert_eq!(chaines[0].entite, a2[0].entite, "entité publiée : celle de l'alerte");
+    let mut temoin = arbre_neuf();
+    temoin.completer(200, r"C:\O\outil.exe", None);
+    temoin.signaler(300, 5, "a");
+    temoin.signaler(400, 7, "b");
+    assert_eq!(temoin.alertes(&temoin.chaines())[0].entite, r"programme:C:\O\outil.exe");
+}
+
+/// D-15, cas 2 : tête cmd vue par la liste, alerte, puis son 4688 (heure exacte, antérieure) : pas de nouvelle alerte sans
+/// hausse de score, même entité ensuite, et le plafond d'une heure ne repart pas de zéro
+#[test]
+fn d15_identite_figee_heure_exacte_apprise_ensuite() {
+    let mut arbre = arbre_de_test();
+    arbre.signaler(300, 5, "a");
+    arbre.signaler(400, 7, "b");
+    let chaines = arbre.chaines();
+    let premiere_vue = chaines[0].noeuds[0].naissance_ft;
+    let a1 = arbre.alertes(&chaines);
+    assert_eq!(a1.len(), 1);
+    arbre.creation_a(200, Some(100), r"C:\W\System32\cmd.exe", None, Some(premiere_vue - 1_000_000));
+    let chaines = arbre.chaines();
+    assert_eq!((chaines[0].noeuds[0].naissance_ft, chaines[0].noeuds[0].creation_exacte), (premiere_vue - 1_000_000, true), "heure exacte prise");
+    assert!(arbre.alertes(&chaines).is_empty(), "même chaîne, même score : pas de nouvelle alerte");
+    assert_eq!(chaines[0].entite, a1[0].entite);
+    let mut suivantes = Vec::new();
+    for i in 0..5 {
+        arbre.signaler(400, 3, &format!("hausse {i}"));
+        suivantes.extend(arbre.alertes(&arbre.chaines()));
+    }
+    assert_eq!(1 + suivantes.len(), crate::chaines::PLAFOND_ALERTES_PAR_HEURE as usize, "un seul plafond pour la chaîne");
+    assert!(suivantes.iter().all(|a| crate::incidents::entite(a) == crate::incidents::entite(&a1[0])));
+}
+
 // ------------------------------------------------------------ CHA : dossier d'analyse publié (T-20, étape 1)
 // Champs ajoutés aux chaînes d'etat.json, en lecture seule, tirés de ce que l'arbre sait déjà (maquette et liste validées
 // le 2026-11-28). La détection n'est pas touchée : les tests CHA-001 et T-1 ci-dessus sont inchangés ; les décisions
