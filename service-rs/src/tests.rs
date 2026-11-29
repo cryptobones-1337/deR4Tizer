@@ -1119,6 +1119,17 @@ fn journal_violation_passagere_essayee() {
         assert_eq!(appels, attendu, "trois ouvertures pour la première ligne, une ensuite");
     }
     assert!(etat.non_ecrites == 3 && !etat.coupee, "rien d'ouvert, rien de coupé");
+    // F2-12, verrou clignotant : l'écriture réussie garde l'heure des essais ; pas de nouvel essai avant une seconde
+    // (instants posés par l'essai : il ne dépend pas de la vitesse de la machine)
+    assert!(ecrire_texte("y", &mut etat, 0, || Ok(Vec::new())).is_ok());
+    assert!(etat.non_ecrites == 0 && etat.dernier_essai.is_some(), "heure des essais gardée");
+    let (maintenant, seconde) = (std::time::Instant::now(), std::time::Duration::from_secs(1));
+    for (dernier, attendu) in [(Some(maintenant + 60 * seconde), 1), (maintenant.checked_sub(2 * seconde), 3), (None, 3)] {
+        let mut etat = EtatJournal { dernier_essai: dernier, ..Default::default() };
+        let mut appels = 0;
+        assert!(ecrire_texte("z", &mut etat, 0, || { appels += 1; Err::<Vec<u8>, _>(std::io::Error::from_raw_os_error(32)) }).is_err());
+        assert_eq!(appels, attendu, "{dernier:?}");
+    }
 }
 
 /// Audit de F2, F2-5 : écriture coupée (disque plein) ; la ligne suivante commence sur sa propre ligne, sans ligne vide ensuite
@@ -1127,7 +1138,11 @@ fn journal_ligne_coupee_puis_fin_de_ligne() {
     use crate::commun::{ecrire_texte, EtatJournal};
     let w = EcrivainEssai::default();
     let mut etat = EtatJournal::default();
-    let ecrire = |ligne: &str, etat: &mut EtatJournal| ecrire_texte(ligne, etat, w.recu.borrow().len() as u64, || Ok(w.clone()));
+    // Longueur lue avant l'appel (F2-11) : un emprunt gardé pendant l'écriture ferait paniquer l'écrivain d'essai
+    let ecrire = |ligne: &str, etat: &mut EtatJournal| {
+        let taille = w.recu.borrow().len() as u64;
+        ecrire_texte(ligne, etat, taille, || Ok(w.clone()))
+    };
     assert!(ecrire("avant", &mut etat).is_ok());
     w.panne.set(1);
     assert!(ecrire("coupee", &mut etat).is_err() && etat.coupee);

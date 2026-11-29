@@ -1187,7 +1187,10 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   the same source. A loss under a lock that lasts until the service stops is said neither by the catch-up line nor
   by a later finding (counters in memory); outside the service (console), nothing goes to the Application log. A lock that makes the open
   wait instead of failing (oplock) is not covered. A sharing violation is retried twice, 15 ms apart, for the first line
-  of an episode only, so that a passing read does not raise the finding; the export of the log from the interface
+  of an episode only, and not within one second of the previous retries, so that a passing read does not raise the
+  finding. Limit: a lock set and released in a loop makes a line wait 30 ms at most (two pauses, under the lock of the
+  log, so other threads that write a line wait too), once per second at most; the opens themselves are not bounded
+  (oplock). The export of the log from the interface
   (copy of the file) may still hold it longer and raise SAN-013: to be tried in a VM. Same counter when the rotation
   is refused (`journal.txt` or one of its generations held) and `journal.txt` reaches 4 MB (D-7); once released, the
   pending rotation and that of `journal.txt` are both done before the next line. After a cut write (disk full), the

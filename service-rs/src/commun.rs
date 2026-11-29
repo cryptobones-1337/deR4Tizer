@@ -2426,13 +2426,17 @@ pub(crate) struct EtatJournal {
     pub(crate) non_ecrites: u64,
     pub(crate) rotations: Vec<String>,
     pub(crate) coupee: bool,
+    /// Fin des derniers essais d'ouverture (gardée après une écriture réussie)
+    pub(crate) dernier_essai: Option<std::time::Instant>,
 }
 
 /// Essais d'ouverture de journal.txt après une violation de partage, et pause entre eux : une lecture passagère (export,
-/// sauvegarde, antivirus) ne doit pas perdre de ligne. Seulement pour la première ligne d'un épisode : un verrou qui dure
-/// ne ralentit pas les suivantes
+/// sauvegarde, antivirus) ne doit pas perdre de ligne. Seulement pour la première ligne d'un épisode (un verrou qui dure ne
+/// ralentit pas les suivantes), et pas moins de `REPOS_ESSAIS` après les essais précédents (verrou clignotant, posé et
+/// relâché en boucle : audit de F2, F2-12)
 const ESSAIS_JOURNAL: u32 = 2;
 const PAUSE_JOURNAL: std::time::Duration = std::time::Duration::from_millis(15);
+const REPOS_ESSAIS: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// `ouvrir`, puis `essais` essais de plus après une pause tant que l'erreur est une violation de partage (32) ; toute autre
 /// erreur est rendue aussitôt (testé)
@@ -2469,7 +2473,7 @@ pub(crate) fn ecrire_ligne(d: &Path, ligne: &str, etat: &mut EtatJournal) -> Res
 /// Écrit une ligne dans le journal de `taille` octets ouvert par `ouvrir` (testé avec un écrivain fourni). Échec (fichier tenu
 /// ouvert sans partage d'écriture, plafond atteint, disque plein) : la raison est rendue et la ligne comptée ; l'écriture
 /// suivante qui réussit dit d'abord combien de lignes manquent à cet endroit (audit du 2026-11-29, D-22)
-pub(crate) fn ecrire_texte<W: Write>(ligne: &str, etat: &mut EtatJournal, taille: u64, ouvrir: impl FnMut() -> std::io::Result<W>) -> Result<(), String> {
+pub(crate) fn ecrire_texte<W: Write>(ligne: &str, etat: &mut EtatJournal, taille: u64, mut ouvrir: impl FnMut() -> std::io::Result<W>) -> Result<(), String> {
     let heure = maintenant();
     let mut texte = String::new();
     if etat.coupee {
@@ -2483,19 +2487,27 @@ pub(crate) fn ecrire_texte<W: Write>(ligne: &str, etat: &mut EtatJournal, taille
             etat.non_ecrites));
     }
     texte.push_str(&format!("{heure}  {ligne}\r\n"));
-    let essais = if etat.non_ecrites == 0 { ESSAIS_JOURNAL } else { 0 };
+    let repos = etat.dernier_essai.is_some_and(|d| std::time::Instant::now().saturating_duration_since(d) < REPOS_ESSAIS);
+    let essais = if etat.non_ecrites == 0 && !repos { ESSAIS_JOURNAL } else { 0 };
+    let mut ouvertures = 0u32;
     let ecrit = if taille.saturating_add(texte.len() as u64) > PLAFOND_JOURNAL {
         Err(std::io::Error::other(format!("plafond de {} Mo atteint, rotation impossible", PLAFOND_JOURNAL / (1024 * 1024))))
     } else {
-        ouvrir_avec_essais(essais, PAUSE_JOURNAL, ouvrir).and_then(|mut h| {
+        ouvrir_avec_essais(essais, PAUSE_JOURNAL, || {
+            ouvertures += 1;
+            ouvrir()
+        }).and_then(|mut h| {
             let r = h.write_all(texte.as_bytes());
             etat.coupee |= r.is_err();
             r
         })
     };
+    if ouvertures > 1 {
+        etat.dernier_essai = Some(std::time::Instant::now());
+    }
     match ecrit {
         Ok(()) => {
-            *etat = EtatJournal::default();
+            *etat = EtatJournal { dernier_essai: etat.dernier_essai, ..Default::default() };
             Ok(())
         }
         Err(e) => {
@@ -2541,7 +2553,7 @@ pub fn journal(message: &str) {
     let mut evenement = None;
     {
         // Un seul écrivain à la fois : deux fils ne font jamais tourner le journal deux fois de suite
-        static ETAT: Mutex<EtatJournal> = Mutex::new(EtatJournal { non_ecrites: 0, rotations: Vec::new(), coupee: false });
+        static ETAT: Mutex<EtatJournal> = Mutex::new(EtatJournal { non_ecrites: 0, rotations: Vec::new(), coupee: false, dernier_essai: None });
         let mut etat = ETAT.lock().unwrap_or_else(|e| e.into_inner());
         // Ligne non écrite (D-22) : comptée, et en service dite au journal d'événements de Windows, sans son texte
         if let Err(raison) = ecrire_ligne(dossier(), &propre, &mut etat) {
