@@ -369,9 +369,10 @@ Privileged operations, audit of 2026-11-23: the local GPO is read fail-closed be
   `journal.txt` open without delete sharing made each line destroy a generation (four out of five lost) and the file
   grow without bound (D-7); one that holds it without write sharing silenced it without a trace (D-22). Now a refused
   rotation replaces no generation by a newer one, `journal.txt` stops at 4 MB (28 MB in all at worst), and a line that cannot be
-  written is counted, sent to the Windows event log (Application) and reported by SAN-013; unit tests added, not run
-  yet, nothing tried with a real service. Such an account can still keep the lines out of `journal.txt` while it holds
-  it, and the Application log, readable by every interactive account, can be pushed out by noise. The SIEM (`siem\`, 30 days
+  written is counted and reported by SAN-013; the Windows event log (Application), readable by every interactive account,
+  receives only the running count and the reason, never the text of a line, at most once per minute; unit tests added,
+  not run yet, nothing tried with a real service. Such an account can still make the service lose the text of the
+  lines written while it holds `journal.txt`, and the Application log can be pushed out by noise. The SIEM (`siem\`, 30 days
   and 1 GB at most) and the service log (`journal.txt`, 2 MB, then `journal.1.txt` to `journal.5.txt`, each
   rotation stating the interval covered) stay on the monitored machine: an administrator can
   erase them, and an intrusion older than these limits is no longer there. Only a copy already sent elsewhere escapes this,
