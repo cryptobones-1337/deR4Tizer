@@ -1808,6 +1808,29 @@ fn avec_privilege<T>(nom: &str, f: impl FnOnce() -> T) -> Result<T, String> {
     }
 }
 
+/// Bits d'audit d'une sous-catégorie (R-1). Le droit vient de SeSecurityPrivilege ou de l'accès de lecture à la stratégie
+/// d'audit (SYSTEM et administrateurs élevés par défaut) : appel direct, puis, s'il échoue, avec le privilège actif sur
+/// ce fil seulement. None si la lecture échoue
+pub fn politique_audit(guid: u128) -> Option<u32> {
+    lire_politique_audit(guid).or_else(|| avec_privilege("SeSecurityPrivilege", || lire_politique_audit(guid)).ok().flatten())
+}
+
+fn lire_politique_audit(guid: u128) -> Option<u32> {
+    use windows::Win32::Security::Authentication::Identity::{AuditFree, AuditQuerySystemPolicy, AUDIT_POLICY_INFORMATION};
+    let guids = [windows::core::GUID::from_u128(guid)];
+    let mut p: *mut AUDIT_POLICY_INFORMATION = std::ptr::null_mut();
+    unsafe {
+        let lu = AuditQuerySystemPolicy(&guids, &mut p).as_bool();
+        if p.is_null() {
+            return None;
+        }
+        // Une seule sous-catégorie demandée : un seul élément rendu, copié avant de rendre la mémoire
+        let info = lu.then(|| *p);
+        AuditFree(p as *const c_void);
+        info.filter(|i| i.AuditSubCategoryGuid == guids[0]).map(|i| i.AuditingInformation)
+    }
+}
+
 /// Refus d'une pose d'audit par handle : ouverture impossible (absent, lien, chemin détourné…) ou refus de `avant`
 #[derive(Debug, PartialEq)]
 pub enum RefusAudit<E> {
