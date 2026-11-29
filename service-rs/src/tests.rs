@@ -10454,7 +10454,7 @@ fn isolation_descente_par_handles_et_noms_de_windows() {
     // Chemin relatif et « .. » : rendus absolus avant la descente
     assert!(o(&r.join("a").join("..").join("a").join("b").join("x.exe"), 0x80).is_ok());
     assert!(matches!(o(&r.join("a").join("b").join("absent.exe"), 0x80), Err(E::Absent)), "fichier seul absent");
-    assert!(matches!(o(&r.join("absent").join("x.exe"), 0x80), Err(E::Autre(m)) if m.starts_with("dossier absent")), "dossier absent : pas « absent »");
+    assert!(matches!(o(&r.join("absent").join("x.exe"), 0x80), Err(E::DossierAbsent(_))), "dossier absent : pas « absent »");
     assert!(matches!(o(&r.join("a").join("b"), 0x80), Err(E::Autre(m)) if m.starts_with("dossier :")), "un dossier n'est pas un programme");
     // Jonction plus haut : nommée, jamais traversée ; jonction en dernier élément : refusée
     jonction(&r.join("j"), &r.join("a"));
