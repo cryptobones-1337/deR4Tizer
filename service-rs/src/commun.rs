@@ -805,23 +805,30 @@ pub(crate) fn lecture_fichier_autorisee(chemin: &Path) -> bool {
 
 /// alertes.json du dossier de données, par la lecture tolérante (decision_alertes). Trop grand, pas en UTF-8 ou pas un
 /// tableau : mis de côté (alertes-<raison>-<horodatage>.json, dans le dossier de données) au lieu d'être écrasé au
-/// premier ajout. Éléments écartés : copie du fichier d'origine gardée (alertes-partiel-<horodatage>.json). Limites :
-/// une erreur de lecture passagère (fichier tenu ailleurs) reprend à vide et le premier ajout réécrit le fichier ; les
-/// fichiers mis de côté ne sont jamais purgés
+/// premier ajout. Éléments écartés : copie du fichier d'origine gardée (alertes-partiel-<horodatage>.json). Présent mais
+/// impossible à lire (tenu ouvert par un autre programme) après `ESSAIS_LECTURE` essais : historique repris à vide, mais le
+/// fichier n'est jamais réécrit avant d'avoir été mis de côté (alertes-non-lu-<horodatage>.json) ; avant, le premier ajout
+/// le remplaçait (audit du 2026-11-29, D-3). Limites : l'historique mis de côté n'est pas rechargé ; les fichiers mis de
+/// côté ne sont jamais purgés
 pub fn lire_alertes() -> Vec<Alerte> {
     let f = dossier().join("alertes.json");
     // Contrôles et contenu par un seul handle (C-8)
-    lire_alertes_de(&f, &mut || lire_controle_detail(&f, !lisible_en_echec("alertes.json"), TAILLE_MAX_ALERTES), &MISE_DE_COTE_EN_ATTENTE)
+    let mut lire = avec_pause(|| lire_controle_detail(&f, !lisible_en_echec("alertes.json"), TAILLE_MAX_ALERTES));
+    lire_alertes_de(&f, &mut lire, &MISE_DE_COTE_EN_ATTENTE)
 }
 
 /// `lire_alertes` du fichier `f`, lu par `lire`, mise de côté en attente notée dans `attente` (tests : dossier de travail)
 pub fn lire_alertes_de(f: &Path, lire: &mut dyn FnMut() -> Lecture, attente: &MiseDeCoteEnAttente) -> Vec<Alerte> {
     // Absent à l'ouverture : rien n'est lu
-    let (autorisee, taille, contenu) = match lire() {
+    let (autorisee, taille, contenu) = match lecture_reessayee(lire) {
         Lecture::Absent => return Vec::new(),
         Lecture::Refusee(_) => (false, 0, None),
         Lecture::TropGrand => (true, TAILLE_MAX_ALERTES + 1, None),
-        Lecture::Erreur(_) => (true, 0, None),
+        Lecture::Erreur(e) => {
+            *attente.lock().unwrap() = Some(("non-lu", false));
+            journal(&format!("alertes.json présent mais illisible ({e}) : historique repris à vide, fichier jamais réécrit avant d'avoir été mis de côté"));
+            return Vec::new();
+        }
         Lecture::Octets(o) => (true, o.len() as u64, Some(o)),
     };
     match decision_alertes(autorisee, taille, contenu.as_deref()) {
@@ -843,11 +850,12 @@ pub fn lire_alertes_de(f: &Path, lire: &mut dyn FnMut() -> Lecture, attente: &Mi
     }
 }
 
-/// Mise de côté d'alertes.json qui a échoué au démarrage (fichier tenu ouvert ailleurs) : raison et copie ou renommage
+/// Mise de côté d'alertes.json qui a échoué au démarrage (fichier tenu ouvert ailleurs), ou qui reste à faire parce qu'il
+/// n'a pas pu être lu (D-3) : raison et copie ou renommage
 pub type MiseDeCoteEnAttente = Mutex<Option<(&'static str, bool)>>;
 static MISE_DE_COTE_EN_ATTENTE: MiseDeCoteEnAttente = Mutex::new(None);
 
-/// Le service peut-il réécrire alertes.json ? Non tant qu'une mise de côté a échoué : elle est retentée à chaque appel,
+/// Le service peut-il réécrire alertes.json ? Non tant qu'une mise de côté est en attente : elle est tentée à chaque appel,
 /// les nouvelles alertes restent en mémoire jusque-là (audit de sécurité de #72, S72-02 : le premier ajout écrasait
 /// l'historique qu'on n'avait pas pu mettre de côté)
 pub fn ecriture_alertes_permise() -> bool {
@@ -858,7 +866,9 @@ pub fn ecriture_alertes_permise() -> bool {
 pub fn ecriture_alertes_permise_de(f: &Path, attente: &MiseDeCoteEnAttente) -> bool {
     let mut attente = attente.lock().unwrap();
     let Some((raison, copie)) = *attente else { return true };
-    if fs::symlink_metadata(f).is_err() || mettre_alertes_de_cote(f, raison, copie) {
+    // Seule une absence établie dispense de la mise de côté : toute autre erreur n'est pas une absence (D-3)
+    let absent = fs::symlink_metadata(f).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    if absent || mettre_alertes_de_cote(f, raison, copie) {
         *attente = None;
         return true;
     }
@@ -1112,7 +1122,7 @@ fn lire_controle(chemin: &Path, avec_verrou: bool) -> Option<String> {
     }
 }
 
-/// Lecture avec le seul contrôle du propriétaire (lecteurs.json, pour reprendre après un échec)
+/// Lecture avec le seul contrôle du propriétaire (sans le verrou d'échec de la protection)
 pub fn lire_fichier_proprietaire(chemin: &Path) -> Option<String> {
     lire_controle(chemin, false)
 }
@@ -1153,26 +1163,43 @@ pub enum Lu<T> {
 pub const ESSAIS_LECTURE: u32 = 3;
 
 /// Décision pure (C-3) à partir des lectures successives d'un même fichier : la première lecture qui aboutit (absent,
-/// refus de contrôle, contenu) décide ; une erreur d'ouverture ou de lecture est réessayée, `ESSAIS_LECTURE` fois en tout.
-/// Contenu mal formé : non chargé, sans nouvel essai
-pub fn lu_de<T: DeserializeOwned>(lire: &mut dyn FnMut() -> Lecture) -> Lu<T> {
+/// refus de contrôle, contenu) décide ; une erreur d'ouverture ou de lecture est réessayée, `ESSAIS_LECTURE` fois en tout
+pub fn lecture_reessayee(lire: &mut dyn FnMut() -> Lecture) -> Lecture {
     let mut derniere = String::new();
     for _ in 0..ESSAIS_LECTURE {
         match lire() {
-            Lecture::Absent => return Lu::Absent,
-            Lecture::Refusee(r) => return Lu::NonCharge(format!("lecture refusée : {r}")),
-            Lecture::TropGrand => return Lu::NonCharge("trop grand".into()),
-            Lecture::Octets(o) => {
-                return match std::str::from_utf8(&o).map_err(|e| e.to_string())
-                    .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())) {
-                    Ok(v) => Lu::Valeur(v),
-                    Err(e) => Lu::NonCharge(format!("contenu mal formé : {e}")),
-                };
-            }
-            Lecture::Erreur(e) => derniere = format!("lecture impossible : {e}"),
+            Lecture::Erreur(e) => derniere = e,
+            lue => return lue,
         }
     }
-    Lu::NonCharge(derniere)
+    Lecture::Erreur(derniere)
+}
+
+/// `lire` précédé d'une courte pause à partir du deuxième essai (verrou passager)
+fn avec_pause(mut lire: impl FnMut() -> Lecture) -> impl FnMut() -> Lecture {
+    let mut premiere = true;
+    move || {
+        if !premiere {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        premiere = false;
+        lire()
+    }
+}
+
+/// Décision pure (C-3) à partir de `lecture_reessayee`. Contenu mal formé : non chargé, sans nouvel essai
+pub fn lu_de<T: DeserializeOwned>(lire: &mut dyn FnMut() -> Lecture) -> Lu<T> {
+    match lecture_reessayee(lire) {
+        Lecture::Absent => Lu::Absent,
+        Lecture::Refusee(r) => Lu::NonCharge(format!("lecture refusée : {r}")),
+        Lecture::TropGrand => Lu::NonCharge("trop grand".into()),
+        Lecture::Octets(o) => match std::str::from_utf8(&o).map_err(|e| e.to_string())
+            .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())) {
+            Ok(v) => Lu::Valeur(v),
+            Err(e) => Lu::NonCharge(format!("contenu mal formé : {e}")),
+        },
+        Lecture::Erreur(e) => Lu::NonCharge(format!("lecture impossible : {e}")),
+    }
 }
 
 /// Fichiers présents mais non chargés à leur dernière lecture par `lire_etat` (C-3), en minuscules : jamais réécrits par
@@ -1207,15 +1234,17 @@ pub fn lire_etat<T: DeserializeOwned>(nom: &str) -> Lu<T> {
 
 /// `lire_etat` du fichier `chemin`, suivi sous le nom `nom` (tests : dossier de travail)
 pub fn lire_etat_de<T: DeserializeOwned>(nom: &str, chemin: &Path) -> Lu<T> {
-    let relatif = nom.to_string();
-    let mut premiere = true;
-    let lu = lu_de(&mut || {
-        if !premiere {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        premiere = false;
-        lire_controle_detail(chemin, !lisible_en_echec(&relatif), u64::MAX)
-    });
+    lire_etat_avec(nom, chemin, !lisible_en_echec(nom))
+}
+
+/// `lire_etat_de` avec le seul contrôle du propriétaire, sans le verrou d'échec de la protection (lecteurs.json, pour
+/// reprendre après un échec ; D-8)
+pub fn lire_etat_proprietaire_de<T: DeserializeOwned>(nom: &str, chemin: &Path) -> Lu<T> {
+    lire_etat_avec(nom, chemin, false)
+}
+
+fn lire_etat_avec<T: DeserializeOwned>(nom: &str, chemin: &Path, avec_verrou: bool) -> Lu<T> {
+    let lu = lu_de(&mut avec_pause(|| lire_controle_detail(chemin, avec_verrou, u64::MAX)));
     match &lu {
         Lu::NonCharge(raison) => {
             if !non_charge(nom) {

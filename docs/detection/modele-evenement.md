@@ -74,9 +74,15 @@ drawn from 4663 events, is recorded as `Leurres`; a PRC alert coming from a 4688
   aside that fails (file held open elsewhere) is retried at each write, and `alertes.json` is not rewritten
   as long as it has not succeeded: new alerts stay in memory. The set-aside name never overwrites an
   existing file.
-- **Limits**: a transient read error (file held open elsewhere during the read) restarts empty, and the
-  first addition rewrites the file; set-aside files are never purged; only the decision is tested in the
-  lab, the setting aside itself (renaming, copy) is tested neither in the lab nor in a VM.
+- **File present but impossible to read** (held open or locked elsewhere, after 3 attempts; audit of 2026-11-29, D-3):
+  the history restarts empty in memory, and `alertes.json` is not rewritten before it has been set aside
+  (`alertes-non-lu-…`); only a file that no longer exists does without it. Before, the first addition replaced the
+  history. The incident tracking is still written while `alertes.json` is held. Unit tests added (`d3_*`), not run yet;
+  not tried in a VM.
+- **Limits**: a history set aside because it could not be read is not loaded back (the file is kept); as long as
+  another program holds `alertes.json` without sharing, new alerts stay in memory (1000 at most) and those not yet
+  written are lost if the service stops; set-aside files are never purged; the setting aside by copy is tested
+  neither in the lab nor in a VM, and the one by renaming only by the unit test above, not run yet.
 - **Capped fields** (security audit of #72, S72-01, S72-06, S72-07): in `ajouter_alerte_brute`, decisions are
   made on the **whole** text (MITRE technique, strong signal, learning), then the alert is capped (`borner_alerte`)
   before any use (log, export, notifications, SIEM, `alertes.json`). `Raisons` is kept to 1000 characters,
@@ -243,7 +249,9 @@ files of incidents that are no longer tracked are deleted.
 
 - **Folder**: prepared like `restaurations`: nothing is written or deleted when the data folder protection
   fails; the folder is created with the permissions of the data folder (SYSTEM and administrators, readers with read access),
-  opened without following links, its permissions checked. The name of a file is the identifier of the incident, checked
+  opened without following links, its permissions checked. List of readers (`lecteurs.json`) present but not loaded: the
+  permissions in place are kept as long as nobody but SYSTEM and the administrators can write (D-8; unit tests added,
+  not run yet). The name of a file is the identifier of the incident, checked
   (`[A-Za-z0-9-]`, 64 characters): an incident read back with another identifier is discarded; the cleanup only deletes
   regular files named this way.
 

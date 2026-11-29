@@ -739,11 +739,11 @@ impl Moniteur {
             let surplus = self.alertes.len() - 1000;
             self.alertes.drain(..surplus);
         }
-        // Mise de côté d'un historique illisible encore en attente : rien n'est réécrit (relecture de #72, S72-02)
-        if !commun::ecriture_alertes_permise() {
-            return;
+        // Mise de côté d'un historique illisible encore en attente : rien n'est réécrit (relecture de #72, S72-02). Le suivi
+        // des incidents, lui, s'écrit : un compte qui tient alertes.json ouvert ne doit pas l'empêcher (D-3)
+        if commun::ecriture_alertes_permise() {
+            let _ = commun::ecrire("alertes.json", &self.alertes);
         }
-        let _ = commun::ecrire("alertes.json", &self.alertes);
         self.ecrire_suivi();
     }
 
