@@ -675,10 +675,7 @@ fn lire_siem_incident(i: &IncidentSuivi, echeance: std::time::Instant) -> (Vec<c
 /// Dossier des chronologies, préparé comme `restaurations` (S96-01) : rien quand la protection du dossier de données est
 /// en échec ; dossier créé avec ses droits, ouvert sans suivre de lien, droits vérifiés (et reposés s'il le faut)
 fn preparer_dossier_chronologies() -> Result<std::path::PathBuf, String> {
-    use crate::protection::{droits_conformes, SID_ADMINISTRATEURS, SID_SYSTEME};
-    let (sddl, lecteurs) = crate::protection::sddl_lecture();
-    let l: Vec<&str> = lecteurs.iter().map(String::as_str).collect();
-    let conforme = |s: &crate::natif::Securite| droits_conformes(s, &[SID_SYSTEME, SID_ADMINISTRATEURS], &l);
+    let (sddl, conforme) = crate::protection::droits_lecture();
     crate::reponse::preparer_dossier_repli(commun::dossier(), DOSSIER_CHRONOLOGIES, &sddl, commun::echec_protection().is_some(), &conforme)
 }
 

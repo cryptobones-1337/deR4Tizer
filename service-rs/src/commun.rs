@@ -810,8 +810,14 @@ pub(crate) fn lecture_fichier_autorisee(chemin: &Path) -> bool {
 /// fichiers mis de côté ne sont jamais purgés
 pub fn lire_alertes() -> Vec<Alerte> {
     let f = dossier().join("alertes.json");
-    // Contrôles et contenu par un seul handle (C-8) ; absent à l'ouverture : rien n'est lu
-    let (autorisee, taille, contenu) = match lire_controle_detail(&f, !lisible_en_echec("alertes.json"), TAILLE_MAX_ALERTES) {
+    // Contrôles et contenu par un seul handle (C-8)
+    lire_alertes_de(&f, &mut || lire_controle_detail(&f, !lisible_en_echec("alertes.json"), TAILLE_MAX_ALERTES), &MISE_DE_COTE_EN_ATTENTE)
+}
+
+/// `lire_alertes` du fichier `f`, lu par `lire`, mise de côté en attente notée dans `attente` (tests : dossier de travail)
+pub fn lire_alertes_de(f: &Path, lire: &mut dyn FnMut() -> Lecture, attente: &MiseDeCoteEnAttente) -> Vec<Alerte> {
+    // Absent à l'ouverture : rien n'est lu
+    let (autorisee, taille, contenu) = match lire() {
         Lecture::Absent => return Vec::new(),
         Lecture::Refusee(_) => (false, 0, None),
         Lecture::TropGrand => (true, TAILLE_MAX_ALERTES + 1, None),
@@ -821,15 +827,15 @@ pub fn lire_alertes() -> Vec<Alerte> {
     match decision_alertes(autorisee, taille, contenu.as_deref()) {
         DecisionAlertes::Rien => Vec::new(),
         DecisionAlertes::MettreDeCote(raison) => {
-            if !mettre_alertes_de_cote(&f, raison, false) {
-                *MISE_DE_COTE_EN_ATTENTE.lock().unwrap() = Some((raison, false));
+            if !mettre_alertes_de_cote(f, raison, false) {
+                *attente.lock().unwrap() = Some((raison, false));
             }
             Vec::new()
         }
         DecisionAlertes::Lire(a, 0) => a,
         DecisionAlertes::Lire(a, n) => {
-            if !mettre_alertes_de_cote(&f, "partiel", true) {
-                *MISE_DE_COTE_EN_ATTENTE.lock().unwrap() = Some(("partiel", true));
+            if !mettre_alertes_de_cote(f, "partiel", true) {
+                *attente.lock().unwrap() = Some(("partiel", true));
             }
             journal(&format!("alertes.json : {n} alerte(s) illisible(s) écartée(s), {} gardée(s)", a.len()));
             a
@@ -838,16 +844,21 @@ pub fn lire_alertes() -> Vec<Alerte> {
 }
 
 /// Mise de côté d'alertes.json qui a échoué au démarrage (fichier tenu ouvert ailleurs) : raison et copie ou renommage
-static MISE_DE_COTE_EN_ATTENTE: std::sync::Mutex<Option<(&'static str, bool)>> = std::sync::Mutex::new(None);
+pub type MiseDeCoteEnAttente = Mutex<Option<(&'static str, bool)>>;
+static MISE_DE_COTE_EN_ATTENTE: MiseDeCoteEnAttente = Mutex::new(None);
 
 /// Le service peut-il réécrire alertes.json ? Non tant qu'une mise de côté a échoué : elle est retentée à chaque appel,
 /// les nouvelles alertes restent en mémoire jusque-là (audit de sécurité de #72, S72-02 : le premier ajout écrasait
 /// l'historique qu'on n'avait pas pu mettre de côté)
 pub fn ecriture_alertes_permise() -> bool {
-    let mut attente = MISE_DE_COTE_EN_ATTENTE.lock().unwrap();
+    ecriture_alertes_permise_de(&dossier().join("alertes.json"), &MISE_DE_COTE_EN_ATTENTE)
+}
+
+/// `ecriture_alertes_permise` du fichier `f` (tests : dossier de travail)
+pub fn ecriture_alertes_permise_de(f: &Path, attente: &MiseDeCoteEnAttente) -> bool {
+    let mut attente = attente.lock().unwrap();
     let Some((raison, copie)) = *attente else { return true };
-    let f = dossier().join("alertes.json");
-    if fs::symlink_metadata(&f).is_err() || mettre_alertes_de_cote(&f, raison, copie) {
+    if fs::symlink_metadata(f).is_err() || mettre_alertes_de_cote(f, raison, copie) {
         *attente = None;
         return true;
     }

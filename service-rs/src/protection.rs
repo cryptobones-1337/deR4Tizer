@@ -224,26 +224,39 @@ fn nom_de(sid: &str) -> String {
 
 /// Comptes autorisés. Lu avec le seul contrôle du propriétaire (pas le verrou d'échec de la protection),
 /// pour que la reprise après un échec retrouve les lecteurs
-pub fn lecteurs() -> Vec<Lecteur> {
-    commun::lire_fichier_proprietaire(&commun::dossier().join("lecteurs.json"))
+fn lecteurs() -> Option<Vec<Lecteur>> {
+    lecteurs_de(LECTEURS, &commun::dossier().join(LECTEURS))
+}
+
+const LECTEURS: &str = "lecteurs.json";
+
+/// `lecteurs` du fichier `chemin`, suivi sous le nom `nom` (tests : dossier de travail)
+fn lecteurs_de(_nom: &str, chemin: &Path) -> Option<Vec<Lecteur>> {
+    Some(commun::lire_fichier_proprietaire(chemin)
         .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok())
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 fn sids_lecteurs(l: &[Lecteur]) -> Vec<&str> {
     l.iter().filter(|x| sid_valide(&x.sid)).map(|x| x.sid.as_str()).collect()
 }
 
-/// Droits d'un sous-dossier de données que l'interface lit (chronologies, PR 4.3) : ceux du dossier de données, et les
-/// SID des lecteurs pour `droits_conformes`
-pub fn sddl_lecture() -> (String, Vec<String>) {
-    let l = lecteurs();
-    let sids: Vec<String> = sids_lecteurs(&l).into_iter().map(String::from).collect();
-    let mut sddl = SDDL_DOSSIER.to_string();
-    for s in &sids {
-        sddl.push_str(&format!("(A;OICI;0x1200a9;;;{s})"));
-    }
-    (sddl, sids)
+/// Règle d'acceptation de droits relus
+pub type Conforme = Box<dyn Fn(&crate::natif::Securite) -> Result<(), String>>;
+
+/// Droits d'un sous-dossier de données que l'interface lit (chronologies, PR 4.3) : ceux du dossier de données, et la
+/// règle des droits relus
+pub fn droits_lecture() -> (String, Conforme) {
+    droits_lecture_de(lecteurs().as_deref())
+}
+
+/// Décision pure de `droits_lecture`
+pub fn droits_lecture_de(lecteurs: Option<&[Lecteur]>) -> (String, Conforme) {
+    let l = lecteurs.unwrap_or_default();
+    let sids: Vec<String> = sids_lecteurs(l).into_iter().map(String::from).collect();
+    (sddl_racine(l), Box::new(move |s| {
+        droits_conformes(s, &[SID_SYSTEME, SID_ADMINISTRATEURS], &sids.iter().map(String::as_str).collect::<Vec<_>>())
+    }))
 }
 
 /// Accès du handle de la racine : READ_CONTROL, WRITE_DAC, WRITE_OWNER, FILE_READ_ATTRIBUTES
@@ -294,6 +307,11 @@ fn appliquer(lecteurs: &[Lecteur]) -> Result<(), String> {
     crate::natif::poser_droits_handle(&f, &sddl_racine(lecteurs)).map_err(|e| format!("pose du propriétaire ou des droits du dossier refusée ({e})"))?;
     let s = crate::natif::lire_securite_handle(&f).ok_or_else(|| format!("droits de {} illisibles", commun::dossier().display()))?;
     droits_conformes(&s, &[SID_SYSTEME, SID_ADMINISTRATEURS], &sids_lecteurs(lecteurs)).map_err(|e| format!("{} : {e}", commun::dossier().display()))
+}
+
+/// Droits de la racine pour les comptes autorisés lus
+fn poser_lecteurs(lecteurs: Option<&[Lecteur]>) -> Result<(), String> {
+    appliquer(lecteurs.unwrap_or_default())
 }
 
 /// icacls : avec /C (continuer sur erreur), le code de retour vaut 0 même quand un élément a échoué ;
@@ -691,7 +709,7 @@ fn imposer(racine: &Path, messages: &mut Vec<String>) -> Result<(), String> {
     reinitialiser_contenu(racine, &proprietaire_acceptable);
     crate::notifications::preparer_dossier()?;
     crate::api::proteger_jeton()?;
-    appliquer(&lecteurs())
+    poser_lecteurs(lecteurs().as_deref())
 }
 
 /// Désinstallation sans GARDER_DONNEES (lot A, point 4 accordé le 2026-11-23) : le contenu du dossier de données est
@@ -935,15 +953,37 @@ pub fn autoriser(sid: &str) -> Result<String, String> {
     if !sid_valide(sid) {
         return Err("identifiant de compte invalide".into());
     }
-    let mut l = lecteurs();
+    autoriser_dans(LECTEURS, &commun::dossier().join(LECTEURS), sid, &nom_de, &poser_lecteurs)
+}
+
+/// `autoriser` dans le fichier `chemin`, suivi sous le nom `nom_fichier` : nom du compte et pose des droits fournis (tests :
+/// dossier de travail)
+pub fn autoriser_dans(nom_fichier: &str, chemin: &Path, sid: &str, nom_de: &dyn Fn(&str) -> String,
+                      poser: &dyn Fn(Option<&[Lecteur]>) -> Result<(), String>) -> Result<String, String> {
+    let mut l = lecteurs_de(nom_fichier, chemin).unwrap_or_default();
     let nom = nom_de(sid);
     if !l.iter().any(|x| x.sid == sid) {
         l.push(Lecteur { sid: sid.into(), nom: if nom.is_empty() { sid.into() } else { nom.clone() } });
-        let _ = commun::ecrire("lecteurs.json", &l);
+        let _ = commun::ecrire_suivi(nom_fichier, chemin, &l);
     }
-    appliquer(&l).map_err(|e| format!("pose des droits refusée par Windows ({e})"))?;
+    poser(Some(&l)).map_err(|e| format!("pose des droits refusée par Windows ({e})"))?;
     commun::journal(&format!("protection des données : accès en lecture accordé à {}", if nom.is_empty() { sid } else { &nom }));
     Ok(if nom.is_empty() { sid.into() } else { nom })
+}
+
+/// Un passage de la boucle sur le fichier `chemin`, suivi sous le nom `nom` : comptes autorisés, le compte de la console
+/// s'il n'y en a aucun, puis pose des droits ; console et pose fournies (tests : dossier de travail)
+pub fn passage_lecteurs(nom: &str, chemin: &Path, console: &dyn Fn() -> Option<Lecteur>,
+                        poser: &dyn Fn(Option<&[Lecteur]>) -> Result<(), String>) -> (Vec<Lecteur>, Result<(), String>) {
+    let mut l = lecteurs_de(nom, chemin).unwrap_or_default();
+    if l.is_empty() {
+        if let Some(u) = console() {
+            l.push(u);
+            let _ = commun::ecrire_suivi(nom, chemin, &l);
+        }
+    }
+    let resultat = poser(Some(&l));
+    (l, resultat)
 }
 
 pub fn demarrer(alertes: std::sync::Arc<std::sync::Mutex<Vec<commun::Alerte>>>) {
@@ -956,15 +996,8 @@ pub fn demarrer(alertes: std::sync::Arc<std::sync::Mutex<Vec<commun::Alerte>>>) 
         let mut annonce = false;
         let mut en_echec = false;
         loop {
-            let mut l = lecteurs();
-            if l.is_empty() {
-                if let Some(u) = utilisateur_console() {
-                    l.push(u);
-                    let _ = commun::ecrire("lecteurs.json", &l);
-                }
-            }
             // Par le handle de la racine (C-1) ; une racine qui ne s'ouvre plus sans lien arrête toute écriture dessous
-            let resultat = appliquer(&l);
+            let (l, resultat) = passage_lecteurs(LECTEURS, &commun::dossier().join(LECTEURS), &utilisateur_console, &poser_lecteurs);
             commun::definir_racine_verifiee(resultat.is_ok());
             if !l.is_empty() && !annonce && resultat.is_ok() {
                 commun::journal(&format!("protection des données : lecture réservée à SYSTEM, aux administrateurs et à {}",
