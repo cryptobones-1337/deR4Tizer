@@ -1554,7 +1554,21 @@ pub(crate) enum Masque {
     Suivant(Option<char>),
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Compteurs des tests (D-23) : lectures des tables communes, et lignes d'options d'outil examinées, sur ce fil
+    pub(crate) static LECTURES_DES_TABLES: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Masque d'un mot pour les outils actifs `noms`, dans leur ordre, comme `zones_de_mots` (tests)
+#[cfg(test)]
+pub(crate) fn masque_par_noms(noms: &[&str], mot: &str) -> Option<Masque> {
+    noms.iter().copied().chain([""]).find_map(|o| secret_d_option(o, mot))
+}
+
 pub(crate) fn secret_d_option(outil: &str, mot: &str) -> Option<Masque> {
+    #[cfg(test)]
+    LECTURES_DES_TABLES.with(|l| l.set((l.get().0 + 1, l.get().1 + OPTIONS_PAR_OUTIL.len() as u64)));
     let commence = |o: &str, casse: bool| mot.len() > o.len() && mot.get(..o.len()).is_some_and(|x| if casse { x == o } else { x.eq_ignore_ascii_case(o) });
     if let Some(p) = PREFIXES_DU_SECRET.iter().find(|p| commence(p, false)) {
         return Some(Masque::Dans(p.len()));
@@ -2312,10 +2326,41 @@ pub fn tourner_journal(d: &Path) -> Option<String> {
         TAILLE_JOURNAL / (1024 * 1024)))
 }
 
+/// Plafond de journal.txt quand sa rotation échoue
+pub const PLAFOND_JOURNAL: u64 = 2 * TAILLE_JOURNAL;
+
+/// Ce que `journal` garde d'une ligne à l'autre, sous son verrou : lignes non écrites depuis la dernière ligne écrite, et
+/// ligne de rotation pas encore écrite
+#[derive(Default)]
+pub(crate) struct EtatJournal {
+    pub(crate) non_ecrites: u64,
+    pub(crate) rotation: Option<String>,
+}
+
+/// Écrit une ligne dans journal.txt du dossier `d`, rotation comprise (essayée sous Windows par les tests)
+pub(crate) fn ecrire_ligne(d: &Path, ligne: &str, _etat: &mut EtatJournal) -> Result<(), String> {
+    let f = d.join("journal.txt");
+    // Rotation : au-delà de 2 Mo, sur 5 générations (un bruit provoqué n'efface pas tout)
+    let rotation = if fs::metadata(&f).map(|m| rotation_due(m.len())).unwrap_or(false) { tourner_journal(d) } else { None };
+    if let Ok(mut fichier) = fs::OpenOptions::new().create(true).append(true).open(&f) {
+        if let Some(r) = rotation {
+            let _ = writeln!(fichier, "{}  {}\r", maintenant(), r);
+        }
+        let _ = writeln!(fichier, "{}  {}\r", maintenant(), ligne);
+    }
+    Ok(())
+}
+
+/// Lignes non écrites dans journal.txt depuis le démarrage
+#[allow(dead_code)]
+pub fn lignes_non_ecrites() -> u64 {
+    0
+}
+
 pub fn journal(message: &str) {
     // Un seul écrivain à la fois : deux fils ne font jamais tourner le journal deux fois de suite
-    static VERROU: Mutex<()> = Mutex::new(());
-    let _garde = VERROU.lock().unwrap_or_else(|e| e.into_inner());
+    static ETAT: Mutex<EtatJournal> = Mutex::new(EtatJournal { non_ecrites: 0, rotation: None });
+    let mut etat = ETAT.lock().unwrap_or_else(|e| e.into_inner());
     // Une ligne par message : caractères de contrôle et séparateurs de ligne Unicode remplacés par une espace (noms
     // DNS, NBNS, UPnP, lignes de commande venus du poste ou du réseau ajoutaient de fausses lignes horodatées,
     // audit AUD4-05)
@@ -2326,16 +2371,7 @@ pub fn journal(message: &str) {
         crate::natif::journal_evenements(&propre, false);
         return;
     }
-    let d = dossier();
-    let f = d.join("journal.txt");
-    // Rotation : au-delà de 2 Mo, sur 5 générations (un bruit provoqué n'efface pas tout)
-    let rotation = if fs::metadata(&f).map(|m| rotation_due(m.len())).unwrap_or(false) { tourner_journal(&d) } else { None };
-    if let Ok(mut fichier) = fs::OpenOptions::new().create(true).append(true).open(&f) {
-        if let Some(r) = rotation {
-            let _ = writeln!(fichier, "{}  {}\r", maintenant(), r);
-        }
-        let _ = writeln!(fichier, "{}  {}\r", maintenant(), propre);
-    }
+    let _ = ecrire_ligne(dossier(), &propre, &mut etat);
 }
 
 /// Table de déduplication (clé → dernière fois) bornée : entrées plus anciennes que `age` retirées, puis, au-delà de

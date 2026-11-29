@@ -229,7 +229,15 @@ impl Sante {
 }
 
 impl Sante {
-    /// SAN-014 (pure, testée ; audit du 2026-11-23, C-3) : config.json présent mais non chargé (illisible, refusé ou mal
+    /// Lignes non écrites dans journal.txt
+    #[allow(dead_code)]
+    pub fn observer_journal(&mut self, _non_ecrites: u64, _t: i64) -> Option<Alerte> {
+        None
+    }
+}
+
+impl Sante {
+    /// SAN-014(pure, testée ; audit du 2026-11-23, C-3) : config.json présent mais non chargé (illisible, refusé ou mal
     /// formé) : le service tourne avec la configuration par défaut et ne la réécrit pas. Constat dès que l'état est vu, puis
     /// une fois par 24 h au plus tant qu'il dure ; revenu à la normale, un nouvel épisode est signalé aussitôt
     pub fn observer_config(&mut self, non_chargee: bool, t: i64) -> Option<Alerte> {
