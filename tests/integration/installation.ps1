@@ -2299,7 +2299,9 @@ Verifier 'Mise à niveau vers la version courante' {
     $p = @(Produits)
     if ($p.Count -ne 1) { return "$($p.Count) entrées « Applications »" }
     if (-not $p[0].DisplayVersion.StartsWith($Version)) { return "version $($p[0].DisplayVersion) (avant : $script:VersionAncienne)" }
-    $j = Attendre-Canal
+    # 420 s : la 4.1.0 (avant 328230e) laisse vivre son curl de GeoIP (--max-time 300), qui tient l'ancien dossier ; la
+    # racine n'est prise qu'à sa fin. Depuis la 4.3 le service termine ses téléchargements à l'arrêt (essai VM du 2026-11-29)
+    $j = Attendre-Canal 420
     if (-not $j -or $j.Message -ne "deR4Tizer $Version") { return 'le service mis à niveau ne répond pas' }
     $true
 }
