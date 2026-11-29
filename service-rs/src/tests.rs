@@ -1905,6 +1905,10 @@ fn audit_s_d1_gpupdate_en_echec_remise_et_relecture_faites() {
     let o = |m: &str| vec![(m.to_string(), Some("0".to_string()))];
     assert!(a_reverifier(&o(r"reg|SOFTWARE\X|Y")) && a_reverifier(&o("audit|{G}|N")));
     assert!(!a_reverifier(&o("journal|Microsoft-Windows-DNS-Client/Operational")) && !a_reverifier(&o("taille|Security")) && !a_reverifier(&[]));
+    // R-3 : règle de taille d'un journal : remise par wevtutil, jamais gardée (forcer_tailles la reposerait au démarrage)
+    let taille = [o(r"reg|SOFTWARE\Policies\Microsoft\Windows\EventLog\Security|MaxSize"), o("taille|Security")].concat();
+    assert!(!a_reverifier(&taille), "règle de taille");
+    assert!(a_reverifier(&[o(r"reg|SOFTWARE\X|Y"), o("journal|J")].concat()), "témoin : registre et journal");
     let b = include_str!("baseline.rs");
     let d = b.find("pub fn annuler(").unwrap();
     let corps = &b[d..d + b[d..].find("\npub fn ").unwrap()];
@@ -1964,19 +1968,65 @@ fn audit_s_d2_s_d3_copie_interrompue_refusee_dans_tous_les_modes() {
 }
 
 #[test]
-fn audit_d_08_libelle_d_audit_inconnu_illisible() {
-    // D-08 : un libellé ni reconnu ni « aucun » est illisible à l'annulation, jamais « aucun »
-    use crate::gpo::libelle_audit;
-    for (l, v) in [("Success and Failure", 3), ("Success", 1), ("Failure", 2), ("No Auditing", 0), ("Succès et échec", 3), ("Succ?s", 1), ("?chec", 2), ("Pas d'audit", 0), ("Aucun audit", 0)] {
-        assert_eq!(libelle_audit(l), Some(v), "{l}");
+fn audit_r_1_audit_lu_en_bits_jamais_en_texte() {
+    // Relecture du lot D, R-1 (D-08) : le réglage d'audit est lu en bits (AuditQuerySystemPolicy), dans toutes les
+    // langues ; bits inattendus ou échec de lecture : illisible, jamais « aucun »
+    use crate::gpo::{audit_effectif, guid_u128, valeur_audit};
+    // POLICY_AUDIT_EVENT_UNCHANGED (0), SUCCESS (1), FAILURE (2), NONE (4)
+    for (bits, v) in [(0, Some(0)), (1, Some(1)), (2, Some(2)), (3, Some(3)), (4, Some(0)), (5, None), (6, None), (7, None), (8, None), (u32::MAX, None)] {
+        assert_eq!(valeur_audit(bits), v, "{bits}");
     }
-    for l in ["Erfolg und Fehler", "Keine Überwachung", "", "Not specified"] {
-        assert_eq!(libelle_audit(l), None, "{l}");
+    assert_eq!(guid_u128("{0CCE922B-69AE-11D9-BED3-505054503030}"), Some(0x0CCE922B_69AE_11D9_BED3_505054503030));
+    assert_eq!(guid_u128("{0cce922b-69ae-11d9-bed3-505054503030}"), Some(0x0CCE922B_69AE_11D9_BED3_505054503030));
+    for g in ["", "0CCE922B-69AE-11D9-BED3-505054503030", "{0CCE922B-69AE-11D9-BED3-50505450303}", "{+CCE922B-69AE-11D9-BED3-505054503030}", "{é}"] {
+        assert_eq!(guid_u128(g), None, "{g}");
+        assert_eq!(audit_effectif(g), None, "{g} : illisible");
+    }
+    crate::tests::torturer_texte("{0CCE922B-69AE-11D9-BED3-505054503030}", &mut |g| { let _ = guid_u128(g); });
+    // Plus aucune lecture de texte pour décider : ni auditpol /get, ni libellé ; une seule fonction pour l'application,
+    // l'annulation et la conformité
+    let g = include_str!("gpo.rs");
+    assert!(!g.contains("\"/get\"") && !g.contains("chec\")"), "aucun libellé lu");
+    let b = include_str!("baseline.rs");
+    assert!(b.matches("gpo::audit_effectif(").count() >= 4 && !b.contains("audit_effectif_sur"), "une seule lecture");
+    // Droits : appel direct, puis SeSecurityPrivilege sur ce fil seulement ; mémoire rendue
+    let n = include_str!("natif.rs");
+    let d = n.find("pub fn politique_audit(").expect("lecture en bits");
+    let corps = &n[d..d + n[d..].find("\n/// Refus d'une pose d'audit").unwrap()];
+    assert!(corps.contains("avec_privilege(\"SeSecurityPrivilege\"") && corps.contains("AuditFree("));
+    // Sauvegarde v4.4 à origine douteuse (0 lu dans une langue inconnue) : valeur autre que celle posée, laissée
+    use crate::baseline::{decision_annulation_audit, Decision};
+    assert_eq!(decision_annulation_audit(1, 0, 3), Decision::Laisser, "origine réelle 2 : laissée et citée");
+}
+
+#[test]
+fn audit_r_4_copie_identique_retiree_a_l_operation_suivante() {
+    // Relecture du lot D, R-4 : une copie identique au fichier est retirée dès l'opération suivante, même si ce fichier
+    // n'est pas réécrit ; sinon un changement ultérieur par un tiers la rendrait différente (refus)
+    use crate::baseline::{retirer_copies, FICHIERS_GPO};
+    let racine = dossier_gpo_test("copies-identiques");
+    retirer_copies(&racine);
+    for (src, nom) in FICHIERS_GPO {
+        let f = racine.join(src);
+        let copie = f.with_file_name(format!("{nom}.d4t.orig"));
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, b"contenu").unwrap();
+        std::fs::write(&copie, b"autre").unwrap();
+        retirer_copies(&racine);
+        assert!(copie.exists(), "témoin : {nom}, copie différente gardée");
+        std::fs::write(&copie, b"contenu").unwrap();
+        retirer_copies(&racine);
+        assert!(!copie.exists() && std::fs::read(&f).unwrap() == b"contenu", "{nom} : copie identique retirée, fichier intact");
+        std::fs::write(&copie, b"contenu").unwrap();
+        std::fs::remove_file(&f).unwrap();
+        retirer_copies(&racine);
+        assert!(copie.exists(), "témoin : {nom} absent, copie gardée");
     }
     let b = include_str!("baseline.rs");
-    let d = b.find("pub fn annuler(").unwrap();
-    let corps = &b[d..d + b[d..].find("\npub fn ").unwrap()];
-    assert!(corps.contains("gpo::audit_effectif_sur(") && !corps.contains("gpo::audit_effectif("), "annulation : lecture sûre seulement");
+    let d = b.find("fn lire_gpo_avant_ecriture(").unwrap();
+    let corps = &b[d..d + b[d..].find("\n}").unwrap()];
+    assert!(corps.find("retirer_copies(&gpo::racine());").expect("retirées") > corps.find("gpo::lire_audit(vide.audit)?").unwrap(), "une fois tout accepté");
+    let _ = std::fs::remove_dir_all(&racine);
 }
 
 /// Fichier verrouillé sur un octet par un autre handle (LockFileEx) : l'ouverture et la troncature réussissent,
@@ -2139,7 +2189,7 @@ fn audit_d_18_audit_renforce_par_un_tiers_laisse() {
     let d = src.find("pub fn annuler(").unwrap();
     let corps = &src[d..d + src[d..].find("\npub fn ").unwrap()];
     let branche = &corps[corps.find("[\"audit\", guid, _] => {").unwrap()..corps.find("[\"journal\", canal] => {").unwrap()];
-    let lue = branche.find("gpo::audit_effectif_sur(guid) else {").expect("valeur actuelle lue");
+    let lue = branche.find("gpo::audit_effectif(guid) else {").expect("valeur actuelle lue");
     // S-D7 : origine absente ou hors de 0..3 : pas de remise, citée, jamais 0
     use crate::baseline::{message_origines, origine_audit};
     for (v, attendu) in [(Some("0"), Some(0)), (Some(" 3 "), Some(3)), (Some("4"), None), (Some("-1"), None), (Some("abc"), None), (None, None)] {

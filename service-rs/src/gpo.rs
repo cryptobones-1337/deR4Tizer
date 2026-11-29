@@ -605,6 +605,17 @@ pub fn gpupdate() -> Result<(), String> {
     if s.status.success() { Ok(()) } else { Err(crate::commun::sortie_publiee(&s.stdout, usize::MAX)) }
 }
 
+// Coutures de test (R-1), hors du binaire, remplacées par le correctif qui suit
+#[cfg(test)]
+pub fn valeur_audit(bits: u32) -> Option<u32> {
+    Some(bits & 3)
+}
+
+#[cfg(test)]
+pub fn guid_u128(_guid: &str) -> Option<u128> {
+    None
+}
+
 /// Réglage d'audit effectif d'une sous-catégorie (auditpol, droits administrateur requis) : 0..3
 pub fn audit_effectif(guid: &str) -> Option<u32> {
     lire_audit_effectif(guid).map(|l| libelle_audit(&l).unwrap_or(0))
