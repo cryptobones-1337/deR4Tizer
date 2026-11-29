@@ -671,8 +671,8 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   one PER-002 "devenue suspecte" is possible after the update (also for an absent file behind a junction). Only an absent
   file or folder reads "?"; a link, an access denied or a folder in the target itself is never taken for an absence: read as unsigned, without reading
   the signature (removable drive without media included). No link is followed while resolving or judging the target; a
-  PATH folder behind a junction, or forbidden to the service, is skipped for a plain name, so a program found only there
-  reads "?"; a COM server behind a junction reads
+  PATH folder behind a junction is skipped, and one forbidden to the service too for a plain name: a program found only
+  there reads "?", and a program of the same name further in the PATH is the one judged; a COM server behind a junction reads
   as not registered; the Startup folders are still listed, and their shortcuts loaded, through links.
 - **Expected false positives**: installation of software; partial inventory (above); first session of an account
   (OneDrive, per-user Windows tasks).
