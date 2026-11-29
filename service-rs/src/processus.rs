@@ -128,12 +128,15 @@ fn regles_texte() -> &'static (Regex, Regex) {
 /// PowerShell 7 (pwsh.exe porte le nom d'origine de sa bibliothèque, pwsh.dll)
 const NOMS_ORIGINE_POWERSHELL: &[&str] = &["powershell.exe", "pwsh.dll", "pwsh.exe", "powershell_ise.exe"];
 
-/// Décision pure (testée) : ligne lue par les motifs. Copie renommée de PowerShell reconnue par son nom d'origine
-/// (Sysmon) : la ligne est lue comme celle de PowerShell, préfixée de son nom (PRC-002 cherche l'interpréteur dans la
-/// ligne) ; la ligne montrée dans l'alerte reste la vraie. Sans nom d'origine (4688, WMI) : la ligne seule (A-7-1)
+/// Décision pure (testée) : ligne lue par les motifs. PowerShell reconnu par l'image du processus (D-12 : le premier mot
+/// de la ligne est choisi par qui lance le programme et peut ne pas le nommer), ou copie renommée reconnue par son nom
+/// d'origine (Sysmon) : la ligne est lue comme celle de PowerShell, préfixée de son nom (PRC-002 cherche l'interpréteur
+/// dans la ligne) ; la ligne montrée dans l'alerte reste la vraie. Copie renommée sans nom d'origine (4688, WMI) : la
+/// ligne seule (A-7-1)
 pub(crate) fn ligne_pour_motifs(p: &InfoProcessus) -> Option<String> {
     let ligne = p.ligne_commande.as_deref()?;
-    let powershell = p.nom_origine.as_deref().is_some_and(|n| NOMS_ORIGINE_POWERSHELL.iter().any(|x| x.eq_ignore_ascii_case(n.trim())));
+    let powershell = POWERSHELLS.contains(&nom_programme(&p.image).as_str())
+        || p.nom_origine.as_deref().is_some_and(|n| NOMS_ORIGINE_POWERSHELL.iter().any(|x| x.eq_ignore_ascii_case(n.trim())));
     Some(if powershell { format!("powershell {ligne}") } else { ligne.to_string() })
 }
 
@@ -511,8 +514,10 @@ const POWERSHELLS: &[&str] = &["powershell", "pwsh", "powershell_ise"];
 /// comsvcs.dll lancé par rundll32 (LSASS, T1003.001, signal fort), paquet MSI installé depuis une adresse http(s)
 /// (T1218.007 ; un paquet local ou sur un partage, déploiement ordinaire, n'est pas visé).
 /// PRC-005 : suppression des clichés ou des sauvegardes, et démarrage sans récupération. Depuis A-7-3 (audit du
-/// 2026-11-23) : clichés supprimés par WMI ou CIM depuis PowerShell, espace des clichés réduit à moins de 1 000 Mo
-/// (Windows efface alors les clichés ; une taille en Go, en % ou illimitée n'est pas visée), `wbadmin delete backup`,
+/// 2026-11-23) : clichés supprimés par WMI ou CIM depuis PowerShell (D-16 : aussi par les alias rcim et rwmi en position
+/// de commande, et par « % Delete » ou « ForEach-Object Delete » ; la lecture seule n'est pas visée), espace des
+/// clichés réduit à moins de 1 000 Mo (Windows efface alors les clichés ; une taille en Go, en % ou illimitée n'est pas
+/// visée), `wbadmin delete backup`,
 /// `bootstatuspolicy ignoreallfailures`, et diskshadow dont la ligne dit `delete shadows` (diskshadow /s seul : le
 /// script n'est pas lu, la ligne ne dit pas s'il supprime)
 const MOTIFS_PROGRAMMES: &[MotifProgramme] = &[
@@ -531,7 +536,10 @@ const MOTIFS_PROGRAMMES: &[MotifProgramme] = &[
     motif(crate::regles::PRC_005, "bcdedit", &["bcdedit"], Portee::Programme, r"recoveryenabled\s+no|bootstatuspolicy\s+ignoreallfailures", ""),
     motif(crate::regles::PRC_005, "wmic_cliches", &["wmic"], Portee::Programme, r"shadowcopy\s+delete", ""),
     motif(crate::regles::PRC_005, "diskshadow", &["diskshadow"], Portee::Programme, r"delete\s+shadows", ""),
-    motif(crate::regles::PRC_005, "powershell_wmi", POWERSHELLS, Portee::Interpreteur, r"win32_shadowcopy.*(?:remove-(?:wmiobject|ciminstance)|\.delete\(\))", ""),
+    motif(crate::regles::PRC_005, "powershell_wmi", POWERSHELLS, Portee::Interpreteur, concat!(
+        r"win32_shadowcopy.*(?:remove-(?:wmiobject|ciminstance)|\.delete\(\)",
+        r#"|[|;{(&]\s*(?:rcim|rwmi)(?:[\s"'|;)}]|$)"#,
+        r#"|\|\s*(?:%|foreach(?:-object)?)\s+(?:-m[a-z]*\s+)?["']?delete(?:[\s"'|;)}]|$))"#), ""),
     // Texte passé à diskshadow lancé après un séparateur (tube, ou script écrit puis lu par /s dans la même ligne)
     motif(crate::regles::PRC_005, "diskshadow_texte", &["cmd", "powershell", "pwsh"], Portee::Interpreteur,
           r#"delete\s+shadows.*[|&]\s*["']?(?:[^\s"'|&]*[\\/])?diskshadow(?:\.exe)?(?:[\s"']|$)"#, ""),
