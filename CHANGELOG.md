@@ -6,10 +6,25 @@
   longer makes the PC "exposed to the Internet" (RES-004 and the exposure badge); the diagnostic and the interface
   say "on an adapter with a default gateway". Not counted either: an adapter with only partial routes (OpenVPN
   `def1`) and no default route, or a segment to which the upstream routes a public prefix. (#333)
+- Process rules: PRC-002 recognises PowerShell by the name of its program when the command line does not name it
+  (D-12); PRC-005 sees common forms of the deletion of shadow copies through `rcim`, `rwmi`, `% Delete`,
+  `-MemberName Delete` and line breaks (D-16). One more possible false positive at the Critical level: a multi-line
+  script that reads the shadow copies and deletes something else further down. For PRC-002 a line break still hides
+  the pattern. Unit tests only, not yet tried in a VM on a real event. (#340)
+- Correlation: COR-R5 and COR-R10 read the original text of a service installation, not its masked copy, which could
+  make them miss it; the original text is never stored nor published. (#338)
+- Security: masking extended to quoted `Authorization:` headers, to the word after an unknown scheme and to quoted
+  values with blanks, never masking less than before (D-6, D-20). Text already stored is not rewritten; the remaining
+  readable forms are listed in the README. (#337)
+- Security: the startup survey (PER-001, PER-002) never opens a network target from the service: a value set by a
+  standard account no longer makes the SYSTEM service connect to the address it names (D-5). Such a target now reads
+  as unsigned, so a legitimate start from a share can raise one PER-002 "DEVENU SUSPECT" alert after the update. Test
+  VM, same value: signed v4.4 5 connection attempts, 4 more than without deR4Tizer; this fix 1, as without. (#336)
 - Event logs: each window of a followed log is read from a bookmark instead of a range query on record numbers,
   which scanned the whole log every time; a full 1 GB Security log (the size set by the baseline) should no longer
   make the Security collection unavailable, which also left the canary, data-theft and correlation rules without
-  their source (not yet measured on such a log). (#332)
+  their source. Measured once in the test VM on a full 1 GB log: 88 unavailable and 2 partial readings out of 90 with
+  the signed v4.4, 90 active out of 90 with the fix. (#332)
 - Interface: the Overview page keeps its scroll position when it refreshes (it jumped back to the top every few
   seconds). (#331)
 
