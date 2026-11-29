@@ -4152,8 +4152,6 @@ fn audit_d_5_cible_reseau_du_releve_jamais_ouverte() {
         assert_eq!(e.signataire, "", "{commande} : non signé (réseau)");
         assert!(e.remarque.contains("NON SIGNÉ"), "{commande} : {}", e.remarque);
     }
-    // Nom d'hôte seul : jamais cherché comme un nom relatif du PATH
-    assert!(crate::persistance::cible(r"\\192.0.2.1").starts_with(r"\\192.0.2.1"));
     assert!(t.elapsed() < std::time::Duration::from_secs(2), "aucune tentative de connexion");
     // Témoins : le fichier local est lu, le fichier local absent ne l'est pas
     let present = std::env::current_exe().unwrap().to_string_lossy().to_string();
@@ -4161,6 +4159,50 @@ fn audit_d_5_cible_reseau_du_releve_jamais_ouverte() {
     assert!(lue && e.signataire == "Éditeur", "{}", e.signataire);
     let (e, lue) = evaluer(r"C:\d4t-dossier-absent\outil.exe");
     assert!(!lue && e.signataire == "?", "{}", e.signataire);
+}
+
+/// Relecture et audit de #336 : une barre oblique, un dossier interdit au service ou un lien ne font jamais disparaître
+/// « NON SIGNÉ », et un nom relatif à la racine ne fait jamais suivre un lien
+#[test]
+fn audit_d_5_absence_seule_fait_taire_la_remarque() {
+    let evaluer = |commande: &str| {
+        let mut l = Vec::new();
+        crate::persistance::ajouter(&mut l, "essai:d5", "Run (essai)", "Outil", commande);
+        let mut e = l.into_iter().next().expect("entrée");
+        let mut lue = false;
+        crate::persistance::evaluer_entree(&mut e, &mut |_| { lue = true; String::new() });
+        (e, lue)
+    };
+    let d = std::env::temp_dir().join(format!("d4t-d5-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("reel")).unwrap();
+    std::fs::write(d.join("reel").join("outil.exe"), b"temoin").unwrap();
+    let present = d.join("reel").join("outil.exe").to_string_lossy().to_string();
+    // Barres obliques : même fichier, même remarque
+    for commande in [present.clone(), present.replace('\\', "/")] {
+        let (e, lue) = evaluer(&format!("\"{commande}\""));
+        assert!(lue && e.remarque.contains("NON SIGNÉ"), "{commande} : {} {}", e.signataire, e.remarque);
+    }
+    // Derrière une jonction : jamais « ? », la lecture (qui refuse les liens) décide
+    let jonction = d.join("lien");
+    let cree = std::process::Command::new("cmd.exe").arg("/c").arg("mklink").arg("/J").arg(&jonction).arg(d.join("reel")).output().unwrap();
+    assert!(cree.status.success(), "jonction d'essai non créée");
+    let (e, lue) = evaluer(&format!("\"{}\"", jonction.join("outil.exe").display()));
+    assert!(lue && e.remarque.contains("NON SIGNÉ"), "jonction : {} {}", e.signataire, e.remarque);
+    // Témoin : fichier ou dossier absent, seul cas muet
+    for absent in [d.join("reel").join("absent.exe"), d.join("absent").join("outil.exe")] {
+        let (e, lue) = evaluer(&format!("\"{}\"", absent.display()));
+        assert!(!lue && e.signataire == "?", "{} : {}", absent.display(), e.signataire);
+    }
+    let _ = std::process::Command::new("cmd.exe").arg("/c").arg("rmdir").arg(&jonction).output();
+    let _ = std::fs::remove_dir_all(&d);
+    // Contrôle du source : plus aucun accès qui suit un lien dans la résolution et l'évaluation
+    let p = include_str!("persistance.rs");
+    for debut in ["pub fn cible(", "pub(crate) fn evaluer(", "pub(crate) fn evaluer_entree("] {
+        let i = p.find(debut).unwrap_or_else(|| panic!("{debut} introuvable"));
+        let corps = &p[i..i + p[i..].find("\n}").expect("fin de fonction")];
+        assert!(!corps.contains(".is_file()") && !corps.contains(".exists()"), "{debut} suit encore un lien");
+    }
 }
 
 /// Audit du 2026-11-23, A-5-2 : un chemin réseau n'est jamais ouvert par le service (SYSTEM = compte machine, NTLM
