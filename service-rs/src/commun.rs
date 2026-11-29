@@ -2348,7 +2348,7 @@ pub fn avec_echeance_unique<T: Send + 'static>(garde: &'static std::sync::atomic
 pub const TAILLE_JOURNAL: u64 = 2 * 1024 * 1024;
 pub const GENERATIONS_JOURNAL: usize = 5;
 /// Plafond de journal.txt quand sa rotation échoue (fichier tenu ouvert sans partage de suppression par un compte lecteur ;
-/// audit du 2026-11-29, D-7) : au-delà, les lignes vont au journal d'événements de Windows
+/// audit du 2026-11-29, D-7) : au-delà, les lignes ne sont plus écrites, elles sont comptées (SAN-013)
 pub const PLAFOND_JOURNAL: u64 = 2 * TAILLE_JOURNAL;
 
 /// Rotation due (pure, testée)
@@ -2434,8 +2434,8 @@ pub(crate) fn ecrire_ligne(d: &Path, ligne: &str, etat: &mut EtatJournal) -> Res
         texte.push_str(&format!("{heure}  {r}\r\n"));
     }
     if etat.non_ecrites > 0 {
-        texte.push_str(&format!("{heure}  journal : {} ligne(s) non écrite(s) ici (fichier tenu ouvert, plafond ou disque plein) ; en service, voir le \
-            journal d'événements de Windows (Application, source deR4Tizer)\r\n", etat.non_ecrites));
+        texte.push_str(&format!("{heure}  journal : {} ligne(s) non écrite(s) ici (fichier tenu ouvert, plafond ou disque plein) : texte perdu\r\n",
+            etat.non_ecrites));
     }
     texte.push_str(&format!("{heure}  {ligne}\r\n"));
     let ecrit = (|| {
@@ -2463,6 +2463,20 @@ pub fn lignes_non_ecrites() -> u64 {
     LIGNES_NON_ECRITES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Au plus un événement par minute pour les lignes non écrites
+pub(crate) const DELAI_EVENEMENT_PERTE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Événement à écrire au journal Application pour `total` lignes non écrites depuis le démarrage (pur, testé ; D-22) : le compte
+/// cumulé et la raison de la dernière, jamais le texte d'une ligne (ce journal est lisible par tout compte interactif) ;
+/// None tant qu'un événement date de moins d'une minute
+pub(crate) fn evenement_de_perte(dernier: &mut Option<std::time::Instant>, total: u64, raison: &str, t: std::time::Instant) -> Option<String> {
+    if dernier.is_some_and(|d| t.saturating_duration_since(d) < DELAI_EVENEMENT_PERTE) {
+        return None;
+    }
+    *dernier = Some(t);
+    Some(format!("journal.txt : {total} ligne(s) non écrite(s) depuis le démarrage, dernière raison : {}", ligne_de_journal(raison)))
+}
+
 pub fn journal(message: &str) {
     // Un seul écrivain à la fois : deux fils ne font jamais tourner le journal deux fois de suite
     static ETAT: Mutex<EtatJournal> = Mutex::new(EtatJournal { non_ecrites: 0, rotation: None });
@@ -2477,11 +2491,15 @@ pub fn journal(message: &str) {
         crate::natif::journal_evenements(&propre, false);
         return;
     }
-    // Ligne non écrite (D-22) : comptée, et en service écrite au journal d'événements de Windows, jamais perdue sans trace
+    // Ligne non écrite (D-22) : comptée, et en service dite au journal d'événements de Windows, sans son texte
     if let Err(raison) = ecrire_ligne(dossier(), &propre, &mut etat) {
-        LIGNES_NON_ECRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let total = LIGNES_NON_ECRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if crate::natif::est_systeme() {
-            crate::natif::journal_evenements(&format!("journal.txt non écrit ({}) : {propre}", ligne_de_journal(&raison)), false);
+            static DERNIER: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+            let mut dernier = DERNIER.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(texte) = evenement_de_perte(&mut dernier, total, &raison, std::time::Instant::now()) {
+                crate::natif::journal_evenements(&texte, false);
+            }
         }
     }
 }

@@ -1092,8 +1092,34 @@ fn journal_lignes_non_ecrites_comptees() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// D-22 : constat à la première ligne non écrite, puis à une hausse une fois par 24 h au plus ; la ligne va au journal
-/// d'événements de Windows (en service), le compteur au fil « sante »
+/// D-22 : au journal Application (lisible par tout compte interactif), le compte cumulé et la raison seulement, jamais le
+/// texte d'une ligne ; au plus un événement par minute
+#[test]
+fn journal_evenement_de_perte_sans_texte_et_limite() {
+    use crate::commun::{evenement_de_perte, DELAI_EVENEMENT_PERTE};
+    let (t0, s) = (std::time::Instant::now(), std::time::Duration::from_secs);
+    assert_eq!(DELAI_EVENEMENT_PERTE, s(60));
+    let mut dernier = None;
+    let e = evenement_de_perte(&mut dernier, 1, "violation\r\nde partage", t0).expect("première perte : dite aussitôt");
+    assert_eq!(e, "journal.txt : 1 ligne(s) non écrite(s) depuis le démarrage, dernière raison : violation  de partage");
+    for n in 2..=60 {
+        assert!(evenement_de_perte(&mut dernier, n, "x", t0 + s(n - 1)).is_none(), "{} s : moins d'une minute", n - 1);
+    }
+    let e = evenement_de_perte(&mut dernier, 61, "plafond", t0 + s(60)).expect("une minute après");
+    assert!(e.contains("61 ligne(s)") && e.ends_with("plafond"), "compte cumulé : {e}");
+    assert!(evenement_de_perte(&mut dernier, 62, "x", t0 + s(119)).is_none(), "la minute repart du dernier événement");
+    assert!(evenement_de_perte(&mut dernier, 63, "x", t0).is_none(), "horloge en retard : pas d'événement, pas de panique");
+    // Branchement : le seul événement qui porte le texte d'une ligne reste celui de la racine non vérifiée (C-1)
+    let commun = include_str!("commun.rs").replace("\r\n", "\n");
+    let i = commun.find("\npub fn journal(message: &str) {").unwrap();
+    let corps = &commun[i..i + commun[i..].find("\n}\n").unwrap()];
+    assert!(corps.contains("evenement_de_perte(&mut dernier, total, &raison, std::time::Instant::now()) {\n                crate::natif::journal_evenements(&texte, false);"));
+    assert_eq!(corps.matches("journal_evenements(").count(), 2, "racine non vérifiée (C-1), perte");
+    assert_eq!(corps.matches("&propre").count(), 2, "texte de la ligne : racine non vérifiée (C-1), journal.txt");
+    assert!(!corps.contains("{propre}"));
+}
+
+/// D-22 : constat à la première ligne non écrite, puis à une hausse une fois par 24 h au plus ; le compteur va au fil « sante »
 #[test]
 fn sante_journal_du_service_incomplet() {
     let mut s = crate::sante::Sante::default();
@@ -1101,7 +1127,7 @@ fn sante_journal_du_service_incomplet() {
     assert!(s.observer_journal(0, t0).is_none(), "rien de perdu : rien");
     let a = s.observer_journal(1, t0).expect("première ligne non écrite");
     assert_eq!(sante_regles(&[a.clone()]), [("SAN-013".to_string(), "Alerte".to_string(), "journal du service".to_string())]);
-    assert!(a.raisons.contains("1 ligne(s)"), "{}", a.raisons);
+    assert!(a.raisons.contains("1 ligne(s)") && a.raisons.contains("texte est perdu") && !a.raisons.contains("Application"), "{}", a.raisons);
     assert!(s.observer_journal(9, t0 + 60).is_none(), "hausse : pas avant 24 h");
     assert!(s.observer_journal(9, t0 + 200_000).is_some(), "hausse après 24 h");
     assert!(s.observer_journal(9, t0 + 400_000).is_none(), "rien de nouveau");
@@ -1110,7 +1136,7 @@ fn sante_journal_du_service_incomplet() {
     let commun = include_str!("commun.rs").replace("\r\n", "\n");
     let i = commun.find("\npub fn journal(message: &str) {").unwrap();
     let corps = &commun[i..i + commun[i..].find("\n}\n").unwrap()];
-    for piece in ["if let Err(raison) = ecrire_ligne(dossier(), &propre, &mut etat) {", "LIGNES_NON_ECRITES.fetch_add(1", "crate::natif::journal_evenements(&format!("] {
+    for piece in ["if let Err(raison) = ecrire_ligne(dossier(), &propre, &mut etat) {", "LIGNES_NON_ECRITES.fetch_add(1"] {
         assert!(corps.contains(piece), "{piece} absent de journal()");
     }
 }

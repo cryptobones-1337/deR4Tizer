@@ -250,7 +250,7 @@ impl Sante {
         self.journal_signale = non_ecrites;
         Some(constat(regles::SAN_013, "Alerte", "journal du service",
             format!("journal du service incomplet : {non_ecrites} ligne(s) non écrite(s) dans journal.txt depuis le démarrage (fichier tenu ouvert par un autre \
-                programme, plafond atteint ou disque plein) ; elles sont dans le journal d'événements de Windows (Application, source deR4Tizer)")))
+                programme, plafond atteint ou disque plein) ; leur texte est perdu (les alertes et le mini-SIEM ne passent pas par ce fichier)")))
     }
 }
 

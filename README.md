@@ -275,8 +275,9 @@ Known, by design. Be aware before relying on it:
   found late may have aged out. A standard account that generates many events no longer pushes previous days out, but
   it can fill the current day (1 GB / 30): further events of that day are counted and not written, and a health
   finding (SAN-013) says so, as it does for dropped events and for events whose file cannot be opened or written. The
-  service log keeps 5 previous files of 2 MB; an account allowed to read it can hold it open and keep lines out of it:
-  they then go to the Windows event log (Application) and SAN-013 says so (unit tests added, not run yet). No
+  service log keeps 5 previous files of 2 MB; an account allowed to read it can hold it open and make the service lose
+  the lines of that time: SAN-013 says so, and the Windows event log (Application) receives their number and the
+  reason, not their text (unit tests added, not run yet). No
   encrypted and complete export exists (`docs/security/threat-model.md`).
 
 ### Roadmap

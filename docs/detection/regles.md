@@ -1178,13 +1178,14 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   lock during a restart has not been tried.
 - **SAN-013, service log** (audit of 2026-11-29, D-22): `journal.txt` is opened again for each line; a reader account
   that held it open without write sharing made every line disappear, without a trace. A line that cannot be written
-  is now counted, sent to the Windows event log (Application, source deR4Tizer), and the next line written says how
-  many are missing at that place; finding at the first one (destination "journal du service"), then once per 24 h at
-  most on a rise. The lock itself is not prevented: the lines stay out of `journal.txt` while it lasts, and the
-  Application log is readable by any interactive account and can be pushed out by noise. A lock that makes the open
+  is now counted, and the next line written says how many are missing at that place; the Windows event log
+  (Application, source deR4Tizer), readable by any interactive account, receives only the running count and the reason,
+  never the text of a line, at most one event per minute; finding at the first one (destination "journal du service"), then once per 24 h at
+  most on a rise. The lock itself is not prevented: the text of the lines that fall during it is lost, and the
+  Application log can be pushed out by noise. A lock that makes the open
   wait instead of failing (oplock) is not covered. Same counter when the rotation is refused and `journal.txt` reaches
   4 MB (D-7). Unit tests added, not run yet (`journal_lignes_non_ecrites_comptees`,
-  `sante_journal_du_service_incomplet`, `journal_plafond_quand_la_rotation_echoue`); the write to the event log by the
+  `journal_evenement_de_perte_sans_texte_et_limite`, `sante_journal_du_service_incomplet`, `journal_plafond_quand_la_rotation_echoue`); the write to the event log by the
   installed service has not been tried.
 - **SAN-014** (audit of 2026-11-23, C-3): a `config.json` present but unreadable (lock, rights, owner refused,
   several hard links) or malformed passed for absent: the service ran with the default configuration, and
