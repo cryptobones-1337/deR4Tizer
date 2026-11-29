@@ -660,7 +660,10 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
 - **Expected false positives**: installers that chain reported tools; development tools that launch
   PowerShell with `-EncodedCommand` (one alert per session, at most three per hour since T-1). False positives measured in a VM (`mesure` scenario, 22 min of synthetic activity: programs launched, files written, local
   connections): none, a figure that underestimates them: the VM has no Sysmon (command lines of short-lived processes lost by WMI),
-  and the activity launches no interpreter, no LOLBin tool and no Office.
+  and the activity launches no interpreter, no LOLBin tool and no Office. Since D-13, an ended step whose PID is taken over
+  stays in the chain of its common launcher: on a development machine (a tool launches cmd, which launches pwsh, ends, and
+  its PID goes to grep under the same tool) this can raise one more CHA-001, where the chain used to be cut; effect on the
+  false positives of a development machine not measured.
 - **Tests**: `cha_001_positif` (two signals in the same descent, cumulative score at the threshold of 12: one Critical
   alert, no new alert at the same score, another one when the score rises), `cha_001_negatif` (a single signal,
   even a strong one; two signals below the threshold; two signals in two distinct descents of Explorer, which is a
@@ -670,7 +673,9 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   path: not a root). Not exercised in a VM (signals from the other rules needed). Audit of 2026-11-23, T-1 and
   T-3: `t1_pid_reutilise_meme_nom_aucune_chaine_commune` (PID taken over by a process with the same name, one signal on
   each: no common chain), `t1_parent_ne_apres_l_enfant_ecarte` (replayed sequence of 4688: cmd launches pwsh, its
-  PID is taken over by git then by grep twice; pwsh is never linked to grep; same decision with the
+  PID is taken over by git then by grep twice; pwsh is never linked to grep; under Explorer, a root:
+  no alert; under a tool that is not a root, since D-13: cmd → pwsh and grep are two real branches of the chain of the
+  tool, one alert of score 12; never linked to grep either with the
   TimeCreated times received out of order), `t1_parent_mort_avant_l_enfant_ecarte`, `t1_descendants_du_service_hors_chaine`
   (auditpol, icacls, powershell launched by the service and their conhost: no chain; the PID of auditpol taken over by a
   user program: its chain does not go back up to the service), `t1_comportement_repete_sous_le_meme_parent`
@@ -692,7 +697,7 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   the bound of its end (first list where it was missing); a parent is retained only if it was born before the child and was alive at
   its creation (`chaines::parent_vivait`), otherwise the child is its own chain head; a taken-over PID (other name, other
   parent, other creation time, entry seen as ended, or second creation of the same PID) starts again without signals, even with an equal
-  name (`chaines::meme_processus`); the programs that the service launches (direct children of the service, recognised by its
+  name (`chaines::meme_processus`; the previous holder keeps its own if it has followed children, D-13 below); the programs that the service launches (direct children of the service, recognised by its
   own PID, never a name, whose path is exactly that of auditpol, wevtutil, powershell, curl, icacls, netsh,
   gpupdate, schtasks or conhost under System32: `chaines::programme_du_service`) and their descendants leave the
   chains, marked on entry (a PID taken over afterwards does not bring them back in); another child of the service (spoofed
@@ -726,14 +731,34 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   with an installed service). D-14: an unreadable process list was taken for "no process", which
   ended every process and erased the signals of all of them at the next list; an empty list now ends nobody
   (`Arbre::maj_avec`; test `d14_liste_illisible_ne_termine_personne`). D-15: the identity and the incident entity of a
-  chain are fixed at its first alert, on its head process, while this head is kept (one hour after it ended, or until
-  its PID is taken over): a path or an exact time learned afterwards no longer opens a second incident, repeats the
+  chain are fixed at its first alert, on its head process, while this head is kept (one hour after it ended; until
+  its PID is taken over if it has no followed child, D-13): a path or an exact time learned afterwards no longer opens a second incident, repeats the
   alert or resets the ceiling (tests `d15_entite_figee_chemin_de_tete_appris_ensuite`,
   `d15_identite_figee_heure_exacte_apprise_ensuite`).
 - **Known false negatives** (D-14 and D-15, remaining): a process list read only in part (error after the first process)
   is not told from a whole one. Once its head is no longer kept, a chain still followed through a child is a new chain,
   with a new identity and entity. After an alert raised without the path of its head, the chain keeps the entity
   `chaine:…` even once the path is known: its incident is then not that of the other alerts of this program.
+- **Fixed false negatives, ancestors only** (audit of 2026-11-29, done by Claude, D-13; on main after v4.4; unit tests added,
+  not run yet; to be tried in a VM): the takeover of the PID of an ended ancestor erased its signals and cut the chain (a
+  standard account could provoke it); the previous holder that is the parent of a followed process now keeps its place
+  and its signals under a key of its own (`chaines::Cle`), its children point to that key, never to the new holder; it is
+  forgotten one hour after it was last seen, or when no followed process descends from it any more; 4,096 previous
+  holders at most (`ANCIENS_MAX`; beyond, the oldest one without a signal is removed, counter
+  `chaines.anciens_retires` of `mesures.json`). An alert whose last signal is on such a process gives no PID (it now
+  designates another program). Tests: `d13_ancetre_termine_garde_ses_signaux_pid_repris`,
+  `d13_maillon_sans_signal_repris_deux_fois`, `d13_alerte_sans_pid_repris`, `d13_anciens_porteurs_bornes`,
+  `d13_temoins_t1_repreneur_sans_heritage` (the new holder and its children inherit nothing; an ended process without a
+  child still loses its signals) and `d13_interface_refuse_un_processus_termine` (source check: the interface refuses to
+  kill or suspend a chain process whose end is published).
+- **Known false negatives** (D-13, remaining: it is closed for ancestors only): an ended process that has no followed
+  child (a leaf, for example an earlier step launched by the same parent) loses its signals when its PID is taken over
+  (T-1 rule), and the chain its share of the score; a child learned by the service only after the takeover of the PID of
+  its parent is not linked to the previous holder; with the process list alone, a takeover and a child that appear in the
+  same list cannot be ordered; more than 4,096 previous holders in one hour (processes created in a loop, by a standard
+  account) remove the oldest ones without a signal: the chain is cut at a removed intermediate link, and the signals of
+  the ancestors above it are lost to the rest of the chain (they are forgotten if no other followed process descends
+  from them); when every previous holder has a signal, the oldest is removed with its signals.
 - **Known false negatives** (PID taken over, found by the review of the batch of 2026-11-29): signals are attached by PID; when
   process X ends and its PID is taken over by Y within the same 3 s cycle, a signal of X that arrives after Y is known
   to the tree is attached to Y: it is missing from the chain of X and counts in that of Y (possible false positive).

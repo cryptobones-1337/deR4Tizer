@@ -43,7 +43,8 @@ Cycle measurement (phase 1, `mesure.rs`): duration of each step of the 3 s cycle
 monitor lock by the monitoring, duration of each command (lock held), steps of the 10-minute checks and number of
 PowerShell processes started per context, named counters (`chaines.alertes_plafonnees`: CHA-001 alerts held back by the
 cap of three per chain and per hour, T-1; `chaines.alertes_hors_plafond`: alerts raised beyond it because
-they brought a new technique or a strong signal). Written to `mesures.json` every 200 cycles (about 10 minutes): totals since
+they brought a new technique or a strong signal; `chaines.anciens_retires`: previous holders of a taken-over PID removed
+from the chains beyond the ceiling of 4,096, D-13, on main after v4.4). Written to `mesures.json` every 200 cycles (about 10 minutes): totals since
 start and last window, with the breakdown by duration class. Precondition for any split of
 `Moniteur` (CLAUDE.md, phase 1); no service decision depends on it.
 

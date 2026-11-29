@@ -2701,7 +2701,9 @@ namespace DeR4Tizer
             else if (n != null) { pid = n.Pid; chemin = n.Chemin; nom = n.Nom; }
             else if (d != null) { chemin = d.Cible; nom = d.Nom; }
             bool besoinPid = action == "tuer" || action == "tuerChaine" || action == "suspendre" || action == "reprendre";
-            if (besoinPid && (pid == null || pid <= 4)) { MessageBox.Show(L.T("Processus inconnu pour cet élément."), "deR4Tizer"); return; }
+            // Processus d'une chaîne dont la fin est publiée : son PID a pu être repris par un autre programme (D-13). Pas
+            // « Vivant », faux aussi pour un processus né depuis la dernière liste
+            if (besoinPid && (pid == null || pid <= 4 || (n != null && !string.IsNullOrEmpty(n.Fin)))) { MessageBox.Show(L.T("Processus inconnu pour cet élément."), "deR4Tizer"); return; }
             if (!besoinPid && string.IsNullOrEmpty(chemin)) { MessageBox.Show(L.T("Chemin du programme inconnu pour cet élément."), "deR4Tizer"); return; }
             // Alerte : elle ne garde pas l'heure de création du processus, son PID peut désigner aujourd'hui un autre
             // programme (relecture de #136, remarque 5). Lancé après l'alerte : sûrement un autre, rien n'est envoyé ; sinon

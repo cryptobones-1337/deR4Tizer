@@ -379,7 +379,7 @@ Per process (`Chaines[].Noeuds[]`):
 | `Creation` | text | local time "YYYY-MM-DD HH:MM:SS.mmm" (23 characters), like `Depuis` with milliseconds; empty if the time cannot be converted | `Processus.naissance`: `TimeCreated` of the 4688, otherwise the time of the first process list that showed it |
 | `CreationExacte` | boolean | true if `Creation` comes from the 4688 | `Processus.exacte` |
 | `Vivant` | boolean | present in the last process list (read every 3 s) | `Processus.vivant` |
-| `Fin` | text | same format as `Creation`; empty if the process was not seen ended. Upper bound only: the time of the first process list where it was missing, not the time it ended | `Processus.fin` |
+| `Fin` | text | same format as `Creation`; empty if the process was not seen ended. Upper bound only: the time of the first process list where it was missing, not the time it ended (or just before the creation of the process that took over its PID, if earlier, D-13) | `Processus.fin` |
 | `Lien` | text, closed code (16 characters at most) | see below | decision already taken by the walk up the tree |
 | `ParentNom` | text (64 characters at most) | head of the chain only (empty elsewhere): name of the parent when the entry of the tree for that PID is the process that was alive when the head was created (`racine-systeme`, `parent-service`, `profondeur-max`); empty for `parent-inconnu`, `pid-reutilise` and `parent-termine`, where the name in the tree would be that of another program (`chaines::nom_parent_publie`) | `Processus.nom` of the parent PID |
 | `Signaux` | list of `{ Code, Score, Heure, Techniques, Raison }` | the first 20 signals of the process, in the order they were attached; `Code` "RULE#behaviour" (empty for a signal set without a code), 100 characters at most; `Score` integer; `Heure` local time "YYYY-MM-DD HH:MM:SS" of the attachment of the signal to the tree (monitor cycle of 3 s), not the exact time of the original event; `Techniques` ATT&CK identifiers, 8 at most, 9 characters each at most; `Raison` same text as in `Raisons`, secrets masked (`commun::masquer_secrets`, like `Raisons`) before it is cut to 90 characters | `Arbre.signaux` (`Signal`) |
@@ -396,7 +396,7 @@ not offer an action on the path of such a process). `LigneCommande` keeps its 30
 | `suivi` | parent followed, times ordered (exact time or order of the 4688 events) |
 | `suivi-approche` | parent followed with the 10 s margin: the parent was first seen by the process list, its 4688 is missing, so its creation time is approximate (`MARGE_PARENT_APPROCHE`) |
 | `racine-systeme` | head: the parent is a root of the chains by exact path (`RACINES_CHEMINS`, for example explorer.exe in the Windows folder), or a PID 1 to 4 present in the tree (System) |
-| `parent-inconnu` | head: the parent PID is absent from the tree (older than one hour, before the service started, or never seen), or is 0 (a 4688 without a parent, or "[System Process]" of the process list: no parent known, never a root; `chaines::raison_publiee`) |
+| `parent-inconnu` | head: the parent PID is absent from the tree (older than one hour, before the service started, or never seen), or is 0 (a 4688 without a parent, or "[System Process]" of the process list: no parent known, never a root; `chaines::raison_publiee`), or the PID of the parent was taken over and its previous holder is no longer kept (D-13: one hour after it was last seen, 4,096 at most) |
 | `pid-reutilise` | head: the process that holds this PID was created after the child (also a loop in the parent PIDs, which can only come from a reused PID) |
 | `parent-termine` | head: the entry of this PID was seen ended before the child was created |
 | `parent-service` | head: the parent is the deR4Tizer service (the head already carries the signal `CHA-001#parent-service`, T1134.004) |
@@ -406,7 +406,7 @@ Per chain (`Chaines[]`):
 
 | Field | Type | Values and bounds | From |
 |---|---|---|---|
-| `Identite` | text (300 characters at most, empty beyond) | "name#pid@creation time in hexadecimal FILETIME" of the head: stable while the chain grows or its oldest signal expires, and fixed at the first alert while its head is kept (one hour after it ended, or until its PID is taken over; D-15, on main after v4.4: an exact creation time learned afterwards changes `Creation`, not `Identite`) | `Arbre::identite`, already used for the CHA-001 ceiling and the entity |
+| `Identite` | text (300 characters at most, empty beyond) | "name#pid@creation time in hexadecimal FILETIME" of the head: stable while the chain grows or its oldest signal expires, and fixed at the first alert while its head is kept (one hour after it ended; until its PID is taken over if it has no followed child, D-13; D-15, on main after v4.4: an exact creation time learned afterwards changes `Creation`, not `Identite`) | `Arbre::identite`, already used for the CHA-001 ceiling and the entity |
 | `Entite` | text (160 characters at most plus " … ": beyond, the start and the end with " … " between them, control characters replaced by "?", exactly as the alert, through the shared `commun::entite_bornee` called by `commun::borner_alerte`) | same text as the `Entite` of the CHA-001 alert of this chain as written to `alertes.json` (`chaines::entite_chaine`, shared with `Arbre::alertes`): `programme:<path of the head>`, or `chaine:<Identite>` when the path is missing or designates an interpreter or a generic launcher; fixed at the first alert while the head is kept (D-15, like `Identite`: a path learned afterwards does not change it); the incident page compares entities case-insensitively. Personal data: the path can contain the name of the account folder (`C:\Users\<name>\…`); the same text is already published in the CHA-001 alerts | `Arbre::alertes` (T-3) |
 | `NoeudsTronques` | integer | processes of the chain not published: beyond the 300 (`NOEUDS_PUBLIES`), or removed by the byte budget below | |
 
@@ -439,6 +439,16 @@ Limits (from the mock-up file):
   list gives a name and a parent PID; the 4688 reading does not keep the account): not published, it would be a new
   collection.
 - The command line compared by the interface to group repeats is the published one (300 characters, secrets masked).
+- Since D-13 (on main after v4.4), two processes of the same chain can have the same `Pid`: X, the previous holder (ended,
+  `Fin` set), and Y, which took over its PID. The interface finds processes by `Pid`, the first published one wins:
+  (a) parent: a child of Y can be drawn under X, and "Launched by" can name X (`VueChainesFluent.Graphe`, `parPid`;
+  `LancePar`), or the reverse; (b) selection: choosing Y can open the detail of X, and so offer the file actions of X
+  (`CaseDe`, `PidChoisi`, text view): the question names the path it acts on. To be fixed in the interface follow-ups,
+  after part 1 of the tasks of 2026-11-29 (no interface PR before). Kill and suspend are refused on a process whose `Fin`
+  is set (`AgirSur`); `Vivant` alone is not the criterion there (also false for a process created since the last list).
+- A process published as living can end, and its PID be taken over, before the click: the interface then acts on the PID
+  as it is at the click (its creation time is read at that moment). Not closed; the elevated confirmation shows the
+  identity of the process that holds the PID.
 
 Read by the interface since step 2 (Chains page as an analysis dossier, `VueChainesFluent` and `PageChainesFluent` in
 `src/Fluent.cs`): graph from `ParentPid` and `Lien`, states from `Vivant` and `Fin`, summary from `Signaux`, linked alert
