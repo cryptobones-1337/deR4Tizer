@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Event logs: each window of a followed log is read from a bookmark instead of a range query on record numbers,
+  which scanned the whole log every time; a full 1 GB Security log (the size set by the baseline) should no longer
+  make the Security collection unavailable, which also left the canary, data-theft and correlation rules without
+  their source (not yet measured on such a log). (#332)
+- Exposure: a public address on a network adapter without a default gateway (Hyper-V internal or private switch) no
+  longer makes the PC "exposed to the Internet" (RES-004 and the exposure badge); the diagnostic and the interface
+  say "on an adapter with a default gateway". (#333)
+- Interface: the Overview page keeps its scroll position when it refreshes (it jumped back to the top every few
+  seconds). (#331)
+
 ## 4.4 · 2026-11-28
 
 - Security: secrets masking extended. HTTP and API tokens are masked (`Authorization:` header value, `--token`,
