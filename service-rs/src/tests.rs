@@ -3835,6 +3835,41 @@ fn d3_alertes_non_ecrites_retentees() {
     assert_eq!(m.matches("self.alertes_a_ecrire = ").count(), 1);
 }
 
+/// R-1 : historique pas lu au démarrage : une écriture est à tenter sans alerte neuve, qui le relit et l'écrit
+#[test]
+fn d3_historique_non_lu_repris_sans_alerte_neuve() {
+    use crate::commun::{alertes_en_attente_de, ecrire_alertes_de, lire_alertes_de, Lecture, MiseDeCoteEnAttente};
+    let d = dossier_test("d3-sans-alerte-neuve");
+    let f = d.join("alertes.json");
+    let origine = br#"[{"Id":"a"}]"#;
+    std::fs::write(&f, origine).unwrap();
+    let attente = MiseDeCoteEnAttente::default();
+    let mut lue = || Lecture::Octets(origine.to_vec());
+    assert_eq!(lire_alertes_de(&f, &mut lue, &attente).len(), 1);
+    assert!(!alertes_en_attente_de(&attente), "témoin : lu, rien à écrire");
+    let mut alertes = lire_alertes_de(&f, &mut || Lecture::Erreur("verrou".into()), &attente);
+    assert!(alertes.is_empty() && alertes_en_attente_de(&attente), "pas lu : écriture à tenter");
+    assert!(ecrire_alertes_de(&f, &mut alertes, &mut lue, &attente) && !alertes_en_attente_de(&attente));
+    assert_eq!(alertes.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["a"], "historique repris");
+    let _ = std::fs::remove_dir_all(&d);
+    let m = include_str!("moniteur.rs");
+    let i = m.find("alertes_a_ecrire: commun::alertes_en_attente(),").expect("drapeau initial");
+    assert!(m.find("alertes: commun::lire_alertes(),").unwrap() < i, "évalué après la lecture");
+}
+
+/// R-2 : racine non vérifiée : ni relecture, ni absence retenue, ni mise de côté (structure : hors SYSTEM, la garde laisse
+/// toujours passer)
+#[test]
+fn d3_attente_gardee_si_la_racine_n_est_pas_verifiee() {
+    let c = include_str!("commun.rs").replace("\r\n", "\n");
+    let c = &c[c.find("pub fn ecriture_alertes_permise_de(").unwrap()..];
+    let c = &c[..c.find("\n}\n").unwrap()];
+    let garde = c.find("if garde_racine(f).is_err() {\n        return false;").expect("garde absente");
+    for suite in ["= lire()", "symlink_metadata(f)", "mettre_alertes_de_cote(f", "*attente = None"] {
+        assert!(garde < c.find(suite).unwrap(), "{suite} avant la garde");
+    }
+}
+
 /// S-06 : la mise de côté, renommage compris, passe par la garde de la racine
 #[test]
 fn d3_mise_de_cote_par_la_garde_de_la_racine() {

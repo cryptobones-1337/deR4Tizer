@@ -254,7 +254,8 @@ files of incidents that are no longer tracked are deleted.
   fails; the folder is created with the permissions of the data folder (SYSTEM and administrators, readers with read access),
   opened without following links, its permissions checked. List of readers (`lecteurs.json`) present but not loaded: the
   permissions in place are kept as long as nobody but SYSTEM and the administrators can write, until the next service
-  start, which takes the readers out (D-8, S-01; unit tests added, not run yet). The name of a file is the identifier of the incident, checked
+  start, which takes the readers out (D-8, S-01; unit tests added, not run yet; for the files already present, not
+  proven on a real service). The name of a file is the identifier of the incident, checked
   (`[A-Za-z0-9-]`, 64 characters): an incident read back with another identifier is discarded; the cleanup only deletes
   regular files named this way.
 

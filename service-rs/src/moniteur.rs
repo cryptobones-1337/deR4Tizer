@@ -101,8 +101,8 @@ pub fn vider_a_l_arret(en_cours: &AtomicBool, persistance: &Mutex<Vec<Alerte>>, 
     (sans_cle, avec_cle)
 }
 
-/// Attente avant de retenter une écriture d'alertes.json qui n'a pas abouti, sans alerte neuve (un essai peut durer 250 ms
-/// sous le verrou du moniteur)
+/// Attente avant de retenter une écriture d'alertes.json qui n'a pas abouti, sans alerte neuve (un essai en échec peut
+/// durer au moins 250 ms, sous le verrou du moniteur)
 const CADENCE_ALERTES: Duration = Duration::from_secs(30);
 
 /// Décision pure (S-02) : alertes.json à écrire à ce cycle ? Alerte neuve : aussitôt ; écriture précédente qui n'a pas
@@ -229,7 +229,8 @@ impl Moniteur {
             apprentissage: exes.is_none(),
             executables_vus: exes.unwrap_or_default().into_iter().map(|e| e.to_lowercase()).collect(),
             alertes: commun::lire_alertes(),
-            alertes_a_ecrire: false,
+            // Après lire_alertes : historique pas lu, relu ou mis de côté sans attendre une alerte neuve (R-1)
+            alertes_a_ecrire: commun::alertes_en_attente(),
             dernier_essai_alertes: Instant::now(),
             suivis,
             suivi_modifie: false,

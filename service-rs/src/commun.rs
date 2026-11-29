@@ -857,6 +857,16 @@ static MISE_DE_COTE_EN_ATTENTE: MiseDeCoteEnAttente = Mutex::new(None);
 /// Raison d'une mise de côté en attente parce que le fichier n'a pas pu être lu (D-3)
 const NON_LU: &str = "non-lu";
 
+/// Mise de côté d'alertes.json en attente : une écriture est à tenter sans attendre une alerte neuve (R-1)
+pub fn alertes_en_attente() -> bool {
+    alertes_en_attente_de(&MISE_DE_COTE_EN_ATTENTE)
+}
+
+/// `alertes_en_attente` (tests)
+pub fn alertes_en_attente_de(attente: &MiseDeCoteEnAttente) -> bool {
+    attente.lock().unwrap().is_some()
+}
+
 /// Le service peut-il réécrire alertes.json ? Non tant qu'une mise de côté est en attente : elle est tentée à chaque appel,
 /// les nouvelles alertes restent en mémoire jusque-là (audit de sécurité de #72, S72-02 : le premier ajout écrasait
 /// l'historique qu'on n'avait pas pu mettre de côté). Fichier pas encore lu (D-3) : relu d'abord par `lire` (un seul essai,
@@ -865,6 +875,10 @@ const NON_LU: &str = "non-lu";
 pub fn ecriture_alertes_permise_de(f: &Path, alertes: &mut Vec<Alerte>, lire: &mut dyn FnMut() -> Lecture, attente: &MiseDeCoteEnAttente) -> bool {
     let mut attente = attente.lock().unwrap();
     let Some((raison, copie)) = *attente else { return true };
+    // Racine non vérifiée : rien n'est relu, déplacé ni tenu pour absent, l'attente reste (R-2)
+    if garde_racine(f).is_err() {
+        return false;
+    }
     if raison == NON_LU {
         if let Lecture::Octets(o) = lire() {
             if let DecisionAlertes::Lire(mut lues, 0) = decision_alertes(true, o.len() as u64, Some(&o)) {
