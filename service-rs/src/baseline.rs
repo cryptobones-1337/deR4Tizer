@@ -1014,6 +1014,44 @@ fn audit_de(r: &Regle, guid: &str) -> Option<(&'static str, u32)> {
     })
 }
 
+// Coutures de test (relecture et audit du lot D), hors du binaire : le comportement actuel, que les tests doivent
+// refuser. Remplacées par le correctif qui suit.
+#[cfg(test)]
+pub fn refus_copies(_racine: &std::path::Path) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(test)]
+pub fn vides_admis<'a>(_origine: &std::path::Path, regles: impl Iterator<Item = &'a [(String, Option<String>)]>) -> gpo::VideAdmis {
+    let admis = regles.count() == 0;
+    gpo::VideAdmis { pol: admis, gpt: admis, audit: admis }
+}
+
+#[cfg(test)]
+pub fn origine_audit(v: Option<&str>) -> Option<u32> {
+    Some(v.and_then(|v| v.parse().ok()).unwrap_or(0))
+}
+
+#[cfg(test)]
+pub fn message_origines(_origines: &[String]) -> String {
+    String::new()
+}
+
+#[cfg(test)]
+pub fn a_reverifier(_origine: &[(String, Option<String>)]) -> bool {
+    false
+}
+
+#[cfg(test)]
+pub fn taille_a_remettre(cible_ko: u32, origine: u64, actuelle: u64, strategie_tiers_ko: Option<u64>) -> Option<u64> {
+    (decision_annulation_taille(cible_ko, origine, actuelle, strategie_tiers_ko) != Decision::Laisser).then_some(origine)
+}
+
+#[cfg(test)]
+pub fn strategie_taille_tiers(_pol: &[EntreePol], _cle: &str, _cible_ko: u32, registre: Option<&str>) -> Option<u64> {
+    registre.and_then(|v| v.trim().parse().ok())
+}
+
 fn entree(cle: &str, nom: &str, v: &Valeur) -> EntreePol {
     match v {
         Dword(n) => EntreePol::dword(cle, nom, *n),
