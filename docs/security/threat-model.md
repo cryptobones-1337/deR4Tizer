@@ -211,7 +211,8 @@ as the service on the channel.
   `evenement_reponse_masque_avant_de_couper`, `origine_internet_masquee_avant_de_couper`). Detection keeps reading the
   unmasked text (COR-R5 and COR-R10 too since the audit of #337, S337-02: the text of an installed service is kept in
   memory for them, never written nor published, test `cor_r5_lit_le_texte_d_origine`; the service name itself, shown as
-  the program of the event and in the entity of the incident, is not masked): a scheduled task longer than 4,096 characters is published masked, but its remarks and target are
+  the program of the event and in the entity of the incident, is not masked; the other correlations still read the masked
+  text: words hidden by a mask can bring two detections to the same COR-R6 key): a scheduled task longer than 4,096 characters is published masked, but its remarks and target are
   computed on the same command bounded and unmasked, never written (review of #324, test
   `tache_longue_detection_sur_commande_non_masquee`). Each 4688 line is masked once, and masking costs linear time
   (a 32,768-character line built to slow it down is masked in a few milliseconds, test
