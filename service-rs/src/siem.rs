@@ -103,16 +103,22 @@ static PERTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 /// Ajoute un événement (perdu si la file est pleine : la surveillance passe avant ; la perte est comptée). Point d'entrée
 /// unique du SIEM : secrets des lignes de commande masqués dans le message et la destination (audit du 2026-11-23, A-6-1),
 /// avant le stockage, la recherche, l'API et la corrélation (qui ne lit aucune valeur secrète)
-pub fn enregistrer(mut e: Evenement) {
+pub fn enregistrer(e: Evenement) {
+    let e = preparer(e);
+    if let Some(f) = FILE.get() {
+        deposer(&f.lock().unwrap(), e);
+    }
+}
+
+/// Événement tel qu'il entre dans la file (testé) : masqué, daté, numéroté
+pub(crate) fn preparer(mut e: Evenement) -> Evenement {
     e.message = commun::masquer_secrets(&e.message);
     e.destination = commun::masquer_secrets(&e.destination);
     if e.modele == 0 {
         e.modele = commun::MODELE_ALERTE;
     }
     commun::horodater(&mut e.heure_utc, &mut e.seq);
-    if let Some(f) = FILE.get() {
-        deposer(&f.lock().unwrap(), e);
-    }
+    e
 }
 
 /// Dépose un événement dans la file sans attendre ; file pleine ou fermée : perte comptée, une ligne de journal à la
@@ -752,6 +758,11 @@ fn compte_de(u: &str) -> String {
     u.rsplit('\\').next().unwrap_or("").to_lowercase()
 }
 
+/// Image du service ou du pilote installé, lue par COR-R10 (testé)
+pub(crate) fn image_installee(e: &Evenement) -> PathBuf {
+    crate::hygiene::chemin_image(&e.destination)
+}
+
 impl Correlation {
     /// Entité d'un incident de corrélation, bornée (phase 4, PR 4.3) : au-delà de `MAX_ENTITES_PAR_REGLE` entités
     /// distinctes d'une même règle en une heure, les suivantes sont regroupées sous `COR-<règle>:regroupees`. Une attaque
@@ -871,7 +882,7 @@ impl Correlation {
             // R5 : service installé depuis un dossier inscriptible par l'utilisateur
             "service-installe" => {
                 // R10 : pilote vulnérable connu (BYOVD), où qu'il soit sur le disque
-                let image = crate::hygiene::chemin_image(&e.destination);
+                let image = image_installee(e);
                 if image.extension().map(|x| x.eq_ignore_ascii_case("sys")).unwrap_or(false) {
                     if let Some(h) = crate::hygiene::pilote_vulnerable(&image) {
                         if self.une_fois(format!("R10|{h}")) {

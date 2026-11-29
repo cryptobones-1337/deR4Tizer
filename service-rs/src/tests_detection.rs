@@ -2450,6 +2450,50 @@ fn cor_r5_negatif() {
     }
 }
 
+/// Événement 7045 tel que la corrélation le reçoit : du XML à la file (`preparer` : secrets masqués)
+fn service_installe(nom: &str, image: &str) -> crate::siem::Evenement {
+    let xml = evenement_defender(7045, &[("ServiceName", nom), ("ImagePath", image)]);
+    crate::siem::preparer(crate::siem::traduire(&xml).expect("7045 traduit"))
+}
+
+/// Audit de #337, S337-02 : le masquage d'un nom de service ou d'un argument fabriqué (`A_TOKEN='`, `net user x`) cachait
+/// le chemin que COR-R5 cherche ; elle lit le texte d'origine. Témoin : le même nom dans Program Files ne lève rien.
+/// L'incident et l'événement publiés gardent le seul texte masqué
+#[test]
+fn cor_r5_lit_le_texte_d_origine() {
+    let mut manques = Vec::new();
+    for (nom, image) in [("A_TOKEN='", r"C:\Users\Public\origine.exe"), ("net user bob", r"C:\Users\Public\origine.exe"),
+                         ("maj", r"C:\Program Files\Editeur\s.exe A_TOKEN='C:\Users\Public\origine.exe'"),
+                         ("maj", r"C:\Users\Public\s.exe --password origine")] {
+        let e = service_installe(nom, image);
+        let mut c = crate::siem::Correlation::default();
+        let i = c.analyser(&e);
+        if i.len() != 1 || i[0].regle != "R5" || i[0].niveau != "Critique" {
+            manques.push(format!("{nom} ({image}) : {:?}", i.iter().map(|x| x.regle.clone()).collect::<Vec<_>>()));
+        }
+        // Publiés : événement (fichier, recherche, API), incident (incidents.json) et son alerte
+        for x in [serde_json::to_string(&e).expect("JSON"), serde_json::to_string(&i).expect("JSON"),
+                  i.iter().map(|x| serde_json::to_string(&crate::siem::alerte_de_correlation(x)).expect("JSON")).collect()] {
+            assert!(!x.contains("origine"), "texte masqué publié, {nom} : {x}");
+        }
+    }
+    assert!(manques.is_empty(), "{}", manques.join("\n"));
+    for nom in ["A_TOKEN='", "net user bob"] {
+        assert!(incidents(&[service_installe(nom, r"C:\Program Files\Editeur\s.exe")]).is_empty(), "{nom}");
+    }
+}
+
+/// Audit de #337, S337-02 : l'image que COR-R10 compare à LOLDrivers est celle du texte d'origine (la comparaison
+/// elle-même n'est pas exercée : elle télécharge la liste)
+#[test]
+fn cor_r10_image_du_texte_d_origine() {
+    let e = service_installe("pilote", r"\??\C:\Outils\a token=b\p.sys");
+    assert!(e.destination.contains(crate::commun::MASQUE), "témoin : le masquage touche ce chemin ({})", e.destination);
+    assert_eq!(crate::siem::image_installee(&e), std::path::PathBuf::from(r"C:\Outils\a token=b\p.sys"));
+    let e = service_installe("pilote", r"\??\C:\Outils\p.sys");
+    assert_eq!(crate::siem::image_installee(&e), std::path::PathBuf::from(r"C:\Outils\p.sys"));
+}
+
 fn alerte_siem(processus: &str, mitre: &str, niveau: &str) -> crate::siem::Evenement {
     evenement_siem("alerte", &[("source", "alerte"), ("processus", processus), ("mitre", mitre), ("niveau", niveau)])
 }
