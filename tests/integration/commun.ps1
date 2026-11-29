@@ -279,7 +279,8 @@ function Preuve-Racine {
     $octets = @(0..15 | ForEach-Object { $hexa.Substring(2 * $_, 2) }); [array]::Reverse($octets)
     $nombre = (-join $octets).TrimStart('0').ToLowerInvariant()
     if ($nombre -ne $id.Substring(2).TrimStart('0')) { return "clé : $v, dossier : $id" }
-    $acl = Get-Acl -LiteralPath $cle
+    # -Path : Get-Acl -LiteralPath echoue sur une cle de registre sous PowerShell 5.1
+    $acl = Get-Acl -Path $cle
     $o = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
     if ($o -notin $script:SidsConfiance) { return "clé : propriétaire $o" }
     foreach ($a in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
