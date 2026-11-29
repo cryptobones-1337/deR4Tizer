@@ -83,6 +83,12 @@ Reading a followed log:
 - by windows of at most 5,000 numbers (PR 3.3c): a window read to the end advances to its bound, even without
   any retained event; a log flooded with events that the query discards therefore no longer freezes the read; the windows
   follow one another within a single round as long as they are read to the end, 1.5 s at most, then the next round resumes;
+- each window is read from a bookmark placed right after the last number read (`EvtSeek`), so its cost follows the number
+  of new events, not the size of the log; a bookmark overwritten by the log rotation resumes from the oldest event
+  still present; if the bookmark is refused, the window falls back to a query on the range of numbers. That range query
+  scans the whole log every time (measured on a 20 MB log: as slow as a full scan; seen on v4.4 on the maintainer's
+  machine, where the Security log set to 1 GB by the baseline was full: read timeouts at every round, collection
+  "Indisponible" for days). The gain on a full 1 GB Security log is extrapolated, not yet measured;
 - disabled log (still readable, but Windows no longer writes to it): "Indisponible", one line in `journal.txt`; the
   DNS-Client log is re-enabled (one attempt per episode, D4), the others are only reported; a log switched off
   by the service itself (baseline rollback, requested by the administrator) is left off and recorded

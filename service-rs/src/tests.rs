@@ -6982,7 +6982,7 @@ fn phase3_branchements_des_collectes() {
     // Le numéro de reprise est réécrit à chaque issue du tour (sinon tout le journal serait relu à chaque tour)
     assert!(f.contains("depart = Some(n);") && f.contains("noter(None, &blocage, &perte);\n                depart = Some(dernier);\n                continue;")
         && f.contains("noter(Some(lecture), &blocage, &perte);\n            depart = Some(dernier);") && f.contains("                dernier = suivant;\n"), "abonner : numéro de reprise non conservé");
-    assert!(f.contains("let lecture = historique("), "succès noté avant la lecture des événements");
+    assert!(f.contains("let lecture = lire_fenetre(&canal, &conditions, dernier, fin, &mut |xml| {"), "succès noté avant la lecture des événements");
     assert!(f.contains("prochain_dernier(dernier, fin, lecture == Lecture::Complete, traite)") && !f.contains("dernier = n;"), "événements perdus après un échec");
     assert!(e.contains("return if fin_des_resultats(&e) {\n                Lecture::Complete\n            } else if (e.code().0 as u32) & 0xFFFF == 1460 {"), "vider : échec d'EvtNext pris pour la fin, ou délai pris pour une erreur");
     assert!(e.contains("Err(_) => None,"), "dernier_numero : échec pris pour un journal vide");
@@ -13807,4 +13807,41 @@ fn demarrage_cle_dans_la_sante() {
 #[test]
 fn cible_variable_non_resolue_chemin_a_blancs() {
     assert!(crate::persistance::cible(r"%UNSET_VAR%\App Dir\x.exe -a") == r"%UNSET_VAR%\App Dir\x.exe", "variable non résolue");
+}
+
+/// Lecture d'une fenêtre par signet (vu sur le poste en v4.4 : journal Sécurité de 1 Go, chaque requête par plage de
+/// numéros le parcourait en entier et dépassait le délai d'EvtNext) : seuls les numéros de (dernier, fin] sont traités,
+/// on s'arrête au premier au-delà
+#[test]
+fn fenetre_par_signet_place() {
+    use crate::evenements::{place_dans_fenetre, Place};
+    assert_eq!(place_dans_fenetre(Some(11), 10, 20), Place::Traiter);
+    assert_eq!(place_dans_fenetre(Some(20), 10, 20), Place::Traiter);
+    assert_eq!(place_dans_fenetre(Some(10), 10, 20), Place::Ignorer);
+    assert_eq!(place_dans_fenetre(Some(3), 10, 20), Place::Ignorer);
+    assert_eq!(place_dans_fenetre(Some(21), 10, 20), Place::Arreter);
+    // Numéro illisible : traité, comme avec la requête par plage (rien n'est perdu)
+    assert_eq!(place_dans_fenetre(None, 10, 20), Place::Traiter);
+}
+
+/// Sur un vrai journal (Application, lisible sans élévation) : la lecture par signet rend exactement les événements
+/// de la requête par plage, dans le même ordre, pour plusieurs fenêtres ; et une fenêtre vide quand dernier == fin
+#[test]
+fn fenetre_par_signet_egale_plage() {
+    use crate::evenements::{historique, lire_fenetre, numero_extreme, Lecture};
+    let canal = "Application";
+    let Some(n) = numero_extreme(canal, true) else { return };
+    if n < 50 { return; }
+    let premier = numero_extreme(canal, false).unwrap_or(0);
+    let numeros = |xml: &str| regex::Regex::new(r"<EventRecordID>(\d+)</EventRecordID>").unwrap().captures(xml).map(|m| m[1].parse::<u64>().unwrap());
+    for (dernier, fin) in [(n - 40, n), (n - 25, n - 5), (premier.saturating_sub(1), premier + 30), (n, n), (n.saturating_sub(10_000).max(1), n)] {
+        for conditions in ["(Level=4 or Level=0)", "(EventID=999999)", "(Level=2 or Level=3 or Level=4 or Level=0)"] {
+            let mut attendus = Vec::new();
+            let q = format!("*[System[(EventRecordID > {dernier}) and (EventRecordID <= {fin}) and ({conditions})]]");
+            assert_eq!(historique(canal, &q, &mut |x| attendus.extend(numeros(&x))), Lecture::Complete);
+            let mut lus = Vec::new();
+            assert_eq!(lire_fenetre(canal, conditions, dernier, fin, &mut |x| lus.extend(numeros(&x))), Lecture::Complete);
+            assert_eq!(lus, attendus, "fenêtre ({dernier}, {fin}], {conditions}");
+        }
+    }
 }
