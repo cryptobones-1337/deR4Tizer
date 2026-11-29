@@ -14115,17 +14115,62 @@ fn fenetre_par_signet_place() {
     assert_eq!(crate::evenements::numero_evenement(y), None);
 }
 
-/// Sur un vrai journal (Application, lisible sans élévation) : la lecture par signet rend exactement les événements
-/// de la requête par plage, dans le même ordre, pour plusieurs fenêtres ; et une fenêtre vide quand dernier == fin
+/// Témoins de la lecture par signet (D-19), choisis parmi les événements présents (numéro, identifiant, dans l'ordre du
+/// journal) : (numéro écarté par le filtre où poser le signet, identifiant retenu par le filtre, numéro du premier
+/// événement retenu après le signet), les plus récents d'abord, `max` au plus. Rien : le cas ne peut pas être essayé
+fn temoins_signet(evenements: &[(u64, u32)], max: usize) -> Vec<(u64, u32, u64)> {
+    let mut v = Vec::new();
+    // Le premier événement suivant d'un autre identifiant : donc le premier du filtre « cet identifiant » après le signet
+    let mut suivant: Option<(u64, u32)> = None;
+    for paire in evenements.windows(2).rev() {
+        if v.len() == max {
+            break;
+        }
+        let [(numero, id), apres] = paire else { continue };
+        if apres.1 != *id {
+            suivant = Some(*apres);
+        }
+        if let Some((numero_retenu, id_retenu)) = suivant {
+            v.push((*numero, id_retenu, numero_retenu));
+        }
+    }
+    v
+}
+
+/// D-19 : le choix des témoins : un signet sur un événement écarté et un événement retenu après, jamais l'un sans l'autre ;
+/// rien à essayer se voit (liste vide, qui fait échouer `fenetre_par_signet_egale_plage`)
+#[test]
+fn fenetre_par_signet_temoins() {
+    assert!(temoins_signet(&[], 20).is_empty(), "journal vide");
+    assert!(temoins_signet(&[(1, 10)], 20).is_empty(), "un seul événement");
+    assert!(temoins_signet(&[(1, 10), (2, 10), (3, 10)], 20).is_empty(), "un seul identifiant : rien d'écarté");
+    assert_eq!(temoins_signet(&[(1, 10), (2, 11)], 20), [(1, 11, 2)]);
+    // Numéros à trous ; après le dernier changement d'identifiant, plus de témoin retenu
+    let e = [(1, 10), (4, 10), (5, 11), (8, 12), (9, 12)];
+    assert_eq!(temoins_signet(&e, 20), [(5, 12, 8), (4, 11, 5), (1, 11, 5)]);
+    assert_eq!(temoins_signet(&e, 1), [(5, 12, 8)], "les plus récents d'abord");
+    for (signet, id, retenu) in temoins_signet(&e, 20) {
+        assert!(e.iter().any(|&(n, i)| n == signet && i != id), "signet sur un événement écarté");
+        assert_eq!(e.iter().find(|&&(n, i)| n > signet && i == id).map(|x| x.0), Some(retenu), "premier événement retenu après le signet");
+    }
+}
+
+/// Sur un vrai journal (Application, lu sans élévation, rien n'y est écrit) : la lecture par signet rend exactement les
+/// événements de la requête par plage, dans le même ordre, pour plusieurs fenêtres ; et une fenêtre vide quand
+/// dernier == fin. Cas de production (4688, 4663) : signet sur un événement que le filtre écarte. Un journal qui ne donne
+/// rien à comparer, ou pas de témoins, fait échouer le test (D-19) : il n'a rien prouvé
 #[test]
 fn fenetre_par_signet_egale_plage() {
     use crate::evenements::{historique, lire_apres_signet, lire_fenetre, numero_extreme, Lecture};
     let canal = "Application";
-    let Some(n) = numero_extreme(canal, true) else { return };
-    if n < 50 { return; }
-    let premier = numero_extreme(canal, false).unwrap_or(0);
-    let numeros = |xml: &str| regex::Regex::new(r"<EventRecordID>(\d+)</EventRecordID>").unwrap().captures(xml).map(|m| m[1].parse::<u64>().unwrap());
-    for (dernier, fin) in [(n - 40, n), (n - 25, n - 5), (premier.saturating_sub(1), premier + 30), (n, n), (n.saturating_sub(10_000).max(1), n)] {
+    let n = numero_extreme(canal, true).expect("journal Application illisible : la lecture par signet n'a pas été essayée");
+    let premier = numero_extreme(canal, false).expect("journal Application illisible : la lecture par signet n'a pas été essayée");
+    let motif_numero = regex::Regex::new(r"<EventRecordID>(\d+)</EventRecordID>").unwrap();
+    let motif_id = regex::Regex::new(r"<EventID[^>]*>(\d+)</EventID>").unwrap();
+    let numeros = |xml: &str| motif_numero.captures(xml).map(|m| m[1].parse::<u64>().unwrap());
+    let mut compares = 0;
+    for (dernier, fin) in [(n.saturating_sub(40), n), (n.saturating_sub(25), n.saturating_sub(5)), (premier.saturating_sub(1), premier + 30), (n, n),
+                           (n.saturating_sub(10_000).max(1), n)] {
         for conditions in ["(Level=4 or Level=0)", "(EventID=999999)", "(Level=2 or Level=3 or Level=4 or Level=0)"] {
             let mut attendus = Vec::new();
             let q = format!("*[System[(EventRecordID > {dernier}) and (EventRecordID <= {fin}) and ({conditions})]]");
@@ -14138,21 +14183,30 @@ fn fenetre_par_signet_egale_plage() {
                 let mut direct = Vec::new();
                 assert_eq!(lire_apres_signet(canal, conditions, dernier, fin, &mut |x| direct.extend(numeros(&x))), Some(Lecture::Complete));
                 assert_eq!(direct, attendus, "signet ({dernier}, {fin}], {conditions}");
+                compares += attendus.len();
             }
         }
     }
+    assert!(compares > 0, "aucun événement comparé par le chemin du signet (journal Application vide ?) : rien n'a été vérifié");
     // Cas courant en production (4688, 4663) : signet sur un événement que le filtre écarte, événements retenus après
-    let mut ecartes = Vec::new();
-    historique(canal, &format!("*[System[(EventRecordID > {}) and (Level=2 or Level=3)]]", n.saturating_sub(5000)), &mut |x| ecartes.extend(numeros(&x)));
-    let mut essais = 0;
-    for &d in ecartes.iter().rev().take(20) {
+    let mut presents: Vec<(u64, u32)> = Vec::new();
+    assert_eq!(historique(canal, &format!("*[System[(EventRecordID > {}) and (EventRecordID <= {n})]]", n.saturating_sub(5000)), &mut |x| {
+        let id = motif_id.captures(&x).and_then(|m| m[1].parse().ok());
+        presents.extend(numeros(&x).zip(id));
+    }), Lecture::Complete);
+    let temoins = temoins_signet(&presents, 20);
+    assert!(!temoins.is_empty(), "aucun témoin parmi {} événement(s) du journal Application (il en faut deux d'identifiants différents) : \
+             le signet sur un événement écarté par le filtre n'a pas été vérifié", presents.len());
+    for (d, id, retenu) in temoins {
+        let conditions = format!("(EventID={id})");
         let mut attendus = Vec::new();
-        historique(canal, &format!("*[System[(EventRecordID > {d}) and (EventRecordID <= {n}) and (Level=4 or Level=0)]]"), &mut |x| attendus.extend(numeros(&x)));
-        if attendus.is_empty() { continue; }
+        assert_eq!(historique(canal, &format!("*[System[(EventRecordID > {d}) and (EventRecordID <= {n}) and {conditions}]]"), &mut |x| attendus.extend(numeros(&x))), Lecture::Complete);
+        assert_eq!(attendus.first(), Some(&retenu), "témoin retenu, {conditions} après {d}");
+        let mut ecarte = Vec::new();
+        assert_eq!(historique(canal, &format!("*[System[(EventRecordID = {d}) and {conditions}]]"), &mut |x| ecarte.extend(numeros(&x))), Lecture::Complete);
+        assert!(ecarte.is_empty(), "témoin écarté : {conditions} sur {d}");
         let mut direct = Vec::new();
-        assert_eq!(lire_apres_signet(canal, "(Level=4 or Level=0)", d, n, &mut |x| direct.extend(numeros(&x))), Some(Lecture::Complete));
-        assert_eq!(direct, attendus, "signet hors filtre sur {d}");
-        essais += 1;
+        assert_eq!(lire_apres_signet(canal, &conditions, d, n, &mut |x| direct.extend(numeros(&x))), Some(Lecture::Complete));
+        assert_eq!(direct, attendus, "signet hors filtre sur {d}, {conditions}");
     }
-    eprintln!("signet hors filtre : {essais} fenêtre(s) vérifiée(s)");
 }
