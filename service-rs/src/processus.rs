@@ -514,12 +514,12 @@ const POWERSHELLS: &[&str] = &["powershell", "pwsh", "powershell_ise"];
 /// comsvcs.dll lancé par rundll32 (LSASS, T1003.001, signal fort), paquet MSI installé depuis une adresse http(s)
 /// (T1218.007 ; un paquet local ou sur un partage, déploiement ordinaire, n'est pas visé).
 /// PRC-005 : suppression des clichés ou des sauvegardes, et démarrage sans récupération. Depuis A-7-3 (audit du
-/// 2026-11-23) : clichés supprimés par WMI ou CIM depuis PowerShell (D-16 : aussi par les alias rcim et rwmi en position
-/// de commande, et par « % Delete » ou « ForEach-Object Delete » ; la lecture seule n'est pas visée), espace des
-/// clichés réduit à moins de 1 000 Mo (Windows efface alors les clichés ; une taille en Go, en % ou illimitée n'est pas
-/// visée), `wbadmin delete backup`,
+/// 2026-11-23) : clichés supprimés par WMI ou CIM depuis PowerShell, espace des clichés réduit à moins de 1 000 Mo
+/// (Windows efface alors les clichés ; une taille en Go, en % ou illimitée n'est pas visée), `wbadmin delete backup`,
 /// `bootstatuspolicy ignoreallfailures`, et diskshadow dont la ligne dit `delete shadows` (diskshadow /s seul : le
-/// script n'est pas lu, la ligne ne dit pas s'il supprime)
+/// script n'est pas lu, la ligne ne dit pas s'il supprime). D-16 : clichés supprimés aussi par les alias rcim et rwmi en
+/// position de commande, « % Delete » ou « ForEach-Object Delete », sauts de ligne compris (la lecture seule n'est pas
+/// visée)
 const MOTIFS_PROGRAMMES: &[MotifProgramme] = &[
     motif(crate::regles::PRC_003, "certutil", &["certutil"], Portee::Programme, r"[-/](?:urlcache|decode)|[-/](?:verifyctl|f)\b.*https?://", "T1105"),
     motif(crate::regles::PRC_003, "bitsadmin", &["bitsadmin"], Portee::Programme, r"/transfer", "T1197"),
@@ -537,9 +537,9 @@ const MOTIFS_PROGRAMMES: &[MotifProgramme] = &[
     motif(crate::regles::PRC_005, "wmic_cliches", &["wmic"], Portee::Programme, r"shadowcopy\s+delete", ""),
     motif(crate::regles::PRC_005, "diskshadow", &["diskshadow"], Portee::Programme, r"delete\s+shadows", ""),
     motif(crate::regles::PRC_005, "powershell_wmi", POWERSHELLS, Portee::Interpreteur, concat!(
-        r"win32_shadowcopy.*(?:remove-(?:wmiobject|ciminstance)|\.delete\(\)",
-        r#"|[|;{(&]\s*(?:rcim|rwmi)(?:[\s"'|;)}]|$)"#,
-        r#"|\|\s*(?:%|foreach(?:-object)?)\s+(?:-m[a-z]*\s+)?["']?delete(?:[\s"'|;)}]|$))"#), ""),
+        r"win32_shadowcopy(?s:.*)(?:remove-(?:wmiobject|ciminstance)|\.delete\(\)",
+        r#"|(?:[|;{(=\r\n]\s*(?:\.\s*\(?["']?)?|&\s*\(?["']?)(?:rcim|rwmi)\b"#,
+        r#"|\|\s*(?:%|foreach(?:-object)?)\s+(?:-m[a-z]*[\s:]\s*)?["']?delete\b)"#), ""),
     // Texte passé à diskshadow lancé après un séparateur (tube, ou script écrit puis lu par /s dans la même ligne)
     motif(crate::regles::PRC_005, "diskshadow_texte", &["cmd", "powershell", "pwsh"], Portee::Interpreteur,
           r#"delete\s+shadows.*[|&]\s*["']?(?:[^\s"'|&]*[\\/])?diskshadow(?:\.exe)?(?:[\s"']|$)"#, ""),

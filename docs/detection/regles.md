@@ -450,18 +450,20 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   dash, payload in quotes), `iwr … -OutFile`, `Start-BitsTransfer`, renamed copy of powershell.exe
   when Sysmon gives the original name of the file (OriginalFileName field of event 1, read from the version
   resource of the program: `PowerShell.EXE`, `pwsh.dll`).
-- **Fixed false negative** (finding D-12, tested in the lab, to be tried in a VM): the real powershell.exe, pwsh.exe or
-  powershell_ise.exe launched with a command line that does not name it (first word chosen by the caller of
-  CreateProcess, `x -enc …`; 8.3 short name, `POWERS~1.EXE -enc …`): the file name of the process image is enough, from
-  the 4688, WMI or Sysmon. The content of the CommandLine field of a real 4688 in this case has not been checked on Windows.
-  The file name is used here to detect, never to trust. The line of a parent (cmd) is read as before: a line that names
+- **Fixed false negative** (finding D-12, unit tests added, CI pending, to be tried in a VM): the real powershell.exe,
+  pwsh.exe or powershell_ise.exe launched with a command line that does not name it (first word chosen by the caller of
+  CreateProcess, `x -enc …`): the file name of the process image is enough, from the 4688, WMI or Sysmon. To be tried in
+  a VM: the content of the CommandLine field of a real 4688 in this case, and a launch by the 8.3 short name
+  (`POWERS~1.EXE -enc …`), which is seen only if Windows writes the long name in the image (not verified; the service does
+  not expand the short name). The file name is used here to detect, never to trust. The line of a parent (cmd) is read as before: a line that names
   the interpreter still raises its own alert in addition to that of the child, and both still count in the chain
   (CHA-001 unchanged).
 - **Known false negatives**: renamed copy of powershell.exe without Sysmon: the 4688 and WMI events do not carry the
   original name, and the service does not read the version resource of launched programs (it would have to open it at each
   process creation, while it may already be gone); the interpreter is then only searched for by its name in the
   line, as it is in the command of an autostart entry (a short name is not resolved there). A line break between the
-  interpreter and the pattern in the command line stops the patterns (not fixed). An obfuscation by concatenation (`&('i'+'ex')`) will always escape the patterns: only the script block
+  interpreter and the pattern in the command line still hides the pattern (not fixed). An obfuscation by
+  concatenation (`&('i'+'ex')`) will always escape the patterns: only the script block
   log (4104), enabled by the baseline and read by no rule (A-7-4), would see it.
 
 ### PRC-003 : abuse of a Windows tool (LOLBin)
@@ -556,15 +558,16 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   only the first pattern found counted: a line such as `… DownloadString(…); vssadmin delete shadows` carried only
   PRC-002, at the Alert level (false negative, fixed).
 - **Expected false positives**: deliberate cleanup of snapshots by an administrator; a PowerShell line that displays the
-  text of such a command, or that names `Win32_ShadowCopy` and then deletes instances of another class. False positives measured in a VM (`mesure` scenario, 22 min of synthetic activity: programs launched, files written, local
+  text of such a command, or that names `Win32_ShadowCopy` and then deletes instances of another class or files
+  (`gcim Win32_ShadowCopy; gci … | % Delete`), even several lines further. False positives measured in a VM (`mesure` scenario, 22 min of synthetic activity: programs launched, files written, local
   connections): none, a figure that underestimates them: the VM has no Sysmon (command lines of short-lived processes lost by WMI),
   and the activity launches no interpreter, no LOLBin tool and no Office.
 - **Tests**: `prc_005_positif` (`vssadmin delete shadows`, `bcdedit … recoveryenabled No`, and the line that downloads
   code then deletes the backups: PRC-005, Critical, both patterns in the reasons), `prc_005_negatif`
   (`vssadmin list shadows`, `wbadmin get versions`; A-7-3: reading snapshots through WMI, `vssadmin list shadowstorage`,
   enlarging the snapshot space in %, in GB or unlimited, `diskshadow /s` alone, `diskshadow list shadows`,
-  `bootstatuspolicy displayallfailures`); the forms added by A-7-3 are in `prc_005_positif`; D-16: `prc_005_alias_powershell` (aliases and `% Delete`, PowerShell
-  and pwsh; same text as an argument of bash: nothing), `prc_005_alias_powershell_negatif` (snapshots only read, alias or
+  `bootstatuspolicy displayallfailures`); the forms added by A-7-3 are in `prc_005_positif`; D-16: `prc_005_alias_powershell` (aliases and `% Delete`, with a
+  redirection, a comment, an assignment, a call operator or a line break, PowerShell and pwsh; same text as an argument of bash: nothing), `prc_005_alias_powershell_negatif` (snapshots only read, alias or
   `delete` in a file name, a filter or a property name, alias on another class: nothing); T-2:
   `prc_003_005_mots_en_argument_negatif` (`grep "vssadmin delete shadows" notes.txt`, `echo vssadmin delete shadows`,
   `git commit -m "certutil -urlcache …"`, bash, sh, cmd and PowerShell with these words as an argument, `findstr "delete shadows"
@@ -579,11 +582,14 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   `vssadmin resize shadowstorage … /maxsize=401MB` (a size below 1,000 MB erases the snapshots),
   `wbadmin delete backup`, `bcdedit /set … bootstatuspolicy ignoreallfailures`, `diskshadow` whose line says
   `delete shadows` (including a script written then passed by `/s` in the same line).
-- **Fixed false negative** (finding D-16, tested in the lab, to be tried in a VM): `gcim Win32_ShadowCopy | rcim`,
-  `gwmi Win32_ShadowCopy | rwmi`, `… | % Delete`, `… | ForEach-Object -MemberName Delete` (aliases not checked on a machine).
+- **Fixed false negative** (finding D-16, unit tests added, CI pending, to be tried in a VM): `gcim Win32_ShadowCopy | rcim`,
+  `gwmi Win32_ShadowCopy | rwmi`, `… | % Delete`, `… | ForEach-Object -MemberName Delete`, and a line break between the
+  class and the deletion (aliases not checked on a machine).
 - **Known false negatives**: PowerShell forms where the deletion comes before the class name
   (`Remove-CimInstance -Query "… Win32_ShadowCopy"`), the class name or the command is built or escaped (concatenation, backtick),
-  another alias is defined, or a line break separates them. `diskshadow /s script.txt` alone does not alert: the script is not read and the line does not say
+  another alias is defined; also `CimCmdlets\rcim` (name of the module), `% -Confirm:$false Delete` (another parameter
+  before the method), `% Del*` (wildcard), `.Delete( )` (space) and `.Delete.Invoke()`. `diskshadow /s script.txt` alone
+  does not alert: the script is not read and the line does not say
   whether it deletes (diskshadow is also used for backups); nor does a size written in bytes with more than three digits
   (`/maxsize=400000000`). `wmic` is removed from Windows 11 24H2. Renamed copy of vssadmin, wbadmin, bcdedit,
   wmic or diskshadow (or of PowerShell for the WMI forms) without Sysmon: the 4688 and WMI events do not carry the
