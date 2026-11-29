@@ -4183,12 +4183,12 @@ fn audit_d_5_absence_seule_fait_taire_la_remarque() {
         let (e, lue) = evaluer(&format!("\"{commande}\""));
         assert!(lue && e.remarque.contains("NON SIGNÉ"), "{commande} : {} {}", e.signataire, e.remarque);
     }
-    // Derrière une jonction : jamais « ? », la lecture (qui refuse les liens) décide
+    // Derrière une jonction : jamais « ? », et la signature n'est pas lue (S336-11)
     let jonction = d.join("lien");
     let cree = std::process::Command::new("cmd.exe").arg("/c").arg("mklink").arg("/J").arg(&jonction).arg(d.join("reel")).output().unwrap();
     assert!(cree.status.success(), "jonction d'essai non créée");
     let (e, lue) = evaluer(&format!("\"{}\"", jonction.join("outil.exe").display()));
-    assert!(lue && e.remarque.contains("NON SIGNÉ"), "jonction : {} {}", e.signataire, e.remarque);
+    assert!(!lue && e.remarque.contains("NON SIGNÉ"), "jonction : {} {}", e.signataire, e.remarque);
     // Témoin : fichier ou dossier absent, seul cas muet
     for absent in [d.join("reel").join("absent.exe"), d.join("absent").join("outil.exe")] {
         let (e, lue) = evaluer(&format!("\"{}\"", absent.display()));
@@ -4202,6 +4202,45 @@ fn audit_d_5_absence_seule_fait_taire_la_remarque() {
         let i = p.find(debut).unwrap_or_else(|| panic!("{debut} introuvable"));
         let corps = &p[i..i + p[i..].find("\n}").expect("fin de fonction")];
         assert!(!corps.contains(".is_file()") && !corps.contains(".exists()"), "{debut} suit encore un lien");
+    }
+}
+
+/// Seconde relecture et second audit de #336 : recherche d'un nom relatif (jonction du PATH passée, lien du nom retenu à
+/// défaut) et réponse « Autre » jamais suivie d'une lecture de signature (S336-11)
+#[test]
+fn audit_d_5_nom_relatif_et_acces_refuse() {
+    use crate::natif::Presence;
+    use crate::persistance::{resoudre, signataire_de_cible};
+    let dossiers = || [r"C:\Windows\System32", r"C:\Java\javapath", r"C:\Windows"].into_iter().map(String::from);
+    let lisible = |c: &str| c.starts_with(r"C:\");
+    // Dossier du PATH derrière une jonction (lui-même ou un parent) : le vrai fichier plus loin est retenu
+    for lien in [r"C:\Java\javapath", r"C:\Java"] {
+        let presence = |c: &str| if c.eq_ignore_ascii_case(r"C:\Windows\explorer.exe") { Presence::Fichier }
+            else if c.starts_with(r"C:\Java") { Presence::Detourne(lien.into()) } else { Presence::Absent };
+        assert_eq!(resoudre("explorer.exe", dossiers(), &lisible, &presence).as_deref(), Some(r"C:\Windows\explorer.exe"), "{lien}");
+        assert_eq!(resoudre("absent.exe", dossiers(), &lisible, &presence), None, "{lien} : nom absent jamais « trouvé »");
+    }
+    // Lien posé dans le nom : retenu à défaut, jamais avant un vrai fichier
+    let presence = |c: &str| if c.contains(r"\l\") { Presence::Detourne(r"C:\Users\u\l".into()) } else { Presence::Absent };
+    let r = resoudre(r"..\..\Users\u\l\outil.exe", dossiers(), &lisible, &presence);
+    assert!(r.as_deref().is_some_and(|x| x.ends_with(r"\l\outil.exe")), "{r:?}");
+    // Chemin du nom interdit au service : retenu à défaut (sinon la remarque disparaîtrait)
+    let presence = |c: &str| if c.contains(r"\d\") { Presence::Autre } else { Presence::Absent };
+    assert!(resoudre(r"..\..\Users\u\d\outil.exe", dossiers(), &lisible, &presence).is_some());
+    // Dossier réseau du PATH : jamais consulté
+    let consulte = std::cell::Cell::new(false);
+    let reseau = |_: &str| { consulte.set(true); Presence::Fichier };
+    assert_eq!(resoudre("x.exe", [r"\\h\p".to_string()].into_iter(), &lisible, &reseau), None);
+    assert!(!consulte.get());
+    // Extension ajoutée avant le nom tel quel ; un dossier du même nom n'est pas lancé
+    let presence = |c: &str| if c.ends_with(r"System32\com.exe") { Presence::Fichier } else { Presence::Autre };
+    assert_eq!(resoudre("com", dossiers(), &lisible, &presence).as_deref(), Some(r"C:\Windows\System32\com.exe"));
+    // Signature lue pour un fichier seulement
+    for (p, attendu, lue_attendue) in [(Presence::Fichier, "É", true), (Presence::Absent, "?", false), (Presence::Lien, "", false),
+                                       (Presence::Detourne("x".into()), "", false), (Presence::Autre, "", false)] {
+        let mut lue = false;
+        let s = signataire_de_cible(r"C:\x\y.exe", &lisible, &|_| p.clone(), &mut |_| { lue = true; "É".into() });
+        assert!(s == attendu && lue == lue_attendue, "{p:?} : {s}");
     }
 }
 

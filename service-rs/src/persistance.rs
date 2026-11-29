@@ -100,8 +100,8 @@ pub(crate) fn reference_relue(entrees: Vec<EntreeDemarrage>, cle_neuve: bool) ->
 /// « ? » (un nom non résolu serait cherché dans le dossier courant du service). La cible est jugée sur son texte AVANT tout
 /// accès (audit du 2026-11-29, D-5 : une valeur Run d'un compte standard faisait ouvrir un chemin réseau en SYSTEM) : chemin
 /// réseau jamais ouvert, lu comme non signé ; lecteur à lettre que le service n'ouvre pas (mappé, absent) : « ? ». Fichier
-/// ou dossier introuvable : « ? » ; toute autre réponse (lien, accès refusé, dossier) n'est jamais prise pour une absence :
-/// la lecture décide et la rend non signée si elle est impossible (sens méfiant)
+/// ou dossier introuvable : « ? » ; toute autre réponse (lien, accès refusé, dossier) est lue comme non signée, sans lire la
+/// signature : elle repasserait par le chemin entier, et un dossier interdit au service peut en cacher un lien (S336-11)
 pub(crate) fn signataire_de_cible(cible: &str, lisible: &dyn Fn(&str) -> bool, presence: &dyn Fn(&str) -> natif::Presence,
                                   signataire: &mut dyn FnMut(&str) -> String) -> String {
     if !Path::new(cible).is_absolute() {
@@ -112,8 +112,47 @@ pub(crate) fn signataire_de_cible(cible: &str, lisible: &dyn Fn(&str) -> bool, p
     }
     match presence(cible) {
         natif::Presence::Absent => "?".into(),
-        natif::Presence::Fichier | natif::Presence::Lien | natif::Presence::Autre => signataire(cible),
+        natif::Presence::Fichier => signataire(cible),
+        natif::Presence::Lien | natif::Presence::Detourne(_) | natif::Presence::Autre => String::new(),
     }
+}
+
+/// Décision pure (testée) : programme désigné par un nom relatif, cherché comme Windows dans une suite de dossiers (système
+/// puis PATH), sans suivre de lien ni ouvrir de dossier réseau (D-5). Un dossier du PATH placé derrière une jonction (Oracle
+/// Java, nvm) est passé : rien n'y est su, et un nom absent ne doit pas y être « trouvé ». Un lien qui vient du nom lui-même
+/// (`..\..\lien\x.exe`) ou un chemin du nom interdit au service est retenu à défaut de vrai fichier : sa lecture est ensuite refusée, l'entrée
+/// reste non signée
+pub(crate) fn resoudre(nom: &str, dossiers: impl Iterator<Item = String>, lisible: &dyn Fn(&str) -> bool,
+                       presence: &dyn Fn(&str) -> natif::Presence) -> Option<String> {
+    let mut repli = None;
+    for d in dossiers {
+        let base = Path::new(&d).join(nom).to_string_lossy().to_string();
+        if !lisible(&normaliser(&base)) {
+            continue;
+        }
+        let essais = if base.to_lowercase().ends_with(".exe") { vec![base] } else { vec![format!("{base}.exe"), base] };
+        for e in essais {
+            match presence(&normaliser(&e)) {
+                // Un fichier seulement : un dossier du même nom (System32\COM…) n'est pas lancé
+                natif::Presence::Fichier | natif::Presence::Lien => return Some(e),
+                natif::Presence::Detourne(lien) if !dans_le_dossier(&normaliser(&d), &normaliser(&lien)) => {
+                    repli.get_or_insert(e);
+                }
+                // Chemin posé dans le nom, interdit au service : jamais pris pour absent (un nom simple, lui, continue)
+                natif::Presence::Autre if nom.contains(['\\', '/']) => {
+                    repli.get_or_insert(e);
+                }
+                _ => {}
+            }
+        }
+    }
+    repli
+}
+
+/// Le lien est-il le dossier `d` lui-même ou l'un de ses parents ?
+fn dans_le_dossier(d: &str, lien: &str) -> bool {
+    let (d, l) = (d.trim_end_matches('\\').to_lowercase(), lien.trim_end_matches('\\').to_lowercase());
+    d == l || d.starts_with(&format!(r"{l}\"))
 }
 
 /// Barres obliques d'un chemin ramenées à la barre inverse : Windows lance `C:/x/y.exe` comme `C:\x\y.exe` (D-5)
@@ -304,7 +343,7 @@ pub(crate) fn evaluer(e: &EntreeDemarrage) -> String {
     // cas du détournement COM par le profil d'un utilisateur (HKCU, non lu ici), signalé plutôt que tu
     // Préfixe « COM » seul (pas le format exact) : un ClassId mal formé ne doit pas faire taire la remarque
     if !tache_windows && e.categorie == "Tâche planifiée" && commande.starts_with("COM ")
-        && natif::presence(cible) != natif::Presence::Fichier {
+        && natif::presence(&normaliser(cible)) != natif::Presence::Fichier {
         r.push("serveur COM non enregistré pour la machine".into());
     }
     r.join(", ")
@@ -372,22 +411,8 @@ pub fn cible(commande: &str) -> String {
         // Comme Windows : dossier système puis dossiers du PATH
         let path = std::env::var("PATH").unwrap_or_default();
         let dossiers = std::iter::once(natif::dossier_systeme()).chain(path.split(';').filter(|d| !d.is_empty()).map(developper));
-        for d in dossiers {
-            let mut candidat = Path::new(&d).join(&chemin).to_string_lossy().to_string();
-            // Aucun lien suivi, aucun dossier réseau du PATH ouvert (D-5) : un candidat derrière un lien est retenu sans être
-            // ouvert, sa lecture est ensuite refusée (non signé)
-            let trouve = |c: &str| matches!(natif::presence(&normaliser(c)), natif::Presence::Fichier | natif::Presence::Lien);
-            if !natif::lisible_en_systeme(&normaliser(&candidat)) {
-                continue;
-            }
-            if !candidat.to_lowercase().ends_with(".exe") && trouve(&format!("{candidat}.exe")) {
-                candidat.push_str(".exe");
-            }
-            // Un fichier seulement : un dossier du même nom (System32\COM…) n'est pas lancé
-            if trouve(&candidat) {
-                chemin = candidat;
-                break;
-            }
+        if let Some(trouve) = resoudre(&chemin, dossiers, &natif::lisible_en_systeme, &natif::presence) {
+            chemin = trouve;
         }
     }
     chemin

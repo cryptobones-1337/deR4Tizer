@@ -467,11 +467,13 @@ fn ouvrir_identite(chemin: &str) -> Result<std::fs::File, ErreurOuverture> {
 }
 
 /// Ce qui se trouve à un chemin, sans qu'aucun lien soit suivi (D-5)
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Presence {
     Fichier,
-    /// Le chemin passe par un lien (jonction, lien symbolique) : jamais suivi
+    /// Le dernier élément est un lien : jamais suivi
     Lien,
+    /// Un dossier du chemin (nommé) est un lien : jamais suivi, la suite du chemin n'est pas connue
+    Detourne(String),
     /// Fichier ou dossier du chemin introuvable : rien à lancer
     Absent,
     /// Dossier, accès refusé, partage refusé, autre erreur : jamais pris pour absent
@@ -481,7 +483,8 @@ pub enum Presence {
 pub fn presence(chemin: &str) -> Presence {
     match ouvrir_identite(chemin) {
         Ok(_) => Presence::Fichier,
-        Err(ErreurOuverture::Lien) | Err(ErreurOuverture::Detourne(_)) => Presence::Lien,
+        Err(ErreurOuverture::Lien) => Presence::Lien,
+        Err(ErreurOuverture::Detourne(d)) => Presence::Detourne(d),
         Err(ErreurOuverture::Absent) | Err(ErreurOuverture::DossierAbsent(_)) => Presence::Absent,
         Err(ErreurOuverture::Autre(_)) => Presence::Autre,
     }
