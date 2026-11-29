@@ -9,7 +9,7 @@ is, not of a target.
 |---|---|---|---|
 | `deR4TizerSvc.exe` (`service-rs/`) | Rust (MSVC toolchain for the shipped binaries) | SYSTEM | Monitoring, detection, response, export, update, protection of the data folder. |
 | `deR4Tizer.exe` (`src/`) | C#, .NET Framework 4.8 (WPF for the default interface, `src/Fluent.cs`; WinForms for the former interface, `--classique`, and for the hidden window that carries the notification area) | User, without administrator rights | Display of the state; actions sent to the service over the channel, with UAC (`runas`). |
-| `deR4Tizer.msi` (`installeur/deR4Tizer.wxs`, `construire-msi.ps1`) | WiX 3.14 | Administrator | Installation of the service (automatic start, restart on failure), of the data folder with its rights, upgrade (`MajorUpgrade`, `AllowDowngrades`), uninstallation (`--nettoyer`, `--supprimer-donnees` unless `GARDER_DONNEES=1`: content deleted, root kept and protected, permanent component; a non-empty quarantine is kept, restricted to SYSTEM and administrators, audit of 2026-11-23, A-4-3; `--nettoyer` also removes the read audit set in the profiles, our own entries only, and the old reports in `%SystemRoot%\Temp` written by SYSTEM, A-6-4; `--annuler-baseline` writes one of these reports and an Application event when the revert fails or leaves the `audit.csv` of deR4Tizer). Refuses to install, upgrade or repair when the data folder is a link (read-only JScript action `installeur/lire-dossier-donnees.js`, launch condition failing closed; audit of 2026-11-23, C-1). |
+| `deR4Tizer.msi` (`installeur/deR4Tizer.wxs`, `construire-msi.ps1`) | WiX 3.14 | Administrator | Installation of the service (automatic start, restart on failure; the data folder is created by the service, the package has no component for it), upgrade (`MajorUpgrade`, `AllowDowngrades`), uninstallation (`--nettoyer`, `--supprimer-donnees` unless `GARDER_DONNEES=1`: content deleted, root kept and protected, with its proof of creation; a non-empty quarantine is kept, restricted to SYSTEM and administrators, audit of 2026-11-23, A-4-3; `--nettoyer` also removes the read audit set in the profiles, our own entries only, and the old reports in `%SystemRoot%\Temp` written by SYSTEM, A-6-4; `--annuler-baseline` writes one of these reports and an Application event when the revert fails or leaves the `audit.csv` of deR4Tizer). Refuses to install, upgrade or repair when the data folder is a link (read-only JScript action `installeur/lire-dossier-donnees.js`, launch condition failing closed; audit of 2026-11-23, C-1). |
 
 No kernel driver. Windows APIs used: event logs, ETW, WMI, firewall (COM), IP Helper,
 raw sockets (`SIO_RCVALL`), `WinVerifyTrust`, Windows Installer, NTFS security.
@@ -51,7 +51,9 @@ start and last window, with the breakdown by duration class. Precondition for an
 ## Data folder `C:\ProgramData\deR4Tizer`
 
 Owner Administrators, inheritance cut; SYSTEM and Administrators with full control; authorized accounts with
-read access. Main content:
+read access. Created by the service; proof of creation (volume and FILE_ID) in `HKLM\SOFTWARE\deR4Tizer`, values `Racine`
+and, while a new folder is being put in place, `RacineEnAttente` (`protection.rs`, `prendre_racine_avec`). A folder that is
+not the one recorded, or whose rights changed, is renamed `deR4Tizer.ecarte-*` next to it. Main content:
 
 | Item | Role |
 |---|---|
@@ -68,6 +70,7 @@ read access. Main content:
 | `blocages.json`, `panique-active` | Current blocks, panic mode. |
 | `quarantaine\`, `quarantaine.json`, `restaurations\` | Encoded copies, manifest, fallback folders. |
 | `ecartes\` | Items owned by another account set aside at start (never read). |
+| `prise-en-charge.json` | Marker read by versions 4.4 and earlier (return to a previous version); proves nothing any more. |
 | `maj\`, `maj.json` | Downloaded manifest, installation logs, `echec.txt`, update state. |
 | `secrets\`, `api-jeton.txt`, `notifications.json` | Escalation secrets and API token (own rights, administrators). |
 | `cle-empreintes.txt` | Key of the autostart command fingerprints (HMAC-SHA256 of `demarrage.json`): owner SYSTEM, SYSTEM and administrators only, no inheritance. |
