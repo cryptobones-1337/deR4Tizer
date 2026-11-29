@@ -6,8 +6,8 @@ privileges, weaken Windows or Microsoft Defender settings, or hide an attack. Re
 ## Supported versions
 
 Supported: the latest signed release, v4.4 (2026-11-29), and the current `main` branch. The first signed release, v4.3
-(2026-11-23), should update to v4.4 on its own when automatic installation is on (designed path; the real update from v4.3 to v4.4
-has not been observed yet); otherwise install v4.4 by hand. Builds of 4.2
+(2026-11-23), should update to v4.4 on its own when automatic installation is on (observed once in the test VM on
+2026-11-29, check launched by hand; daily check not observed); otherwise install v4.4 by hand. Builds of 4.2
 and 4.3 installed by hand before v4.3 are unsigned test builds: they do not update on their own and are not supported;
 uninstall them, then install the latest signed release (README, "Known limit").
 

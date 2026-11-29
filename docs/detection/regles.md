@@ -89,8 +89,8 @@ Reading a followed log:
   scans the whole log every time (measured on a 20 MB log: as slow as a full scan; seen on v4.4 on the maintainer's
   machine, where the Security log set to 1 GB by the baseline was full: read timeouts at every round, collection
   "Indisponible" for days). Measured in the test VM on 2026-11-29
-  (full 1 GB log, 45 minutes per version, 90 readings of the collection state): signed v4.4 88 unavailable and 2
-  partial; CI build of main 8816670 90 active, SAN-001 not raised. Not covered: a log that fills during the measurement,
+  (full 1 GB log, same VM, 45 minutes for v4.4 then 45 for main, 90 readings of the collection state): signed v4.4 88 unavailable and 2
+  partial; unsigned CI build of main 8816670 90 active, SAN-001 not raised. Not covered: a log that fills during the measurement,
   heavy process auditing, a real computer, the content of the events read;
 - disabled log (still readable, but Windows no longer writes to it): "Indisponible", one line in `journal.txt`; the
   DNS-Client log is re-enabled (one attempt per episode, D4), the others are only reported; a log switched off
