@@ -4522,8 +4522,10 @@ fn donnees_reprise_cablage() {
     assert!(!corps("pub fn identite_racine(").contains("identite_par_handle("), "seuls volume et FILE_ID");
     assert!(p.contains("fn supprimer_neuf(neuf: &Path, id: IdentiteRacine) -> Result<(), String>"));
     let a = corps("pub fn prendre_racine_avec(");
-    assert!(a.find("(o.dire)(\"reprise").unwrap() < a.find("recopier(racine").unwrap(), "dite avant la copie");
-    assert!(a.find("espace_suffisant(").unwrap() < a.find("recopier(racine").unwrap());
+    // « { recopier( » : `octets_a_recopier(racine` contient aussi « recopier(racine » et vient avant
+    let copie = a.find("{ recopier(racine").unwrap();
+    assert!(a.find("(o.dire)(\"reprise").unwrap() < copie, "dite avant la copie");
+    assert!(a.find("espace_suffisant(").unwrap() < copie, "place vérifiée avant la copie");
     assert!(corps("fn imposer(").contains("creer_dossiers(racine.join(\"maj\"))"));
     assert!(include_str!("main.rs").contains("protection::delai_avant_essai(essais)"));
 }
