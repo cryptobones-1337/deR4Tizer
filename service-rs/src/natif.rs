@@ -770,6 +770,12 @@ pub fn cle_signataire_verifiee(chemin: &str) -> Option<String> {
 
 // ------------------------------------------------------------ divers
 
+/// Recherche des DLL limitée à System32 pour tout le processus (D-4) : pas encore posée
+#[allow(dead_code)]
+pub fn restreindre_recherche_dll() -> Result<(), String> {
+    Ok(())
+}
+
 /// Vide le cache DNS de Windows (fonction non documentée de dnsapi.dll, comme ipconfig /flushdns)
 pub fn vider_cache_dns() {
     unsafe {

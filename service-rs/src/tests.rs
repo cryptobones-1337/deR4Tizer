@@ -10206,6 +10206,165 @@ fn audit_a_4_1_dossier_installation_protege() {
     assert!(m[i..].find("verifier_installation()").unwrap() < m[i..].find("creer_dossier_protege").unwrap(), "mise à jour refusée avant toute préparation");
 }
 
+/// Audit du 2026-11-29, D-4 : contenu du dossier d'installation relu. Vrais fichiers dans un dossier du test ; droits
+/// fournis par le test, qui ne peut pas donner un fichier à SYSTEM ni aux administrateurs. Chaque refus part d'un dossier
+/// conforme, relu comme tel juste avant et juste après
+#[test]
+fn audit_d_4_contenu_du_dossier_d_installation() {
+    use crate::natif::{Ace, Securite};
+    use crate::protection::{verifier_contenu, SID_ADMINISTRATEURS, SID_SYSTEME, SID_TRUSTED_INSTALLER};
+    use std::cell::RefCell;
+    use std::path::Path;
+    const TIERS: &str = "S-1-5-21-1-2-3-1001";
+    let droits = |proprietaire: &str, ecriture: &str| Securite {
+        proprietaire: proprietaire.into(), protege: false, ace_inconnue: false,
+        aces: vec![Ace { sid: ecriture.into(), masque: 0x1f01ff, autorise: true, heritage_seul: false }],
+    };
+    let admis = |_: &Path, _: bool| Ok(droits(SID_ADMINISTRATEURS, SID_SYSTEME));
+    let d = dossier_test("d4-contenu");
+    std::fs::write(d.join("deR4TizerSvc.exe"), b"service").unwrap();
+    std::fs::write(d.join("deR4Tizer.exe"), b"interface").unwrap();
+    std::fs::create_dir(d.join("maj")).unwrap();
+
+    // Témoin retenu : les deux programmes et le dossier de mise à jour, chacun relu comme ce qu'il est
+    let lus = RefCell::new(Vec::new());
+    let noter = |p: &Path, dossier: bool| {
+        lus.borrow_mut().push((p.file_name().unwrap().to_string_lossy().to_string(), dossier));
+        admis(p, dossier)
+    };
+    assert_eq!(verifier_contenu(&d, &noter), Ok(()), "contenu du paquet : conforme");
+    let mut lus = lus.into_inner();
+    lus.sort();
+    assert_eq!(lus, vec![("deR4Tizer.exe".to_string(), false), ("deR4TizerSvc.exe".to_string(), false), ("maj".to_string(), true)],
+        "propriétaire et droits de chaque élément relus");
+    for p in [SID_SYSTEME, SID_TRUSTED_INSTALLER] {
+        assert_eq!(verifier_contenu(&d, &|_, _| Ok(droits(p, SID_ADMINISTRATEURS))), Ok(()), "propriétaire {p} admis");
+    }
+
+    // Élément hors paquet : refusé quel que soit son propriétaire, et nommé ; l'absence d'extension .dll n'y change rien
+    for (nom, dossier) in [("iphlpapi.dll", false), ("CRYPTBASE.dll", false), ("deR4TizerSvc.exe.local", true), ("deR4TizerSvc.exe.manifest", false),
+                           ("notes.txt", false), ("wbem", true)] {
+        let p = d.join(nom);
+        if dossier { std::fs::create_dir(&p).unwrap() } else { std::fs::write(&p, b"temoin").unwrap() }
+        let r = verifier_contenu(&d, &admis);
+        assert!(r.as_ref().is_err_and(|e| e.contains(nom)), "{nom} : {r:?}");
+        if dossier { std::fs::remove_dir(&p).unwrap() } else { std::fs::remove_file(&p).unwrap() }
+        assert_eq!(verifier_contenu(&d, &admis), Ok(()), "conforme une fois {nom} retiré");
+    }
+
+    // Élément du paquet dont le propriétaire ou les droits ne sont pas admis, ou illisibles
+    for nom in ["deR4TizerSvc.exe", "deR4Tizer.exe", "maj"] {
+        let vise = |p: &Path| p.file_name().is_some_and(|n| n == nom);
+        let r = verifier_contenu(&d, &|p, _| Ok(droits(if vise(p) { TIERS } else { SID_ADMINISTRATEURS }, SID_SYSTEME)));
+        assert!(r.as_ref().is_err_and(|e| e.contains(nom) && e.contains(TIERS)), "{nom} d'un autre propriétaire : {r:?}");
+        let r = verifier_contenu(&d, &|p, _| Ok(droits(SID_ADMINISTRATEURS, if vise(p) { TIERS } else { SID_SYSTEME })));
+        assert!(r.as_ref().is_err_and(|e| e.contains(nom) && e.contains(TIERS)), "{nom} modifiable par un autre compte : {r:?}");
+        let r = verifier_contenu(&d, &|p, b| if vise(p) { Err("droits illisibles".into()) } else { admis(p, b) });
+        assert!(r.is_err(), "{nom} aux droits illisibles : échec fermé");
+    }
+
+    // Nom du paquet, mauvaise nature : un fichier « maj », un dossier « deR4Tizer.exe »
+    std::fs::remove_dir(d.join("maj")).unwrap();
+    assert_eq!(verifier_contenu(&d, &admis), Ok(()), "dossier de mise à jour pas encore créé : conforme");
+    std::fs::write(d.join("maj"), b"temoin").unwrap();
+    assert!(verifier_contenu(&d, &admis).is_err(), "fichier nommé maj");
+    std::fs::remove_file(d.join("maj")).unwrap();
+    std::fs::remove_file(d.join("deR4Tizer.exe")).unwrap();
+    std::fs::create_dir(d.join("deR4Tizer.exe")).unwrap();
+    assert!(verifier_contenu(&d, &admis).is_err(), "dossier nommé deR4Tizer.exe");
+    std::fs::remove_dir(d.join("deR4Tizer.exe")).unwrap();
+    assert_eq!(verifier_contenu(&d, &admis), Ok(()), "témoin : conforme sans lui");
+    std::fs::remove_dir_all(&d).unwrap();
+    assert!(verifier_contenu(&d, &admis).is_err(), "dossier non énuméré : échec fermé");
+
+    // Branchement : le contenu est relu par handle, dans la vérification que l'alerte et la mise à jour appellent
+    let p = include_str!("protection.rs");
+    let v = &p[p.find("pub fn verifier_installation(").unwrap()..p.find("pub fn alerte_installation(").unwrap()];
+    assert!(v.contains("verifier_contenu(&dossier, &securite_par_handle)?"), "contenu relu par verifier_installation");
+    // L'alerte cite la raison, et ne dit plus que le dossier est modifiable quand c'est un fichier posé d'avance
+    let a = crate::protection::alerte_installation("élément hors du paquet");
+    assert_eq!((a.regle.as_str(), a.niveau.as_str()), ("INT-003", "Critique"));
+    assert!(a.raisons.contains("élément hors du paquet") && !a.raisons.contains("MODIFIABLE PAR UN AUTRE COMPTE") && !a.raisons.contains("  "), "{}", a.raisons);
+}
+
+/// D-4 : une DLL demandée par son nom n'est plus cherchée dans le dossier de l'exécutable. Deux copies d'une DLL de Windows
+/// posées à côté de l'exécutable du test : la première, chargée AVANT la restriction, prouve que ce dossier était bien
+/// cherché ; la seconde, demandée APRÈS, n'est pas trouvée, alors qu'elle se charge par son chemin complet (DLL valide) et
+/// qu'une DLL de System32 se charge toujours par son nom. La restriction vaut pour tout le processus de test : sans effet
+/// sur les autres tests, qui ne chargent que des DLL de System32
+#[test]
+fn audit_d_4_dll_posee_a_cote_de_l_executable_non_chargee() {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{FreeLibrary, ERROR_MOD_NOT_FOUND};
+    use windows::Win32::System::LibraryLoader::LoadLibraryW;
+    let charger = |nom: &str| unsafe { LoadLibraryW(PCWSTR(crate::natif::large(nom).as_ptr())) };
+    let dossier = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    let source = crate::natif::systeme32("version.dll");
+    let noms = ["avant", "apres"].map(|n| format!("d4t-temoin-{n}-{}.dll", std::process::id()));
+    for n in &noms {
+        std::fs::copy(&source, dossier.join(n)).unwrap();
+    }
+    let avant = charger(&noms[0]).map(|m| unsafe { FreeLibrary(m) });
+    let restriction = crate::natif::restreindre_recherche_dll();
+    let apres = charger(&noms[1]).map(|m| unsafe { FreeLibrary(m) });
+    let complet = charger(&dossier.join(&noms[1]).to_string_lossy()).map(|m| unsafe { FreeLibrary(m) });
+    let systeme = charger("version.dll").map(|m| unsafe { FreeLibrary(m) });
+    for n in &noms {
+        let _ = std::fs::remove_file(dossier.join(n));
+    }
+    assert!(avant.is_ok(), "témoin : sans la restriction, le dossier de l'exécutable est cherché ({avant:?})");
+    assert_eq!(restriction, Ok(()));
+    assert!(complet.is_ok(), "témoin : la copie est une DLL valide ({complet:?})");
+    assert!(systeme.is_ok(), "témoin : une DLL de System32 se charge toujours par son nom ({systeme:?})");
+    let e = apres.expect_err("DLL posée à côté de l'exécutable chargée par son nom");
+    assert_eq!(e.code(), ERROR_MOD_NOT_FOUND.to_hresult(), "non trouvée, pas une autre erreur : {e:?}");
+    // Branchement : première instruction de main, avant tout chargement ; l'échec n'est pas muet
+    let m = include_str!("main.rs").replace("\r\n", "\n");
+    let corps = &m[m.find("\nfn main() {\n").unwrap() + "\nfn main() {\n".len()..];
+    let premiere = corps.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("//")).unwrap();
+    assert_eq!(premiere, "let recherche_dll = natif::restreindre_recherche_dll();");
+    assert!(corps.contains("if let Err(e) = recherche_dll {\n        natif::journal_evenements("), "échec dit au journal d'événements de Windows");
+}
+
+/// DependentLoadFlags (drapeaux de chargement des DLL importées) d'un exécutable PE 64 bits ; None si illisible
+fn drapeaux_dll_importees(o: &[u8]) -> Option<u16> {
+    let u16_a = |i: usize| Some(u16::from_le_bytes(o.get(i..i + 2)?.try_into().ok()?));
+    let u32_a = |i: usize| Some(u32::from_le_bytes(o.get(i..i + 4)?.try_into().ok()?));
+    let pe = u32_a(0x3c)? as usize;
+    let (sections, taille) = (u16_a(pe + 6)? as usize, u16_a(pe + 20)? as usize);
+    let optionnel = pe + 24;
+    if o.get(pe..pe + 4)? != b"PE\0\0" || u16_a(optionnel)? != 0x20b {
+        return None;
+    }
+    // Entrée 10 des répertoires : configuration de chargement ; DependentLoadFlags y est à l'octet 78
+    let rva = u32_a(optionnel + 112 + 10 * 8)?;
+    if rva == 0 {
+        return None;
+    }
+    (0..sections).find_map(|n| {
+        let s = optionnel + taille + n * 40;
+        let (debut, brut, position) = (u32_a(s + 12)?, u32_a(s + 16)?, u32_a(s + 20)?);
+        (rva >= debut && rva - debut < brut).then(|| (position + rva - debut) as usize)
+    }).filter(|c| u32_a(*c).is_some_and(|t| t >= 80)).and_then(|c| u16_a(c + 78))
+}
+
+/// D-4 : les DLL importées ne sont cherchées que dans System32 (LOAD_LIBRARY_SEARCH_SYSTEM32). Option d'édition de liens de
+/// `.cargo/config.toml`, propre à MSVC (la chaîne de la CI et des versions publiées) : lue dans l'exécutable du test, lié
+/// avec la même configuration que le service. Ignoré avec la chaîne GNU, dont l'éditeur de liens n'a pas cette option
+#[test]
+#[cfg_attr(not(target_env = "msvc"), ignore = "option propre à l'éditeur de liens MSVC")]
+fn audit_d_4_dll_importees_cherchees_dans_system32() {
+    // Témoins de la lecture, parmi des fichiers de Windows (la valeur de chacun dépend de sa version) : au moins un avec le
+    // drapeau, au moins un sans ; un contenu qui n'est pas un exécutable n'est pas lu
+    let lus: Vec<_> = ["services.exe", "lsass.exe", "rpcrt4.dll", "sspicli.dll", "cmd.exe", "svchost.exe", "kernel32.dll", "advapi32.dll"].into_iter()
+        .map(|n| (n, drapeaux_dll_importees(&std::fs::read(crate::natif::systeme32(n)).unwrap()))).collect();
+    assert!(lus.iter().any(|l| l.1 == Some(0x800)), "témoin avec le drapeau : {lus:?}");
+    assert!(lus.iter().any(|l| l.1 == Some(0)), "témoin sans le drapeau : {lus:?}");
+    assert_eq!(drapeaux_dll_importees(b"MZ"), None, "témoin illisible");
+    let nous = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    assert_eq!(drapeaux_dll_importees(&nous), Some(0x800), "/DEPENDENTLOADFLAG:0x800 absent de l'édition de liens");
+}
+
 /// La tâche cible notre exécutable, reconnu par son empreinte : pas de remarque de persistance ni d'interpréteur
 #[test]
 fn incident_tache_relance_sans_alerte_persistance() {

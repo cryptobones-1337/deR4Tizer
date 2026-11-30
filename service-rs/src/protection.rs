@@ -138,22 +138,27 @@ fn securite_par_handle(p: &Path, dossier: bool) -> Result<crate::natif::Securite
     crate::natif::lire_securite_handle(&f).ok_or_else(|| format!("droits de {} illisibles", p.display()))
 }
 
+/// Contenu du dossier d'installation (D-4) : propriétaire et droits de l'interface, lus par `lire` (par handle dans le
+/// service, fournie par les tests)
+pub fn verifier_contenu(dossier: &Path, lire: &dyn Fn(&Path, bool) -> Result<crate::natif::Securite, String>) -> Result<(), String> {
+    let interface = dossier.join("deR4Tizer.exe");
+    if interface.exists() {
+        installation_conforme(&lire(&interface, false)?).map_err(|e| format!("{} : {e}", interface.display()))?;
+    }
+    Ok(())
+}
+
 /// Relit propriétaire et droits du dossier de l'exécutable du service, de ses deux programmes et de chaque dossier
 /// parent jusqu'à la racine du volume ; Err au premier écart ou droit illisible (échec fermé : la mise à jour
 /// automatique est alors refusée)
 pub fn verifier_installation() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("exécutable du service introuvable ({e})"))?;
     let dossier = exe.parent().ok_or("dossier de l'exécutable introuvable")?.to_path_buf();
-    let interface = dossier.join("deR4Tizer.exe");
     let s = securite_par_handle(&dossier, true)?;
     installation_conforme(&s).map_err(|e| format!("{} : {e}", dossier.display()))?;
-    for p in [exe.clone(), interface.clone()] {
-        if p == interface && !interface.exists() {
-            continue;
-        }
-        let s = securite_par_handle(&p, false)?;
-        installation_conforme(&s).map_err(|e| format!("{} : {e}", p.display()))?;
-    }
+    let s = securite_par_handle(&exe, false)?;
+    installation_conforme(&s).map_err(|e| format!("{} : {e}", exe.display()))?;
+    verifier_contenu(&dossier, &securite_par_handle)?;
     let mut parent = dossier.parent();
     while let Some(p) = parent {
         let racine = p.parent().is_none();
