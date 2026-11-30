@@ -917,9 +917,14 @@ fn lire_gpo_avant_ecriture(sauvegarde: &Sauvegarde) -> Result<GpoLue, String> {
         let vide = vides_admis(&dossier_gpo_origine(), sauvegarde.regles.values().map(Vec::as_slice));
         let pol = gpo::lire_pol(vide.pol)?;
         gpo::maj_gpt(&gpo::lire_gpt(vide.gpt)?, false)?;
+        // Octets lus avant le décodage : le retrait éventuel (DL-1) exige ce contenu
+        let audit_octets = gpo::lire_ou_absent(&gpo::fichier_audit())?;
         let audit = gpo::lire_audit(vide.audit)?;
+        if audit_octets.as_deref().map(gpo::decoder_audit).transpose().map_err(|e| format!("audit.csv non compris ({e})"))?.unwrap_or_default() != audit {
+            return Err("audit.csv changé pendant sa lecture".into());
+        }
         retirer_copies(&gpo::racine());
-        Ok(GpoLue { pol, audit, vide })
+        Ok(GpoLue { pol, audit, audit_octets, vide })
     };
     lire().map_err(|e| format!("GPO locale : {e} : rien n'a été modifié."))
 }
@@ -928,6 +933,8 @@ fn lire_gpo_avant_ecriture(sauvegarde: &Sauvegarde) -> Result<GpoLue, String> {
 struct GpoLue {
     pol: Vec<EntreePol>,
     audit: gpo::AuditCsv,
+    /// Contenu d'audit.csv, None s'il est absent
+    audit_octets: Option<Vec<u8>>,
     vide: gpo::VideAdmis,
 }
 
@@ -963,14 +970,31 @@ pub fn vides_admis<'a>(origine: &std::path::Path, regles: impl Iterator<Item = &
     }
 }
 
-/// DL-1, DL-3 : audit.csv écrit par deR4Tizer (amorce : jamais)
-pub fn audit_de_nous(_copie_absente: bool, _audit: &gpo::AuditCsv, _regles: &HashMap<String, Vec<(String, Option<String>)>>) -> bool {
-    false
+/// Décision pure (DL-1, DL-3) : audit.csv est celui que deR4Tizer a écrit (jusqu'à la v4.4) si le fichier manquait dans la
+/// copie d'origine et que chaque ligne, une au moins, est exactement celle d'une règle encore appliquée (nom du catalogue,
+/// origine relevée et réglage). Au moindre doute : celui d'un tiers
+pub fn audit_de_nous(copie_absente: bool, audit: &gpo::AuditCsv, regles: &HashMap<String, Vec<(String, Option<String>)>>) -> bool {
+    let de_nous = |(guid, nom, v): &(String, String, u32)| {
+        REGLES.iter().any(|r| {
+            let Some((attendu, reglage)) = audit_de(r, guid) else { return false };
+            let origine = regles.get(r.id).and_then(|l| {
+                l.iter().find(|(m, _)| m.eq_ignore_ascii_case(&format!("audit|{guid}|{attendu}"))).and_then(|(_, o)| origine_audit(o.as_deref()))
+            });
+            nom == attendu && origine.is_some_and(|o| o | reglage == *v)
+        })
+    };
+    copie_absente && audit.autres.is_empty() && !audit.lignes.is_empty() && audit.lignes.iter().all(de_nous)
 }
 
-/// Audit posé par auditpol seul, ou par audit.csv (amorce : toujours audit.csv)
-pub fn audit_par_auditpol(_present: bool, _de_nous: bool) -> bool {
-    false
+/// Décision pure (DL-3) : réglages posés par auditpol seul quand audit.csv est absent, ou est le nôtre (retiré) : toute
+/// sous-catégorie absente d'audit.csv vaut 0. Celui d'un tiers est complété : un réglage posé à côté serait remis à 0
+pub fn audit_par_auditpol(present: bool, de_nous: bool) -> bool {
+    !present || de_nous
+}
+
+/// audit.csv absent de la copie d'origine de la GPO ; copie absente, illisible ou pas un dossier : faux (doute)
+fn audit_absent_de_la_copie(dossier: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(dossier).map(|m| m.file_type().is_dir()).unwrap_or(false) && matches!(gpo::lire_ou_absent(&dossier.join("audit.csv")), Ok(None))
 }
 
 /// Décision de l'annulation pour une valeur de registre
@@ -1180,8 +1204,13 @@ fn dossier_gpo_origine() -> std::path::PathBuf {
     commun::dossier().join(r"sauvegardes\gpo-origine")
 }
 
-fn sauvegarder_fichiers_gpo() -> Result<String, String> {
-    sauvegarder_fichiers_gpo_dans(&gpo::racine(), &dossier_gpo_origine())
+fn sauvegarder_fichiers_gpo(sauf: Option<&str>) -> Result<String, String> {
+    sauvegarder_fichiers_gpo_sauf(&gpo::racine(), &dossier_gpo_origine(), sauf)
+}
+
+#[cfg(test)]
+pub fn sauvegarder_fichiers_gpo_dans(racine: &std::path::Path, dossier: &std::path::Path) -> Result<String, String> {
+    sauvegarder_fichiers_gpo_sauf(racine, dossier, None)
 }
 
 /// Copie unique des fichiers d'origine de la GPO locale, avant toute première modification (audit du 2026-11-23,
@@ -1189,18 +1218,15 @@ fn sauvegarder_fichiers_gpo() -> Result<String, String> {
 /// copie différente arrête l'application avant toute écriture, et la copie incomplète est retirée pour être reprise
 /// la fois suivante. Le dossier déjà présent n'est jamais refait (l'original a pu être modifié depuis) : un fichier
 /// qui y manque alors que l'original existe est dit dans la note rendue
-pub fn sauvegarder_fichiers_gpo_sauf(racine: &std::path::Path, dossier: &std::path::Path, _sauf: Option<&str>) -> Result<String, String> {
-    sauvegarder_fichiers_gpo_dans(racine, dossier)
-}
-
-pub fn sauvegarder_fichiers_gpo_dans(racine: &std::path::Path, dossier: &std::path::Path) -> Result<String, String> {
+pub fn sauvegarder_fichiers_gpo_sauf(racine: &std::path::Path, dossier: &std::path::Path, sauf: Option<&str>) -> Result<String, String> {
     match std::fs::symlink_metadata(dossier) {
         Ok(m) if m.file_type().is_dir() => {
             let mut manquants = Vec::new();
             for (src, dst) in FICHIERS_GPO {
                 let original = gpo::lire_ou_absent(&racine.join(src)).map(|o| o.is_some()).unwrap_or(true);
                 let copie = !matches!(std::fs::symlink_metadata(dossier.join(dst)), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
-                if original && !copie {
+                // Fichier écrit par deR4Tizer depuis (« sauf ») : son absence de la copie est normale (DL-2)
+                if original && !copie && sauf != Some(dst) {
                     manquants.push(dst);
                 }
             }
@@ -1294,8 +1320,13 @@ pub fn appliquer(regles_demandees: &[&Regle]) -> Result<String, String> {
     let regles: &[&Regle] = &regles;
     // GPO locale lue en échec fermé avant toute écriture : un fichier présent mais illisible ou non compris arrête
     // tout, au lieu d'être lu vide puis réécrit sans les stratégies d'autres outils (audit du 2026-11-23, A-2-2)
-    let GpoLue { mut audit, vide, .. } = lire_gpo_avant_ecriture(&sauvegarde)?;
-    note.push_str(&sauvegarder_fichiers_gpo().map_err(|e| format!("{e} : rien n'a été modifié."))?);
+    let GpoLue { mut audit, audit_octets, vide, .. } = lire_gpo_avant_ecriture(&sauvegarde)?;
+    // audit.csv absent, ou le nôtre : auditpol seul (DL-3) ; décidé avec la sauvegarde d'avant cette application
+    let de_nous = audit_octets.is_some() && audit_de_nous(audit_absent_de_la_copie(&dossier_gpo_origine()), &audit, &sauvegarde.regles);
+    let par_auditpol = audit_par_auditpol(audit_octets.is_some(), de_nous);
+    let mut audit_poses: Vec<(String, &str, u32, &str)> = Vec::new();
+    let deja: Vec<String> = sauvegarde.regles.keys().cloned().collect();
+    note.push_str(&sauvegarder_fichiers_gpo(de_nous.then_some("audit.csv")).map_err(|e| format!("{e} : rien n'a été modifié."))?);
     let mut ajouts = Vec::new();
     let mut audit_modifie = false;
     let mut journaux: Vec<&str> = Vec::new();
@@ -1347,6 +1378,10 @@ pub fn appliquer(regles_demandees: &[&Regle]) -> Result<String, String> {
                     // Valeur d'origine illisible : refus, jamais « désactivé » par défaut (audit de #215, S215-03)
                     let actuel = gpo::audit_effectif(guid).ok_or_else(|| format!("audit « {nom} » illisible : rien n'a été modifié."))?;
                     origine.push((format!("audit|{guid}|{nom}"), Some(actuel.to_string())));
+                    if par_auditpol {
+                        audit_poses.push((guid.to_uppercase(), nom, *reglage | actuel, r.id));
+                        continue;
+                    }
                     let guid_maj = guid.to_uppercase();
                     match audit.lignes.iter_mut().find(|l| l.0 == guid_maj) {
                         Some(l) => l.2 |= reglage,
@@ -1364,13 +1399,36 @@ pub fn appliquer(regles_demandees: &[&Regle]) -> Result<String, String> {
         // On ne garde que la toute première valeur d'origine d'une règle
         sauvegarde.regles.entry(r.id.to_string()).or_insert(origine);
     }
+    // Fichier à nous retiré avec la première règle d'audit posée par auditpol : les réglages des autres règles encore
+    // appliquées sont relus, et tenus, à la valeur effective d'avant (changée par un tiers comprise)
+    let retirer_audit = de_nous && !audit_poses.is_empty();
+    if retirer_audit {
+        for (guid, _, _) in &audit.lignes {
+            if audit_poses.iter().any(|x| x.0 == *guid) {
+                continue;
+            }
+            let Some((r, nom)) = REGLES.iter().find_map(|r| audit_de(r, guid).map(|(nom, _)| (r, nom))) else { continue };
+            let actuel = gpo::audit_effectif(guid).ok_or_else(|| format!("audit « {nom} » illisible : rien n'a été modifié."))?;
+            audit_poses.push((guid.clone(), nom, actuel, r.id));
+        }
+    }
     // La sauvegarde du retour arrière d'abord : si elle ne peut pas être écrite et relue, rien n'est modifié
     let mut etapes: Vec<Etape> = vec![("sauvegarde du retour arrière", Box::new(|| ecrire_sauvegarde(&sauvegarde)))];
     etapes.push(("Registry.pol", Box::new(|| gpo::modifier_pol(&ajouts, &[], vide.pol).map(|_| ()))));
     if audit_modifie {
         etapes.push(("audit.csv", Box::new(|| gpo::ecrire_audit(&audit))));
     }
+    if let Some(o) = audit_octets.as_deref().filter(|_| retirer_audit) {
+        etapes.push(("retrait d'audit.csv écrit par deR4Tizer", Box::new(move || gpo::retirer_si_identique(&gpo::fichier_audit(), o))));
+    }
     etapes.push(("gpt.ini", Box::new(|| gpo::marquer_gpt(audit_modifie, vide.gpt))));
+    // Posés ici, relus après gpupdate : un échec est dit alors
+    etapes.push(("réglages d'audit (auditpol)", Box::new(|| {
+        for (guid, _, v, _) in &audit_poses {
+            let _ = poser_audit(guid, *v);
+        }
+        Ok(())
+    })));
     if !journaux.is_empty() {
         etapes.push(("journaux d'événements", Box::new(|| {
             let echecs: Vec<&str> = journaux.iter().copied().filter(|c| !evenements::activer_journal(c, true)).collect();
@@ -1383,6 +1441,19 @@ pub fn appliquer(regles_demandees: &[&Regle]) -> Result<String, String> {
         return Err(e);
     }
     drop(etapes);
+    // Relus après gpupdate, posés de nouveau au besoin (DL-3) ; une règle nouvelle dont le réglage est resté celui d'origine
+    // n'est pas marquée appliquée
+    let mut audit_echecs: Vec<String> = Vec::new();
+    for (guid, nom, v, id) in &audit_poses {
+        if audit_tenu(guid, *v) {
+            continue;
+        }
+        audit_echecs.push(commun::borner_texte(&format!("{id} : audit « {nom} » = {}", nom_audit(*v)), 200));
+        let origine = sauvegarde.regles.get(*id).and_then(|l| l.iter().find(|(m, _)| m.starts_with("audit|"))).and_then(|(_, o)| origine_audit(o.as_deref()));
+        if !deja.iter().any(|x| x == id) && origine.is_some() && gpo::audit_effectif(guid) == origine {
+            sauvegarde.regles.remove(*id);
+        }
+    }
     // Le service Journal d'événements ne relit la taille maximale qu'à son redémarrage : appliquée aussi tout de suite
     for r in regles {
         for m in r.mecanismes {
@@ -1394,6 +1465,12 @@ pub fn appliquer(regles_demandees: &[&Regle]) -> Result<String, String> {
                 }
             }
         }
+    }
+    if !audit_echecs.is_empty() {
+        let gardee = ecrire_sauvegarde(&sauvegarde).err().map(|e| format!(" ; sauvegarde non mise à jour ({e})")).unwrap_or_default();
+        let e = format!("application incomplète : réglage d'audit non posé : {}{gardee}.{note}", citer(&audit_echecs));
+        commun::journal(&format!("baseline : {e}"));
+        return Err(e);
     }
     Ok(format!("{} règle(s) appliquée(s) par la GPO locale.{note}", regles.len()))
 }
@@ -1423,7 +1500,10 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
     }
     let mut retraits = Vec::new();
     // Lue avant toute écriture, registre compris (A-2-2)
-    let GpoLue { pol, mut audit, vide } = lire_gpo_avant_ecriture(&sauvegarde)?;
+    let GpoLue { pol, mut audit, audit_octets, vide } = lire_gpo_avant_ecriture(&sauvegarde)?;
+    // Décidé avec la sauvegarde entière, avant que les règles annulées en sortent (DL-1)
+    let de_nous = audit_octets.is_some() && audit_de_nous(audit_absent_de_la_copie(&dossier_gpo_origine()), &audit, &sauvegarde.regles);
+    let audit_lu = audit.lignes.clone();
     // Valeurs changées depuis par un tiers, laissées en place et citées dans le message (A-2-3)
     let mut laissees: Vec<String> = Vec::new();
     // Règles appliquées avant l'annulation : leurs valeurs sont celles posées par deR4Tizer, jamais « un tiers »
@@ -1443,7 +1523,7 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
     let mut tailles_illisibles: Vec<&str> = Vec::new();
     // Tailles de journal remises : relues après gpupdate (DL-4)
     let mut tailles_remises: Vec<TailleRemise> = Vec::new();
-    let mut audit_modifie = false;
+    let mut audit_touche = false;
     let mut n = 0;
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     // Règles dont une valeur d'origine n'a pas pu être remise : gardées dans la sauvegarde, et dites
@@ -1550,7 +1630,7 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
                         remise &= poser_audit(guid, avant);
                         audit_remis.push((guid.to_string(), nom, avant, r.id));
                     }
-                    audit_modifie = true;
+                    audit_touche = true;
                 }
                 ["journal", canal] => {
                     if valeur.as_deref() == Some("false") {
@@ -1624,10 +1704,25 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
     // Entrées de Registry.pol changées depuis par un tiers : gardées par modifier_pol, ni retirées ni remises (A-2-3)
     let gardees_pol: std::cell::RefCell<Vec<EntreePol>> = std::cell::RefCell::new(Vec::new());
     // Première étape déjà faite ci-dessus : une étape suivante en échec ne dit jamais « rien n'a été modifié » (S-D2)
+    // audit.csv d'un tiers : réécrit ; le nôtre : retiré, les réglages des règles encore appliquées étant relus, et tenus,
+    // à leur valeur effective d'avant ; absent : jamais créé (DL-1, DL-3)
+    let audit_modifie = audit_touche && audit_octets.is_some() && !de_nous;
+    let retirer_audit = audit_touche && de_nous;
+    let mut audit_gardes: Vec<(String, &str, Option<u32>)> = Vec::new();
+    if retirer_audit {
+        for (guid, _, _) in &audit_lu {
+            if let Some((_, nom)) = REGLES.iter().filter(|r| sauvegarde.regles.contains_key(r.id)).find_map(|r| audit_de(r, guid).map(|(nom, _)| (r, nom))) {
+                audit_gardes.push((guid.clone(), nom, gpo::audit_effectif(guid)));
+            }
+        }
+    }
     let mut etapes: Vec<Etape> = vec![("remise du registre, de l'audit et des journaux", Box::new(|| Ok(())))];
     etapes.push(("Registry.pol", Box::new(|| gpo::modifier_pol(&ajouts, &retraits, vide.pol).map(|g| *gardees_pol.borrow_mut() = g))));
     if audit_modifie {
         etapes.push(("audit.csv", Box::new(|| gpo::ecrire_audit(&audit))));
+    }
+    if let Some(o) = audit_octets.as_deref().filter(|_| retirer_audit) {
+        etapes.push(("retrait d'audit.csv écrit par deR4Tizer", Box::new(move || gpo::retirer_si_identique(&gpo::fichier_audit(), o))));
     }
     etapes.push(("gpt.ini", Box::new(|| gpo::marquer_gpt(audit_modifie, vide.gpt))));
     etapes.push(("mise à jour de la sauvegarde (sinon les règles annulées restent marquées appliquées)", Box::new(|| ecrire_sauvegarde(&sauvegarde))));
@@ -1677,10 +1772,17 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
             audit_echecs.push((commun::borner_texte(&format!("audit « {nom} » = {}", nom_audit(*v)), 200), *id));
         }
     }
+    // Règles encore appliquées dont le réglage venait d'audit.csv, retiré (DL-1)
+    let mut gardes_echecs: Vec<String> = Vec::new();
+    for (guid, nom, v) in &audit_gardes {
+        if !v.is_some_and(|v| audit_tenu(guid, v)) {
+            gardes_echecs.push(commun::borner_texte(&format!("audit « {nom} »"), 200));
+        }
+    }
     let pas_remises = remettre_valeurs(&valeurs_a_remettre);
     let tailles_non_rendues = rendre_tailles(&tailles_remises, &mut laissees);
     let laissees_txt = message_laissees(&laissees);
-    if echec_gpupdate.is_some() || !pas_remises.is_empty() || !tiers_echecs.is_empty() || !audit_echecs.is_empty() || !tailles_non_rendues.is_empty() {
+    if echec_gpupdate.is_some() || !pas_remises.is_empty() || !tiers_echecs.is_empty() || !audit_echecs.is_empty() || !tailles_non_rendues.is_empty() || !gardes_echecs.is_empty() {
         // Jamais perdue : la règle revient dans la sauvegarde (une nouvelle annulation la réessaie) et la valeur
         // d'origine est dite, pour une remise à la main au besoin (prérelecture de #220, D1)
         let mut ids: Vec<&str> = pas_remises.iter().map(|x| x.4).chain(tiers_echecs.iter().map(|x| x.1)).collect();
@@ -1712,6 +1814,9 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
         if !audit_echecs.is_empty() {
             let d: Vec<String> = audit_echecs.iter().map(|x| x.0.clone()).collect();
             quoi.push(format!("réglage d'audit d'origine non remis après la mise à jour des stratégies : {}", citer(&d)));
+        }
+        if !gardes_echecs.is_empty() {
+            quoi.push(format!("réglage d'audit d'une règle encore appliquée non vérifié après le retrait d'audit.csv : {}", citer(&gardes_echecs)));
         }
         // Règle de taille jamais gardée pour cela (R-3) : forcer_tailles reposerait sa taille au démarrage (DL-4)
         if !tailles_non_rendues.is_empty() {
