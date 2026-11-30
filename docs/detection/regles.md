@@ -128,7 +128,7 @@ sources analyse each creation (no window without analysis when the audit is swit
 rule raised for a PID and the same program within 30 s is not repeated by the other source. Limits: an audit
 switched off before a restart of the service is reported "non activé" (the state is kept only in memory); up to v4.4,
 a Windows whose `auditpol` is neither in English nor in French makes the audit read as "non activé" (WMI takes over; read
-as bits in the repository, in no released version, unit tests added, not run yet); a frozen read of the audit
+as bits in the repository, in no released version, tried in a VM on an English Windows only); a frozen read of the audit
 policy leaves the state at the last inventory (WMI analyses anyway); a late 4688 does not replace, in the tree of
 chains, a living process with the same PID; command lines capped at 1,024 characters in the tree, 300 in the
 published chains, 8,192 in the cache.
