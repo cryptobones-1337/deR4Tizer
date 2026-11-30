@@ -1995,7 +1995,7 @@ fn audit_r_1_audit_lu_en_bits_jamais_en_texte() {
         assert!(v.is_none() || v.is_some_and(|v| v <= 3), "{v:?}");
     }
     // Droits : appel direct, puis SeSecurityPrivilege sur ce fil seulement ; mémoire rendue
-    let n =include_str!("natif.rs");
+    let n = include_str!("natif.rs");
     let d = n.find("pub fn politique_audit(").expect("lecture en bits");
     let corps = &n[d..d + n[d..].find("\n/// Refus d'une pose d'audit").unwrap()];
     assert!(corps.contains("avec_privilege(\"SeSecurityPrivilege\"") && corps.contains("AuditFree("));

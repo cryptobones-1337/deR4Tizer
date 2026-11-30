@@ -31,7 +31,10 @@ cargo test --release
   the rebase; the baseline and GPO sources are the same. Second trial, whole state before, after the cancelling of every
   rule and after the uninstall, one pass for b6db020 and one for the signed v4.4, same results, defects present before
   this batch: six default audit subcategories set to 0 and not given back, `audit.csv` left, effective size of the
-  Security log not given back (1 GB instead of 20 MB). Windows maintenance had not ended at the start of the trials.
+  Security log not given back (1 GB instead of 20 MB). Two more trials of this build, one pass each: without deR4Tizer a
+  setting made by `auditpol` is kept after `gpupdate /force`, after the cancelling of every rule it is not, and it is
+  again once `audit.csv` is removed by hand; after the cancelling, the configured size of the Security log is back to
+  20 MB, the effective one is not, and `wevtutil` run again by hand gives it back. Windows maintenance had not ended at the start of the trials.
   Not tried: a crash or a power cut during a rewrite, a write failure on a real file, refusals at the cancelling and at
   the uninstall, `audit.csv` and `gpt.ini` emptied or with a copy, a failing `gpupdate` (S-D1), a third-party size policy
   (D-04), a restart, a Windows in another language.
