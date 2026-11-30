@@ -1175,7 +1175,7 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   read, was lost without a counter
   and counted as recorded; it is now counted, a line of the service log says so (1st, 10th, 100th…) and SAN-013 is
   raised at the first one. The file is opened again at the next event; after a cut write, the next event starts on its
-  own line. Unit tests added, not run yet (`siem_echec_d_ecriture_rendu`, `siem_non_ecrit_compte_et_san013`); the real
+  own line. Unit tests added, green in the build VM on 2026-11-30 (`siem_echec_d_ecriture_rendu`, `siem_non_ecrit_compte_et_san013`); the real
   lock during a restart has not been tried.
 - **SAN-013, service log** (audit of 2026-11-29, D-22): `journal.txt` is opened again for each line; a reader account
   that held it open without write sharing made every line disappear, without a trace. A line that cannot be written
@@ -1194,7 +1194,7 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   (copy of the file) may still hold it longer and raise SAN-013: to be tried in a VM. Same counter when the rotation
   is refused (`journal.txt` or one of its generations held) and `journal.txt` reaches 4 MB (D-7); once released, the
   pending rotation and that of `journal.txt` are both done before the next line. After a cut write (disk full), the
-  next line starts on its own line. Unit tests added, not run yet (`journal_lignes_non_ecrites_comptees`,
+  next line starts on its own line. Unit tests added, green in the build VM on 2026-11-30 (`journal_lignes_non_ecrites_comptees`,
   `journal_evenement_de_perte_sans_texte_et_limite`, `sante_journal_du_service_incomplet`, `journal_plafond_quand_la_rotation_echoue`,
   `journal_relache_au_plafond_ligne_suivante_ecrite`, `journal_violation_passagere_essayee`,
   `journal_ligne_coupee_puis_fin_de_ligne`); the write to the event log by the
