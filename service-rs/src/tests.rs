@@ -2345,7 +2345,7 @@ fn dls_1_provenance_d_audit_csv_enregistree() {
     assert_eq!(serde_json::from_str::<Sauvegarde>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
     // Câblage : la provenance, et elle seule, décide de la voie, du retrait, du fichier vide et de SAN-016
     let b = include_str!("baseline.rs");
-    assert_eq!(b.matches("audit_de_nous(").count(), 2, "définition et provenance_lue");
+    assert_eq!(b.matches(" audit_de_nous(").count(), 2, "définition et provenance_lue");
     let corps = |n: &str| { let d = b.find(n).unwrap(); &b[d..d + b[d..].find("\n}").unwrap()] };
     let lue = corps("fn provenance_lue(");
     assert!(lue.contains("gpo::serialiser_audit(audit).as_bytes()"), "forme exacte exigée, colonnes ignorées comprises");
@@ -2378,8 +2378,18 @@ fn dls_2_dls_3_dls_4_echecs_sans_regle_perdue_ni_fausse() {
     let n = corps("pub fn annuler(");
     let retrait = &n[n.find("retirer_audit_de_nous(o)").expect("retrait")..];
     let retrait = &retrait[..retrait.find("marquer_gpt").unwrap()];
-    assert!(retrait.contains("gpo::ecrire_audit(&audit)") && retrait.contains("repli"), "repli");
     assert!(n.contains("{laissees_txt}{repli_txt}"));
+    // DLS-12 : repli seulement si le fichier est encore celui lu ; changé : laissé, jamais réécrit. DLS-14 : jamais d'arrêt
+    let change = &retrait[retrait.find("Ok(Retrait::Change)").expect("changé")..];
+    assert!(!change[..change.find("Ok(Retrait::Tenu(").unwrap()].contains("ecrire_audit"));
+    assert!(retrait[retrait.find("Ok(Retrait::Tenu(").unwrap()..].contains("gpo::ecrire_audit(&audit)"));
+    assert!(!retrait.contains("return Err") && !retrait.contains("?;"), "l'annulation continue");
+    assert!(n.contains("if !retrait_echec.is_empty()"), "dite, et règles d'audit gardées pour réessayer");
+    // Règles encore appliquées tenues aussi quand une étape suivante échoue
+    let echec = &n[n.find("if let Err(e) = executer_etapes(&mut etapes) {").unwrap()..];
+    assert!(echec[..echec.find("return Err(e);").unwrap()].contains("in &audit_gardes {"));
+    // DLS-16 : provenance nouvelle gardée seulement si audit.csv a été écrit
+    assert!(a.contains("if audit_modifie && !ecrite.get() {"));
     // DLS-4 : sauvegarde entière (règles encore présentes, marque posée) écrite avant le retrait
     let avant = n.find("ecrire_sauvegarde(&avant)").expect("avant le retrait");
     assert!(avant < n.find("retirer_audit_de_nous(o)").unwrap());
@@ -2397,6 +2407,56 @@ fn dls_2_dls_3_dls_4_echecs_sans_regle_perdue_ni_fausse() {
     use crate::baseline::{suite_taille, LectureRegistre::Absente, SuiteTaille::*};
     assert_eq!(suite_taille(1_048_576, 10_000_000, Some(10_027_008), &Absente), Rendue, "arrondie au-dessus");
     assert_eq!(suite_taille(1_048_576, 10_000_000, Some(10_092_544), &Absente), Laisser, "un cran de plus : changée");
+}
+
+#[test]
+fn dls_12_issues_du_retrait_d_audit_csv() {
+    // Réaudit du lot DL, DLS-12 : changé depuis la lecture, absent et tenu ne se confondent pas
+    use crate::baseline::{retirer_audit_en, Retrait::*};
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = dossier_gpo_test("dls12");
+    let (f, c) = (d.join("audit.csv"), d.join("copie"));
+    std::fs::write(&f, b"change").unwrap();
+    assert_eq!(retirer_audit_en(&f, &c, b"lu"), Ok(Change));
+    assert_eq!(std::fs::read(&f).unwrap(), b"change", "laissé");
+    std::fs::write(&f, b"lu").unwrap();
+    {
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(1).open(&f).unwrap();
+        assert!(matches!(retirer_audit_en(&f, &c, b"lu"), Ok(Tenu(_))));
+    }
+    assert_eq!(std::fs::read(&f).unwrap(), b"lu", "tenu : intact");
+    // Retiré par un autre pendant les essais : retiré, jamais recréé
+    std::fs::remove_file(&f).unwrap();
+    assert_eq!(retirer_audit_en(&f, &c, b"lu"), Ok(Retire));
+    assert!(!f.exists());
+    std::fs::write(&f, b"lu").unwrap();
+    assert_eq!(retirer_audit_en(&f, &c, b"lu"), Ok(Retire));
+    assert!(!f.exists() && std::fs::read(&c).unwrap() == b"lu", "retiré, contenu copié");
+    // DLS-17 : copie impossible : rien n'est retiré
+    std::fs::write(&f, b"lu").unwrap();
+    assert!(retirer_audit_en(&f, &d.join("absent").join("copie"), b"lu").is_err() && f.exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn dls_13_dls_15_fichier_d_un_tiers_intact_et_notre_fichier_retire() {
+    use crate::baseline::{audit_a_reecrire, retrait_a_faire, ProvenanceAudit::*};
+    // DLS-13 : jamais écrit par nous : jamais modifié à l'annulation
+    assert!(!audit_a_reecrire(true, true, false, &JamaisEcrit));
+    assert!(audit_a_reecrire(true, true, false, &Tiers), "complété par nous : nos lignes en sortent");
+    assert!(audit_a_reecrire(true, true, false, &Notre("x".into())), "le nôtre, changé depuis");
+    assert!(!audit_a_reecrire(false, true, false, &Tiers) && !audit_a_reecrire(true, false, false, &Tiers) && !audit_a_reecrire(true, true, true, &Tiers));
+    // DLS-15 : notre fichier sort avec la dernière règle d'audit, même si l'opération n'en touche aucune
+    assert!(retrait_a_faire(true, true, true) && retrait_a_faire(true, false, false));
+    assert!(!retrait_a_faire(true, false, true), "règles d'audit encore appliquées, pas touchées");
+    assert!(!retrait_a_faire(false, true, true) && !retrait_a_faire(false, false, false));
+    let b = include_str!("baseline.rs");
+    let d = b.find("pub fn annuler(").unwrap();
+    let n = &b[d..d + b[d..].find("\npub fn ").unwrap()];
+    let branche = &n[n.find("[\"audit\", guid, _] => {").unwrap()..n.find("[\"journal\", canal] => {").unwrap()];
+    let cite = branche.find("if intouchable && audit_lu.iter().any(").expect("sous-catégorie du fichier d'un tiers");
+    assert!(cite < branche.find("annuler_ligne_audit(").unwrap() && branche[cite..].find("continue;").unwrap() < branche[cite..].find("poser_audit").unwrap(), "citée, effectif laissé");
+    assert!(n[..400].contains("ProvenanceAudit::Notre(_)"), "notre fichier resté : l'opération n'est pas « rien à annuler »");
 }
 
 #[test]
@@ -2454,7 +2514,7 @@ fn dl_3_audit_pose_par_auditpol_sans_audit_csv() {
         assert!(c.find("retirer_audit_de_nous(o)").unwrap() < c.find("gpo::marquer_gpt(audit_modifie, vide.gpt)").unwrap());
     }
     let n = corps("pub fn annuler(");
-    assert!(n.contains("let audit_modifie = audit_touche && audit_octets.is_some() && !de_nous;"), "jamais créé à l'annulation");
+    assert!(n.contains("let audit_modifie = audit_a_reecrire(audit_touche, audit_octets.is_some(), de_nous, &sauvegarde.audit_csv);"), "jamais créé à l'annulation");
     assert!(n.find("est_notre(").unwrap() < n.find("sauvegarde.regles.remove(r.id)").unwrap(), "décidé avec toute la sauvegarde");
     assert!(n.contains("for (guid, nom, v) in &audit_gardes {"), "règles encore appliquées tenues après le retrait");
 }

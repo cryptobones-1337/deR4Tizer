@@ -1043,6 +1043,26 @@ fn provenance_lue(sauvegarde: &Sauvegarde, audit: &gpo::AuditCsv, octets: Option
     fixer_provenance(&sauvegarde.audit_csv, octets, reconnu, applique)
 }
 
+/// Issue du retrait (amorce)
+#[derive(Debug, PartialEq)]
+pub enum Retrait {
+    Retire,
+    Change,
+    Tenu(String),
+}
+
+pub fn retirer_audit_en(_chemin: &std::path::Path, _copie: &std::path::Path, _o: &[u8]) -> Result<Retrait, String> {
+    Ok(Retrait::Retire)
+}
+
+pub fn audit_a_reecrire(_touche: bool, present: bool, de_nous: bool, _provenance: &ProvenanceAudit) -> bool {
+    present && !de_nous
+}
+
+pub fn retrait_a_faire(_de_nous: bool, _touche: bool, _reste_une_regle_d_audit: bool) -> bool {
+    false
+}
+
 /// Copie du contenu dans les données protégées, puis retrait, essayé trois fois (fichier tenu un instant par un autre)
 fn retirer_audit_de_nous(o: &[u8]) -> Result<(), String> {
     commun::ecrire_fichier(commun::dossier().join(r"sauvegardes\audit.csv.retire"), o).map_err(|e| format!("copie d'audit.csv non écrite ({e}) : fichier inchangé"))?;
