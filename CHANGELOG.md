@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Security baseline: before a local Group Policy file is rewritten in place, its original is copied next to it, and put
+  back if the write fails; a leftover copy that differs, or a file found empty although deR4Tizer wrote it, makes
+  applying and cancelling refuse before any write (D-17). Cancelling leaves an audit setting, or a size of the Security
+  log, changed since by a third party (D-18). The audit policy is read as bits, no longer in the translated text of
+  `auditpol`. Tried once in a VM with an unsigned build: 12 checks passed, 1 failed (signed v4.4: 8 and 5). Not fixed, in
+  v4.4 too: the "logging" profile sets six default audit subcategories of Windows to 0 and never gives them back,
+  `audit.csv` and `Registry.pol` stay after the uninstall and the effective size of the Security log stays at 1 GB
+  after the cancelling; the failed check: a third-party audit setting kept by the cancelling is set to 0 by the next
+  `gpupdate /force`. (#345)
+- Service log and mini-SIEM: a rotation of `journal.txt` refused because a file is held open replaces no generation by
+  a newer one, and the file stops at 4 MB (D-7); a line that cannot be written is counted, said by the next line, by
+  SAN-013 and by the Windows Application log (count and reason, never the text) (D-22); an event whose file of the day
+  cannot be opened or written is counted and reported by SAN-013 (D-21); the common masking tables are read once per
+  word, same masking (D-23). The lock itself is not prevented, and a lock that makes the open wait (oplock) is not
+  covered. Tried once in a VM with an unsigned build, for the service log (D-7, D-22): 10 checks passed out of 10
+  (signed v4.4: 4). (#344)
+- Process chains (CHA-001): an unreadable process list no longer ends every process of the chains (D-14), and a chain
+  keeps one identity and one incident entity from its first alert, while its head is kept (D-15). Unit tests only, not
+  yet tried with an installed service. (#343)
 - Exposure: a public address on a network adapter without a default gateway (Hyper-V internal or private switch) no
   longer makes the PC "exposed to the Internet" (RES-004 and the exposure badge); the diagnostic and the interface
   say "on an adapter with a default gateway". Not counted either: an adapter with only partial routes (OpenVPN
