@@ -438,7 +438,7 @@ impl Moniteur {
                         // Le service applique lui-même le profil « journalisation » (demandé par l'utilisateur),
                         // une fois au démarrage, s'il n'est pas conforme
                         if premier && !console && !p.baseline_commande_recue.load(Ordering::Acquire) && baseline::gestion().is_none() && b.regles.iter().any(|r| r.profil == "journalisation" && r.etat == "non conforme") {
-                            let r = baseline::appliquer(&baseline::selection("journalisation"));
+                            let r = baseline::appliquer(&baseline::selection("journalisation"), true);
                             commun::journal(&format!("baseline « journalisation » : {}", r.unwrap_or_else(|e| format!("échec : {e}"))));
                             premier = false;
                             p.baseline_occupee.store(false, Ordering::Release);
@@ -1914,7 +1914,7 @@ En-tête : Authorization: Bearer {j}"))
                 std::thread::spawn(move || {
                     let regles = baseline::selection(&cible);
                     let resultat = match operation.as_str() {
-                        "appliquer" => baseline::appliquer(&regles),
+                        "appliquer" => baseline::appliquer(&regles, false),
                         "annuler" => baseline::annuler(&regles),
                         _ => Ok("Conformité réévaluée.".into()),
                     };
