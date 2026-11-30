@@ -1079,12 +1079,59 @@ pub enum SuiteTaille {
     NonRendue(String),
 }
 
-pub fn message_tailles(_t: &[String]) -> String {
-    String::new()
+/// Décision pure (DL-4) : taille relue après gpupdate. Relancée seulement si c'est encore celle de la règle et qu'aucune
+/// stratégie d'un tiers ne demande plus que la taille voulue ; changée par un tiers : laissée ; illisible : jamais rendue
+pub fn suite_taille(cible_ko: u32, voulue: u64, relue: Option<u64>, strategie: &LectureRegistre) -> SuiteTaille {
+    let Some(relue) = relue else { return SuiteTaille::NonRendue("taille illisible".into()) };
+    if relue == voulue {
+        return SuiteTaille::Rendue;
+    }
+    let ko = match strategie {
+        LectureRegistre::Absente => None,
+        LectureRegistre::Illisible(_) => return SuiteTaille::NonRendue("stratégie de taille illisible".into()),
+        LectureRegistre::Valeur(v) => match v.trim().parse::<u64>() {
+            Ok(n) => Some(n),
+            Err(_) => return SuiteTaille::NonRendue("stratégie de taille non comprise".into()),
+        },
+    };
+    if relue != cible_ko as u64 * 1024 || ko.is_some_and(|k| k != cible_ko as u64 && k.saturating_mul(1024) > voulue) {
+        return SuiteTaille::Laisser;
+    }
+    SuiteTaille::Relancer
 }
 
-pub fn suite_taille(_cible_ko: u32, _voulue: u64, _relue: Option<u64>, _strategie: &LectureRegistre) -> SuiteTaille {
-    SuiteTaille::Rendue
+/// Décision pure (DL-4) : texte des tailles de journal non rendues
+pub fn message_tailles(non_rendues: &[String]) -> String {
+    format!("taille effective d'origine non rendue (Windows relit la taille au redémarrage : à vérifier ensuite) : {}", citer(non_rendues))
+}
+
+/// Taille à rendre : clé de stratégie, canal, cible de la règle (Ko), taille voulue, règle
+type TailleRemise<'a> = (&'a str, String, u32, u64, &'a str);
+
+/// DL-4 : wevtutil lancé pendant que la stratégie s'applique encore change la taille configurée, pas la taille effective ;
+/// relue après gpupdate, remise une fois au besoin et relue. Rend les tailles non rendues
+fn rendre_tailles(remises: &[TailleRemise], laissees: &mut Vec<String>) -> Vec<String> {
+    let mut non_rendues = Vec::new();
+    for (cle, canal, cible_ko, voulue, id) in remises {
+        let pourquoi = match suite_taille(*cible_ko, *voulue, lire_taille_journal(canal), &lire_registre_etat(cle, "MaxSize")) {
+            SuiteTaille::Rendue => continue,
+            SuiteTaille::Laisser => {
+                laissees.push(commun::borner_texte(&format!("{id} : taille du journal « {canal} » changée pendant l'annulation"), 200));
+                continue;
+            }
+            SuiteTaille::NonRendue(p) => p,
+            SuiteTaille::Relancer => {
+                let _ = std::process::Command::new(gpo::outil_systeme("wevtutil.exe")).args(["sl", canal, &format!("/ms:{voulue}")]).output();
+                match lire_taille_journal(canal) {
+                    Some(t) if t == *voulue => continue,
+                    Some(t) => format!("{t} octets"),
+                    None => "taille illisible".into(),
+                }
+            }
+        };
+        non_rendues.push(commun::borner_texte(&format!("{canal} : {pourquoi}, origine {voulue} octets"), 200));
+    }
+    non_rendues
 }
 
 /// Décision pure (D-04) : stratégie de taille d'un tiers (Ko) : celle du registre laissée en place, et celle de
@@ -1380,6 +1427,8 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
     // Origines inutilisables de la sauvegarde (S-D7), journaux dont la stratégie de taille est illisible (D-04)
     let mut origines: Vec<String> = Vec::new();
     let mut tailles_illisibles: Vec<&str> = Vec::new();
+    // Tailles de journal remises : relues après gpupdate (DL-4)
+    let mut tailles_remises: Vec<TailleRemise> = Vec::new();
     let mut audit_modifie = false;
     let mut n = 0;
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
@@ -1526,6 +1575,7 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
                     };
                     remise &= std::process::Command::new(gpo::outil_systeme("wevtutil.exe")).args(["sl", canal, &format!("/ms:{t}")]).output()
                         .map(|o| o.status.success()).unwrap_or(false);
+                    tailles_remises.push((cle_taille, canal.to_string(), ko, t, r.id));
                 }
                 _ => {}
             }
@@ -1613,9 +1663,10 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
             audit_echecs.push((commun::borner_texte(&format!("audit « {nom} » = {}", nom_audit(*v)), 200), *id));
         }
     }
-    let laissees_txt = message_laissees(&laissees);
     let pas_remises = remettre_valeurs(&valeurs_a_remettre);
-    if echec_gpupdate.is_some() || !pas_remises.is_empty() || !tiers_echecs.is_empty() || !audit_echecs.is_empty() {
+    let tailles_non_rendues = rendre_tailles(&tailles_remises, &mut laissees);
+    let laissees_txt = message_laissees(&laissees);
+    if echec_gpupdate.is_some() || !pas_remises.is_empty() || !tiers_echecs.is_empty() || !audit_echecs.is_empty() || !tailles_non_rendues.is_empty() {
         // Jamais perdue : la règle revient dans la sauvegarde (une nouvelle annulation la réessaie) et la valeur
         // d'origine est dite, pour une remise à la main au besoin (prérelecture de #220, D1)
         let mut ids: Vec<&str> = pas_remises.iter().map(|x| x.4).chain(tiers_echecs.iter().map(|x| x.1)).collect();
@@ -1647,6 +1698,10 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
         if !audit_echecs.is_empty() {
             let d: Vec<String> = audit_echecs.iter().map(|x| x.0.clone()).collect();
             quoi.push(format!("réglage d'audit d'origine non remis après la mise à jour des stratégies : {}", citer(&d)));
+        }
+        // Règle de taille jamais gardée pour cela (R-3) : forcer_tailles reposerait sa taille au démarrage (DL-4)
+        if !tailles_non_rendues.is_empty() {
+            quoi.push(message_tailles(&tailles_non_rendues));
         }
         if !detail.is_empty() {
             quoi.push(format!("valeur d'origine non remise après la mise à jour des stratégies : {}", detail.join(", ")));
