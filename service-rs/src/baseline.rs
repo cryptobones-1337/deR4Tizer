@@ -992,6 +992,10 @@ pub fn audit_par_auditpol(present: bool, de_nous: bool) -> bool {
     !present || de_nous
 }
 
+pub fn retrait_permis(de_nous: bool, _automatique: bool) -> bool {
+    de_nous
+}
+
 /// audit.csv absent de la copie d'origine de la GPO ; copie absente, illisible ou pas un dossier : faux (doute)
 fn audit_absent_de_la_copie(dossier: &std::path::Path) -> bool {
     std::fs::symlink_metadata(dossier).map(|m| m.file_type().is_dir()).unwrap_or(false) && matches!(gpo::lire_ou_absent(&dossier.join("audit.csv")), Ok(None))

@@ -2372,6 +2372,24 @@ fn dl_3_audit_pose_par_auditpol_sans_audit_csv() {
 }
 
 #[test]
+fn dl_1_aucun_retrait_par_l_application_automatique() {
+    // Accord du 2026-11-30 : audit.csv n'est retiré qu'à une application ou une annulation demandée, jamais par
+    // l'application automatique du démarrage
+    use crate::baseline::retrait_permis;
+    assert!(retrait_permis(true, false));
+    assert!(!retrait_permis(true, true), "automatique");
+    assert!(!retrait_permis(false, false) && !retrait_permis(false, true), "d'un tiers");
+    let m = include_str!("moniteur.rs");
+    assert_eq!(m.matches("baseline::appliquer(&baseline::selection(\"journalisation\"), true)").count(), 1, "démarrage : automatique");
+    assert_eq!(m.matches("baseline::appliquer(&regles, false)").count(), 1, "interface : demandée");
+    assert_eq!(m.matches("baseline::appliquer(").count(), 2);
+    let b = include_str!("baseline.rs");
+    let d = b.find("pub fn appliquer(").unwrap();
+    let corps = &b[d..d + b[d..].find("\npub fn ").unwrap()];
+    assert!(corps.contains("let de_nous = retrait_permis("), "décidé une seule fois, pour la voie et pour le retrait");
+}
+
+#[test]
 fn dl_4_taille_du_journal_relue_apres_gpupdate() {
     // DL-4 (essai VM du 2026-11-30) : wevtutil passé pendant que la stratégie s'applique encore laisse la taille effective
     // à celle de la règle : elle est relue après gpupdate, remise au besoin, et jamais dite rendue sans relecture
