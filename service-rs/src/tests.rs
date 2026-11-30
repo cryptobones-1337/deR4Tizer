@@ -8177,7 +8177,9 @@ fn phase3_branchements_des_collectes() {
     // Sysmon lu sans événement 1 (sa configuration l'exclut) : mesuré en VM le 2026-11-30, 0 détection sur 5. L'audit et WMI
     // restent donc à l'écoute : aucune sortie entre l'abonnement à Sysmon et leur démarrage
     let sysmon = &p[p.find("Collecte::Sysmon, move |xml|").unwrap()..];
-    let sysmon = &sysmon[..sysmon.find("self.demarrer_audit();").unwrap()];
+    let sysmon = &sysmon[..sysmon.find(r#"con.raw_notification"#).unwrap()];
+    assert!(sysmon.contains("        if journaux_windows {\n            self.demarrer_audit();".replace('\n', if p.contains("\r\n") { "\r\n" } else { "\n" }).as_str()), "audit démarré sans autre condition");
+    let sysmon = &sysmon[..sysmon.find("COMLibrary::without_security").unwrap()];
     assert!(!sysmon.contains("return"), "Sysmon lu : ni audit ni WMI");
     assert!(!p.contains("inutile : Sysmon est lu"), "aucune source coupée par Sysmon");
     assert!(p.contains("collectes::partielle(Collecte::WmiProcessus,"), "WMI partielle non notée");

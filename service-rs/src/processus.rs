@@ -80,6 +80,12 @@ impl InfoProcessus {
         self.ligne_masquee = Some(copie.into());
     }
 
+    #[cfg(test)]
+    pub(crate) fn vieilli_test(mut self, age: Duration) -> InfoProcessus {
+        self.vu = Instant::now().checked_sub(age).expect("horloge");
+        self
+    }
+
     /// Même processus, avec le nom d'origine du fichier que Sysmon aurait lu
     pub(crate) fn avec_nom_origine(mut self, nom: &str) -> InfoProcessus {
         self.nom_origine = Some(nom.into());
@@ -395,7 +401,7 @@ const DUREE_SIGNALE: Duration = Duration::from_secs(30);
 /// WMI et 4688 d'une même création). Vrai si ce PID a levé la même règle pour le même programme depuis moins de 30 s ;
 /// sinon la création est notée. Une règle plus forte vue par l'autre source (ligne de commande du 4688 absente de la
 /// trace WMI) alerte quand même. Table bornée : pleine, l'alerte part sans être notée (jamais de silence)
-pub(crate) fn deja_signale(vus: &mut HashMap<(u32, String, String), Instant>, pid: u32, image: &str, regle: &str, maintenant: Instant) -> bool {
+pub(crate) fn deja_signale(vus: &mut HashMap<(u32, String, String), Instant>, pid: u32, image: &str, regle: &str, _fort: bool, maintenant: Instant) -> bool {
     vus.retain(|_, t| maintenant.saturating_duration_since(*t) < DUREE_SIGNALE);
     let cle = (pid, nom_fichier_min(image), regle.to_string());
     if vus.contains_key(&cle) {
@@ -1003,7 +1009,7 @@ impl Processus {
 
     pub(crate) fn analyser(&self, pid: u32, p: &InfoProcessus) {
         if let Some(a) = alerte_processus(pid, p) {
-            if deja_signale(&mut self.signales.lock().unwrap(), pid, &p.image, &a.regle, Instant::now()) {
+            if deja_signale(&mut self.signales.lock().unwrap(), pid, &p.image, &a.regle, a.niveau == "Critique", Instant::now()) {
                 return;
             }
             self.detections.lock().unwrap().push(a);
