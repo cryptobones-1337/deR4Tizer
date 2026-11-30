@@ -1048,12 +1048,26 @@ pub fn fichier_a_nous_reste(sauvegarde: &Sauvegarde) -> bool {
     matches!(sauvegarde.audit_csv, ProvenanceAudit::Notre(_)) && !sauvegarde.regles.values().flatten().any(|(m, _)| m.starts_with("audit|"))
 }
 
-pub fn clore_provenance(provenance: &ProvenanceAudit, _octets: Option<&[u8]>, _reste: bool) -> ProvenanceAudit {
-    provenance.clone()
+/// Décision pure (DLS-23) : plus aucune règle d'audit appliquée (`reste` faux) et le fichier n'est plus le nôtre : absent,
+/// ou changé depuis, donc celui d'un tiers ; sinon chaque annulation le chercherait encore
+pub fn clore_provenance(provenance: &ProvenanceAudit, octets: Option<&[u8]>, reste: bool) -> ProvenanceAudit {
+    match (provenance, octets) {
+        (ProvenanceAudit::Notre(_), None) if !reste => ProvenanceAudit::JamaisEcrit,
+        (ProvenanceAudit::Notre(_), Some(_)) if !reste && !est_notre(provenance, octets) => ProvenanceAudit::Tiers,
+        _ => provenance.clone(),
+    }
 }
 
-pub fn message_audit_seul(_provenance: &ProvenanceAudit, _present: bool) -> String {
-    "audit.csv écrit par deR4Tizer retiré.".into()
+/// Texte pur (DLS-23), annulation sans règle : « retiré » seulement s'il l'a été ; `present` : lu avant l'annulation ;
+/// encore le nôtre (repli) : dit par le texte du repli
+pub fn message_audit_seul(provenance: &ProvenanceAudit, present: bool) -> String {
+    match provenance {
+        ProvenanceAudit::JamaisEcrit if present => "audit.csv écrit par deR4Tizer retiré.",
+        ProvenanceAudit::JamaisEcrit => "audit.csv écrit par deR4Tizer déjà absent : rien à retirer.",
+        ProvenanceAudit::Notre(_) => "Aucune règle à annuler.",
+        _ => "audit.csv changé hors de deR4Tizer : laissé en place.",
+    }
+    .into()
 }
 
 /// Issue du retrait d'audit.csv (DLS-12) : absent (retiré), changé depuis sa lecture, ou encore celui lu mais pas retirable
@@ -1945,6 +1959,7 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
             }
         }
     }
+    sauvegarde.audit_csv = clore_provenance(&sauvegarde.audit_csv, audit_octets.as_deref(), reste);
     let provenance = std::cell::RefCell::new(sauvegarde.audit_csv.clone());
     let repli = std::cell::RefCell::new(String::new());
     let retrait_non_fait = std::cell::RefCell::new(String::new());
@@ -2088,7 +2103,7 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
             quoi.push(format!("réglage d'audit d'origine non remis après la mise à jour des stratégies : {}", citer(&d)));
         }
         if !retrait_echec.is_empty() {
-            quoi.push(format!("audit.csv écrit par deR4Tizer laissé en place, la prochaine mise à jour des stratégies repose ses réglages ({retrait_echec})"));
+            quoi.push(format!("audit.csv laissé en place ({retrait_echec}) : s'il contient encore des réglages de deR4Tizer, la prochaine mise à jour des stratégies les repose"));
         }
         if !gardes_echecs.is_empty() {
             quoi.push(format!("réglage d'audit d'une règle encore appliquée non vérifié après le retrait d'audit.csv : {}", citer(&gardes_echecs)));
@@ -2114,7 +2129,7 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
         return Err(e);
     }
     if n == 0 {
-        return Ok(format!("audit.csv écrit par deR4Tizer retiré.{laissees_txt}{repli_txt}"));
+        return Ok(format!("{}{laissees_txt}{repli_txt}", message_audit_seul(&sauvegarde.audit_csv, audit_octets.is_some())));
     }
     Ok(format!("{n} règle(s) annulée(s) : valeurs d'origine restaurées.{laissees_txt}{repli_txt}"))
 }
