@@ -333,6 +333,10 @@ pub(crate) fn nom_origine_connu(cache: Option<&InfoProcessus>, image: &str) -> O
     cache.filter(|i| meme_programme(&i.image, image) && i.vu.elapsed() < Duration::from_secs(120)).and_then(|i| i.nom_origine.clone())
 }
 
+pub(crate) fn garder_entree(_cache: Option<&InfoProcessus>, _lue: &InfoProcessus) -> bool {
+    false
+}
+
 /// Une création vue par Sysmon compte comme récente pendant dix minutes
 const SYSMON_RECENT: Duration = Duration::from_secs(600);
 
@@ -405,7 +409,7 @@ const DUREE_SIGNALE: Duration = Duration::from_secs(30);
 pub(crate) fn deja_signale(vus: &mut HashMap<(u32, String, String), Instant>, pid: u32, image: &str, regle: &str, fort: bool, maintenant: Instant) -> bool {
     vus.retain(|_, t| maintenant.saturating_duration_since(*t) < DUREE_SIGNALE);
     let cle = (pid, nom_fichier_min(image), regle.to_string());
-    // Alerte critique : notée à part, jamais absorbée par une alerte moins forte de la même règle (SYS-7)
+    // Alerte critique : notée à part, jamais absorbée par une alerte moins forte de la même règle
     let cle_forte = (pid, cle.1.clone(), format!("{regle} critique"));
     if vus.contains_key(if fort { &cle_forte } else { &cle }) {
         return true;
@@ -809,7 +813,7 @@ impl Processus {
     /// lu, l'audit (4688) et WMI analysent tous chaque création, doublons fusionnés : Sysmon peut être lisible sans livrer
     /// de création (configuration sans événement 1 : 0 détection sur 5 en VM le 2026-11-30)
     pub fn demarrer(&self, journaux_windows: bool, sur_dns: impl Fn(&str, &str) + Send + 'static) {
-        // Sysmon illisible maintenant : WMI à la place (abonner suivrait le journal quand même, sans source entre-temps)
+        // Sysmon illisible maintenant : l'audit et WMI seuls (abonner suivrait le journal quand même, sans source entre-temps)
         if evenements::journal_actif(JOURNAL_SYSMON) == Some(true) && evenements::lisible(JOURNAL_SYSMON) {
             let moi = self.clone();
             if !evenements::abonner(JOURNAL_SYSMON, "*[System[(EventID=1 or EventID=22)]]", Collecte::Sysmon, move |xml| moi.traiter_sysmon(&xml, &sur_dns)) {

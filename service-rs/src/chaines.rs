@@ -702,7 +702,8 @@ impl Arbre {
                     alertee: None,
                 });
                 // Processus encore inconnu de l'arbre : les signaux posés depuis sa création (Sysmon, lu avant le 4688) sont
-                // les siens ; ceux d'avant, ceux d'un ancien processus de ce PID (SYS-1)
+                // les siens ; ceux d'avant, ceux d'un ancien processus de ce PID.
+                // PID encore dans l'arbre : indécidable, tout est effacé (limite : le signal du nouveau processus aussi)
                 match heure.filter(|_| inconnu) {
                     Some(h) => {
                         let f = commun::filetime(SystemTime::now());
@@ -717,6 +718,12 @@ impl Arbre {
                 self.marquer(pid, &crate::natif::dossier_windows());
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn signal_test(&self, pid: u32) -> (i32, Vec<String>, String) {
+        let x = &self.signaux[&pid][0];
+        (x.score, x.techniques.clone(), x.code.clone())
     }
 
     #[cfg(test)]

@@ -1144,7 +1144,44 @@ fn sysmon_et_audit_fusionnes_source_dite_seulement_si_vue() {
     assert!(nom_origine_connu(Some(&connu), r"C:\t\autre.exe").is_none() && nom_origine_connu(None, r"C:\t\x.exe").is_none());
 }
 
-/// SYS-1 : Sysmon signale avant que l'arbre connaisse le processus, puis son 4688 arrive : le signal est gardé ; un signal
+/// Prérelecture Sysmon : même raison vue deux fois (PRC-003 Alerte par le 4688, puis Critique par le nom d'origine de
+/// Sysmon) : la chaîne garde le score le plus fort et son code, et les techniques des deux ; l'inverse n'affaiblit rien
+#[test]
+fn chaine_meme_raison_garde_le_plus_fort() {
+    for fort_avant in [false, true] {
+        let mut a = crate::chaines::Arbre::default();
+        let faible = (5, vec!["T1105".to_string()], "PRC-003#certutil");
+        let fort = (10, vec!["T1003.001".to_string()], "PRC-003#comsvcs");
+        for (s, t, c) in if fort_avant { [fort, faible] } else { [faible, fort] } {
+            a.signaler_code(910, s, "même raison", &t, c);
+        }
+        assert_eq!(a.signaux_test(910), 1, "une seule raison");
+        let (score, techniques, code) = a.signal_test(910);
+        assert_eq!((score, code.as_str()), (10, "PRC-003#comsvcs"), "fort avant : {fort_avant}");
+        assert!(techniques.contains(&"T1105".to_string()) && techniques.contains(&"T1003.001".to_string()) && techniques.len() == 2);
+    }
+}
+
+/// Prérelecture Sysmon : une lecture WMI plus pauvre (processus en train de finir) ou relue dans la mémoire du processus ne
+/// remplace pas l'entrée récente du même programme lue par Sysmon ou le 4688 ; un autre programme la remplace toujours
+#[test]
+fn cache_wmi_ne_remplace_pas_une_entree_recente() {
+    use crate::processus::{garder_entree, InfoProcessus};
+    let connu = || InfoProcessus::pour_test(r"C:\t\x.exe", Some("x.exe -vrai"), None);
+    let wmi = |image: &str, ligne: Option<&str>| InfoProcessus::pour_test(image, ligne, None);
+    assert!(garder_entree(Some(&connu()), &wmi("", None)), "lecture vide");
+    assert!(garder_entree(Some(&connu()), &wmi(r"c:\T\X.exe", Some("x.exe -faux"))), "même programme");
+    assert!(!garder_entree(Some(&connu()), &wmi(r"C:\t\autre.exe", Some("autre"))), "autre programme : remplacée");
+    assert!(!garder_entree(Some(&connu().vieilli_test(std::time::Duration::from_secs(121))), &wmi("", None)), "plus de 120 s");
+    let sans_ligne = InfoProcessus::pour_test(r"C:\t\x.exe", None, None);
+    assert!(!garder_entree(Some(&sans_ligne), &wmi(r"C:\t\x.exe", Some("x.exe -l"))), "entrée sans ligne : complétée");
+    assert!(!garder_entree(None, &wmi("", None)));
+    let c = include_str!("processus.rs");
+    let i = &c[c.find("fn interroger(").unwrap()..];
+    assert!(i[..i.find("\n    }").unwrap()].contains("garder_entree("), "câblage");
+}
+
+/// Prérelecture Sysmon, n° 1 : Sysmon signale avant que l'arbre connaisse le processus, puis son 4688 arrive : le signal est gardé ; un signal
 /// d'avant la création (ancien processus de ce PID) est effacé, comme celui d'une entrée remplacée (T-1)
 #[test]
 fn sysmon_signal_garde_quand_le_4688_arrive_apres() {
@@ -1162,9 +1199,9 @@ fn sysmon_signal_garde_quand_le_4688_arrive_apres() {
     a.creation_a(902, Some(100), r"C:\W\powershell.exe", None, None);
     assert_eq!(a.signaux_test(902), 0, "heure inconnue : effacé, comme avant");
     a.creation_a(903, Some(100), r"C:\W\cmd.exe", None, nes(60));
-    a.signaler(903, 5, "ancien");
+    a.signaler(903, 5, "de l'ancien ou du nouveau : indécidable");
     a.creation_a(903, Some(100), r"C:\W\notepad.exe", None, nes(1));
-    assert_eq!(a.signaux_test(903), 0, "PID réutilisé : effacé");
+    assert_eq!(a.signaux_test(903), 0, "PID réutilisé, encore dans l'arbre : effacé (limite : le signal du nouveau aussi)");
 }
 
 /// Prérelecture de #244 : la boucle WMI analyse chaque création, sans filtre selon l'état de l'audit (D1) ; ce test
@@ -1241,7 +1278,7 @@ fn attack_lot1_une_alerte_par_creation_et_cache_wmi() {
     assert!(!deja_signale(&mut vus, 50, r"C:\x\cmd.exe", "PRC-002", false, t + Duration::from_secs(6)), "PID réutilisé par un autre programme");
     // Prérelecture de #244, D2 : même PID, même programme, création nouvelle deux minutes plus tard : elle alerte
     assert!(!deja_signale(&mut vus, 50, "powershell.exe", "PRC-002", false, t + Duration::from_secs(120)), "création nouvelle sous le même PID");
-    // SYS-7 : alerte plus forte de la même règle (nom d'origine vu par Sysmon seulement) : jamais absorbée ; l'inverse l'est
+    // Prérelecture Sysmon, n° 7 : alerte plus forte de la même règle (nom d'origine vu par Sysmon seulement) : jamais absorbée ; l'inverse l'est
     let mut vus = std::collections::HashMap::new();
     assert!(!deja_signale(&mut vus, 60, r"C:\x\certutil.exe", "PRC-003", false, t));
     assert!(!deja_signale(&mut vus, 60, r"C:\x\certutil.exe", "PRC-003", true, t), "Critique après Alerte");
