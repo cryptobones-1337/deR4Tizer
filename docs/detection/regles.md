@@ -677,7 +677,7 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   list (read for root candidates), from 4688 events or from connections; unreadable path: not a root
   (cautious direction, the chain continues), walk-up capped at 32 parents.
 - **Fixed false negatives and duplicates** (audit of 2026-11-29, done by Claude, D-14 and D-15; on main after v4.4; unit
-  tests added, not run yet; to be tried in a VM). D-14: an unreadable process list was taken for "no process", which
+  tests added, run in the build VM on 2026-11-30: red without the fix, green with it; to be tried in a VM). D-14: an unreadable process list was taken for "no process", which
   ended every process and erased the signals of all of them at the next list; an empty list now ends nobody
   (`Arbre::maj_avec`; test `d14_liste_illisible_ne_termine_personne`). D-15: the identity and the incident entity of a
   chain are fixed at its first alert, on its head process, while this head is kept (one hour after it ended, or until
