@@ -1814,6 +1814,8 @@ fn audit_a_2_3_annulation_respecte_un_durcissement_tiers() {
     assert_eq!(decision_annulation(&posees(&["2"]), Some("0"), None), Decision::Laisser, "effacée par un tiers");
     assert_eq!(decision_annulation(&posees(&["2"]), None, Some("2")), Decision::Supprimer);
     assert_eq!(message_laissees(&[]), "");
+    // Cas « fichier d'un tiers » et « stratégie d'un tiers » compris : aucune comparaison de valeur n'y est faite
+    assert!(!message_laissees(&["r".to_string()]).contains("ni d'origine"));
     let m = message_laissees(&(0..7).map(|i| format!("r{i}")).collect::<Vec<_>>());
     assert!(m.contains("r4") && !m.contains("r5") && m.contains("et 2 autre(s)"), "{m}");
     // Câblage : décision prise avant toute écriture du registre, entrée retirée avec sa valeur posée, entrées gardées
@@ -2465,7 +2467,7 @@ fn dls_13_dls_15_fichier_d_un_tiers_intact_et_notre_fichier_retire() {
     let branche = &n[n.find("[\"audit\", guid, _] => {").unwrap()..n.find("[\"journal\", canal] => {").unwrap()];
     let cite = branche.find("if intouchable && audit_lu.iter().any(").expect("sous-catégorie du fichier d'un tiers");
     assert!(cite < branche.find("annuler_ligne_audit(").unwrap() && branche[cite..].find("continue;").unwrap() < branche[cite..].find("poser_audit").unwrap(), "citée, effectif laissé");
-    assert!(n[..400].contains("fichier_a_nous_reste(&sauvegarde)"), "notre fichier resté : l'opération n'est pas « rien à annuler »");
+    assert!(n[..n.find("provenance_lue(").unwrap()].contains("fichier_a_nous_reste(&sauvegarde)"), "notre fichier resté : l'opération n'est pas « rien à annuler »");
     // DLS-21 : seulement si plus aucune règle d'audit n'est appliquée
     use crate::baseline::{fichier_a_nous_reste, Sauvegarde};
     let s = |p, m: &str| Sauvegarde { audit_csv: p, regles: std::collections::HashMap::from([("r".to_string(), vec![(m.to_string(), Some("0".to_string()))])]), ..Default::default() };
@@ -2484,6 +2486,15 @@ fn dls_13_dls_15_fichier_d_un_tiers_intact_et_notre_fichier_retire() {
     assert!(!message_audit_seul(&JamaisEcrit, false).contains("retiré") && message_audit_seul(&JamaisEcrit, false).contains("absent"));
     assert!(!message_audit_seul(&Tiers, true).contains("retiré") && message_audit_seul(&Tiers, true).contains("laissé"));
     assert!(!message_audit_seul(&notre, true).contains("retiré"), "repli : encore en place");
+    // Notre fichier resté sans règle à garder : une nouvelle annulation le retirerait, jamais « rien à réessayer »
+    use crate::baseline::{a_demarquer, suite_annulation};
+    assert!(suite_annulation(&["r1", "r2"], true).contains("r1, r2 gardée(s)"));
+    assert!(suite_annulation(&[], true).contains("nouvelle annulation") && !suite_annulation(&[], true).contains("aucune"));
+    assert_eq!(suite_annulation(&[], false), "aucune règle à réessayer");
+    // DLS-2 : règle nouvelle, réglage resté à l'origine : plus marquée ; déjà appliquée, posée ou illisible : gardée
+    assert!(a_demarquer(false, Some(0), 1, Some(0)));
+    assert!(!a_demarquer(true, Some(0), 1, Some(0)) && !a_demarquer(false, Some(0), 1, Some(1)) && !a_demarquer(false, Some(0), 1, None));
+    assert!(!a_demarquer(false, Some(1), 1, Some(1)) && !a_demarquer(false, None, 1, None), "origine égale à la règle, ou inconnue");
     assert!(n.contains("clore_provenance(") && n.contains("message_audit_seul("));
     // DLS-24 : aucune promesse sur le contenu d'un fichier changé pendant l'annulation
     assert!(n.contains("s'il contient encore des réglages de deR4Tizer"));
@@ -2584,6 +2595,9 @@ fn dl_3_sous_categories_coupees_signalees_jamais_remises() {
     let a = s.observer_audit(&["Logoff", "Account Lockout"]).expect("constat");
     assert_eq!(a.regle, crate::regles::SAN_016);
     assert!(a.raisons.contains("Logoff") && a.raisons.contains("auditpol"), "{}", a.raisons);
+    // Fichier encore en place : chaque mise à jour des stratégies les remet à 0, il se retire avant auditpol
+    let (retrait, remise) = (a.raisons.find("annulez ou appliquez une règle d'audit").expect("retrait d'audit.csv"), a.raisons.find("auditpol").unwrap());
+    assert!(a.raisons.contains("remet à 0") && retrait < remise, "{}", a.raisons);
     assert!(s.observer_audit(&["Logoff", "Account Lockout"]).is_none(), "une fois par démarrage");
     assert!(s.observer_audit(&["Logoff"]).is_none(), "moins : rien de nouveau");
     assert!(s.observer_audit(&["Logoff", "System Integrity"]).is_some(), "une de plus");
@@ -2627,7 +2641,7 @@ fn dl_4_taille_du_journal_relue_apres_gpupdate() {
     let gp = corps.find("let echec_gpupdate = gpo::gpupdate().err();").unwrap();
     let fin = corps.find("if echec_gpupdate.is_some() || !pas_remises.is_empty()").unwrap();
     assert!(corps[gp..fin].contains("rendre_tailles(&tailles_remises, &mut laissees)"), "relue après gpupdate");
-    assert!(corps[fin..fin + 300].contains("!tailles_non_rendues.is_empty()"), "jamais « restaurées »");
+    assert!(corps[fin..].lines().next().unwrap().contains("!tailles_non_rendues.is_empty()"), "jamais « restaurées »");
     assert!(corps[fin..].contains("quoi.push(message_tailles(&tailles_non_rendues))"), "dite");
     assert!(!corps.contains("ids.extend(tailles"), "jamais gardée");
     let r = &b[b.find("fn rendre_tailles(").expect("relecture")..];

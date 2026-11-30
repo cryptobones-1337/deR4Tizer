@@ -1119,11 +1119,24 @@ fn retirer_audit_de_nous(o: &[u8]) -> Result<Retrait, String> {
     retirer_audit_en(&gpo::fichier_audit(), &commun::dossier().join(r"sauvegardes\audit.csv.retire"), o)
 }
 
+/// Décision pure (DLS-2) : règle nouvelle (`deja` faux) dont le réglage est resté celui d'origine
+pub fn a_demarquer(deja: bool, origine: Option<u32>, pose: u32, effectif: Option<u32>) -> bool {
+    !deja && origine.is_some_and(|o| o != pose) && effectif == origine
+}
+
+/// Texte pur : ce qu'il reste à réessayer après une annulation incomplète
+pub fn suite_annulation(ids: &[&str], _fichier_reste: bool) -> String {
+    if ids.is_empty() {
+        return "aucune règle à réessayer".into();
+    }
+    format!("règle(s) {} gardée(s) dans la sauvegarde, marquée(s) appliquée(s) : à réessayer", ids.join(", "))
+}
+
 /// Règles nouvelles dont le réglage d'audit est resté celui d'origine : plus marquées appliquées (DLS-2)
 fn demarquer(sauvegarde: &mut Sauvegarde, poses: &[(String, &str, u32, &str)], deja: &[String]) {
     for (guid, _, v, id) in poses {
         let origine = sauvegarde.regles.get(*id).and_then(|l| l.iter().find(|(m, _)| m.starts_with("audit|"))).and_then(|(_, o)| origine_audit(o.as_deref()));
-        if !deja.iter().any(|x| x == id) && origine.is_some_and(|o| o != *v) && gpo::audit_effectif(guid) == origine {
+        if a_demarquer(deja.iter().any(|x| x == id), origine, *v, gpo::audit_effectif(guid)) {
             sauvegarde.regles.remove(*id);
         }
     }
@@ -2085,8 +2098,7 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
             }
         }
         let gardee = match ecrire_sauvegarde(&sauvegarde) {
-            Ok(()) if ids.is_empty() => "aucune règle à réessayer".to_string(),
-            Ok(()) => format!("règle(s) {} gardée(s) dans la sauvegarde, marquée(s) appliquée(s) : à réessayer", ids.join(", ")),
+            Ok(()) => suite_annulation(&ids, fichier_a_nous_reste(&sauvegarde)),
             Err(e) => format!("sauvegarde non mise à jour ({e})"),
         };
         // Valeur d'origine dite pour une remise à la main, chemin de profil masqué (audit de #220, S220-04)
