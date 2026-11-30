@@ -277,8 +277,8 @@ Known, by design. Be aware before relying on it:
   finding (SAN-013) says so, as it does for dropped events and, on main after v4.4, for events whose file cannot be opened or written. The
   service log keeps 5 previous files of 2 MB. An account allowed to read it can still silence it: the lines written while
   it holds `journal.txt` open without write sharing are lost, and, when it holds one of the files so that the rotation is
-  refused, those written once `journal.txt` reaches 4 MB. The same account can hold the SIEM file of the day. On main
-  after v4.4, SAN-013 says so, and the Windows event log (Application) receives a running count of the lines of the
+  refused, v4.4 loses previous files or grows without bound, while on main after v4.4 the lines written once
+  `journal.txt` reaches 4 MB are lost. The same account can hold the SIEM file of the day. On main after v4.4, SAN-013 says so, and the Windows event log (Application) receives a running count of the lines of the
   service log, possibly behind, and the reason, not their text (a hint, not a proof: any account can write such an
   event; unit tests only, green in the build VM on 2026-11-30, nothing tried with an installed service). A lock that
   makes the open wait (oplock) is not covered: the threads that write a line can wait for it. No
