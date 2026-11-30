@@ -2267,6 +2267,46 @@ fn audit_d_18_taille_de_journal_jamais_reduite_sous_celle_d_un_tiers() {
 }
 
 #[test]
+fn dl_4_taille_du_journal_relue_apres_gpupdate() {
+    // DL-4 (essai VM du 2026-11-30) : wevtutil passé pendant que la stratégie s'applique encore laisse la taille effective
+    // à celle de la règle : elle est relue après gpupdate, remise au besoin, et jamais dite rendue sans relecture
+    use crate::baseline::{message_tailles, suite_taille, LectureRegistre::*, SuiteTaille::*};
+    const CIBLE: u32 = 1_048_576;
+    const MO: u64 = 1024 * 1024;
+    let s = |relue: Option<u64>, st: &crate::baseline::LectureRegistre| suite_taille(CIBLE, 20 * MO, relue, st);
+    assert_eq!(s(Some(1024 * MO), &Absente), Relancer, "taille de la règle encore effective");
+    assert_eq!(s(Some(20 * MO), &Absente), Rendue);
+    assert!(matches!(s(None, &Absente), NonRendue(_)), "illisible : jamais rendue");
+    assert!(matches!(s(Some(1024 * MO), &Illisible("x".into())), NonRendue(_)), "stratégie illisible : rien n'est touché");
+    assert_eq!(s(Some(20 * MO), &Illisible("x".into())), Rendue, "déjà rendue");
+    // D-18, D-04 : jamais sous la taille d'un tiers, posée pendant l'annulation comprise
+    assert_eq!(s(Some(512 * MO), &Absente), Laisser, "changée par un tiers");
+    assert_eq!(s(Some(4096 * MO), &Absente), Laisser, "agrandie par un tiers");
+    assert_eq!(s(Some(1024 * MO), &Valeur("524288".into())), Laisser, "stratégie d'un tiers plus grande que l'origine");
+    assert_eq!(s(Some(1024 * MO), &Valeur("10240".into())), Relancer, "stratégie d'un tiers plus petite");
+    assert_eq!(s(Some(1024 * MO), &Valeur(CIBLE.to_string())), Relancer, "stratégie de la règle pas encore retirée : essayée, puis relue");
+    assert_eq!(s(Some(1024 * MO), &Valeur(u64::MAX.to_string())), Laisser, "aucun débordement");
+    assert!(matches!(s(Some(1024 * MO), &Valeur("abc".into())), NonRendue(_)), "stratégie non comprise");
+    assert_eq!(suite_taille(CIBLE, 1024 * MO, Some(1024 * MO), &Absente), Rendue, "origine égale à la règle");
+    let m = message_tailles(&["Security : 1 octet".to_string()]);
+    assert!(m.contains("Security : 1 octet") && m.contains("redémarrage"), "{m}");
+    // Câblage : après gpupdate, avant la fin ; la règle n'est jamais gardée (forcer_tailles la reposerait au démarrage)
+    let b = include_str!("baseline.rs");
+    let d = b.find("pub fn annuler(").unwrap();
+    let corps = &b[d..d + b[d..].find("\npub fn ").unwrap()];
+    let gp = corps.find("let echec_gpupdate = gpo::gpupdate().err();").unwrap();
+    let fin = corps.find("if echec_gpupdate.is_some() || !pas_remises.is_empty()").unwrap();
+    assert!(corps[gp..fin].contains("rendre_tailles(&tailles_remises, &mut laissees)"), "relue après gpupdate");
+    assert!(corps[fin..fin + 300].contains("!tailles_non_rendues.is_empty()"), "jamais « restaurées »");
+    assert!(corps[fin..].contains("quoi.push(message_tailles(&tailles_non_rendues))"), "dite");
+    assert!(!corps.contains("ids.extend(tailles"), "jamais gardée");
+    let r = &b[b.find("fn rendre_tailles(").expect("relecture")..];
+    let r = &r[..r.find("\n}").unwrap()];
+    let lance = r.find("wevtutil.exe").unwrap();
+    assert!(r.find("suite_taille(").unwrap() < lance && r[lance..].contains("lire_taille_journal(canal)"), "décidée, relancée, relue");
+}
+
+#[test]
 fn audit_a_2_1_outils_systeme_par_chemin_complet() {
     // Audit du 2026-11-23, A-2-1 (gpo.rs et baseline.rs) : plus aucun programme lancé par son nom nu, qui serait
     // d'abord cherché dans le dossier de l'exécutable puis dans le PATH
