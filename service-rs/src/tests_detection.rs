@@ -1135,6 +1135,8 @@ fn sysmon_et_audit_fusionnes_source_dite_seulement_si_vue() {
     let c = include_str!("processus.rs");
     let i = &c[c.find("fn interroger(").unwrap()..];
     assert!(i[..i.find("\n    }").unwrap()].contains("nom_origine_connu("), "nom d'origine gardé");
+    // La lecture WMI remplace toujours l'entrée : un PID réutilisé par le même programme ne garde pas la ligne de l'ancien (T-2)
+    assert!(!i[..i.find("\n    }").unwrap()].contains("if "), "entrée du cache remplacée sans condition");
     let i = &c[c.find("pub(crate) fn traiter_4688").unwrap()..];
     assert!(i[..i.find("pub fn source_publiee").unwrap()].contains("nom_origine_connu("), "nom d'origine gardé après l'analyse du 4688");
     let connu = InfoProcessus::pour_test(r"C:\t\x.exe", None, None).avec_nom_origine("PowerShell.EXE");
@@ -1160,25 +1162,6 @@ fn chaine_meme_raison_garde_le_plus_fort() {
         assert_eq!((score, code.as_str()), (10, "PRC-003#comsvcs"), "fort avant : {fort_avant}");
         assert!(techniques.contains(&"T1105".to_string()) && techniques.contains(&"T1003.001".to_string()) && techniques.len() == 2);
     }
-}
-
-/// Prérelecture Sysmon : une lecture WMI plus pauvre (processus en train de finir) ou relue dans la mémoire du processus ne
-/// remplace pas l'entrée récente du même programme lue par Sysmon ou le 4688 ; un autre programme la remplace toujours
-#[test]
-fn cache_wmi_ne_remplace_pas_une_entree_recente() {
-    use crate::processus::{garder_entree, InfoProcessus};
-    let connu = || InfoProcessus::pour_test(r"C:\t\x.exe", Some("x.exe -vrai"), None);
-    let wmi = |image: &str, ligne: Option<&str>| InfoProcessus::pour_test(image, ligne, None);
-    assert!(garder_entree(Some(&connu()), &wmi("", None)), "lecture vide");
-    assert!(garder_entree(Some(&connu()), &wmi(r"c:\T\X.exe", Some("x.exe -faux"))), "même programme");
-    assert!(!garder_entree(Some(&connu()), &wmi(r"C:\t\autre.exe", Some("autre"))), "autre programme : remplacée");
-    assert!(!garder_entree(Some(&connu().vieilli_test(std::time::Duration::from_secs(121))), &wmi("", None)), "plus de 120 s");
-    let sans_ligne = InfoProcessus::pour_test(r"C:\t\x.exe", None, None);
-    assert!(!garder_entree(Some(&sans_ligne), &wmi(r"C:\t\x.exe", Some("x.exe -l"))), "entrée sans ligne : complétée");
-    assert!(!garder_entree(None, &wmi("", None)));
-    let c = include_str!("processus.rs");
-    let i = &c[c.find("fn interroger(").unwrap()..];
-    assert!(i[..i.find("\n    }").unwrap()].contains("garder_entree("), "câblage");
 }
 
 /// Prérelecture Sysmon, n° 1 : Sysmon signale avant que l'arbre connaisse le processus, puis son 4688 arrive : le signal est gardé ; un signal
