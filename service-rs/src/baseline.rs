@@ -1738,10 +1738,17 @@ pub fn forcer_tailles() {
     }
 }
 
-pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
+/// Décision pure : compte rendu d'un retour aux réglages d'origine non fait ou incomplet à la désinstallation. Le message
+/// est écrit pour l'interface (« gardée dans la sauvegarde, à réessayer ») : ce qui n'est plus vrai est dit en tête
+pub fn compte_rendu_desinstallation(message: &str) -> String {
+    message.to_string()
+}
+
+/// Rend aussi vrai si rien n'est resté en place de ce que deR4Tizer a écrit (audit.csv réécrit faute de retrait : faux)
+pub fn annuler(regles: &[&Regle]) -> Result<(String, bool), String> {
     let mut sauvegarde = lire_sauvegarde()?;
     if !regles.iter().any(|r| sauvegarde.regles.contains_key(r.id)) && !fichier_a_nous_reste(&sauvegarde) {
-        return Ok("Aucune de ces règles n'a été appliquée par deR4Tizer : rien à annuler.".into());
+        return Ok(("Aucune de ces règles n'a été appliquée par deR4Tizer : rien à annuler.".into(), true));
     }
     // Notre audit.csv resté après un retrait refusé : à retirer, même sans règle à annuler (DLS-15)
     let mut retraits = Vec::new();
@@ -2144,9 +2151,9 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
         return Err(e);
     }
     if n == 0 {
-        return Ok(format!("{}{laissees_txt}{repli_txt}", message_audit_seul(&sauvegarde.audit_csv, audit_octets.is_some())));
+        return Ok((format!("{}{laissees_txt}{repli_txt}", message_audit_seul(&sauvegarde.audit_csv, audit_octets.is_some())), true));
     }
-    Ok(format!("{n} règle(s) annulée(s) : valeurs d'origine restaurées.{laissees_txt}{repli_txt}"))
+    Ok((format!("{n} règle(s) annulée(s) : valeurs d'origine restaurées.{laissees_txt}{repli_txt}"), true))
 }
 
 /// Réglage d'audit relu ; posé de nouveau au besoin, puis relu

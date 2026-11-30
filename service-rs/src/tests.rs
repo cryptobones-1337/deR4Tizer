@@ -11954,8 +11954,22 @@ fn pare_feu_muet_alerte_et_nettoyage_a_echeance() {
     // ensuite) ; l'action du MSI ignore le code de retour et la sortie
     let i = principal.find("\"--annuler-baseline\"").unwrap();
     let bloc = &principal[i..i + principal[i..].find("return;").unwrap()];
-    assert!(bloc.contains("natif::journal_evenements(&texte, true);") && bloc.contains("natif::compte_rendu_systeme(\"deR4Tizer-desinstallation\", &texte);"), "F7 : échec de l'annulation dit");
-    assert!(bloc.find("Err(e) =>").unwrap() < bloc.find("compte_rendu_systeme").unwrap(), "seulement en échec");
+    assert!(bloc.contains("baseline::annuler(&toutes)") && bloc.contains("Err(e) => (e, false)"), "échec et retour incomplet");
+    let dit = &bloc[bloc.find("if !complet {").expect("seulement si le retour n'est pas complet")..];
+    assert!(dit.contains("let texte = baseline::compte_rendu_desinstallation(&texte);") && dit.contains("natif::journal_evenements(&texte, true);")
+        && dit.contains("natif::compte_rendu_systeme(\"deR4Tizer-desinstallation\", &texte);"), "F7 : dit hors du dossier de données");
+    assert!(!bloc[..bloc.find("if !complet {").unwrap()].contains("compte_rendu_systeme"), "retour complet : aucun compte rendu");
+    // audit.csv laissé en place, ses lignes remises à l'origine : annulation acceptée, mais pas complète (relecture, R-2)
+    let b = include_str!("baseline.rs").replace("\r\n", "\n");
+    let c = &b[b.find("pub fn annuler(regles").unwrap()..];
+    let c = &c[..c.find("\n}\n").unwrap()];
+    assert!(c.contains("let complet = repli_txt.is_empty();") && c.matches(", complet))").count() == 2, "repli d'audit.csv : jamais « complet »");
+    // Texte (R-1, R-4) : en tête, la sauvegarde supprimée ensuite ; une ligne, secrets masqués, borné
+    let x = crate::baseline::compte_rendu_desinstallation(&format!("règle gardée dans la sauvegarde\r\nhttps://compte:motdepasse@hote/ {}", "é".repeat(9000)));
+    let (tete, reste) = x.split_once("Détail : ").expect("détail après l'explication");
+    assert!(tete.contains("GARDER_DONNEES=1") && tete.contains("supprimée ensuite") && tete.contains("à remettre à la main"));
+    assert!(reste.contains("règle gardée dans la sauvegarde") && !x.contains("motdepasse") && !x.contains('\n') && !x.contains('\r'));
+    assert!(x.chars().count() < 5000);
 }
 
 /// Relecture de #125, R1 : un PowerShell de règles en cours est arrêté par son PID, et lui seul est compté
