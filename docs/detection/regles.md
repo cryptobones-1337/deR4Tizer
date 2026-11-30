@@ -184,6 +184,9 @@ experimental modules.
   not counted (PR 3.3b: it followed the state of the log at startup and could trigger wrongly); a switched-off DNS log
   is re-enabled, or, if it cannot be, recorded as unavailable (PR 3.3c, D4), and the clue drops 90 s later; without a command
   line (WMI), the corresponding clue is missing.
+- **Line breaks** (PR #@@PR@@, unit tests added, not run yet): the clue `ligne-commande` follows the patterns of PRC-002 to
+  PRC-005, so a command on several lines that was not suspicious can now give it (3 points) and change the behaviour code:
+  an exception set on the old fingerprint of that connection no longer applies. Details and limits: PRC-002.
 - **Command line read** (finding T-2 of 2026-11-23, fixed, tested in the lab, to be tried in a VM): the one from the process
   information cache only if the entry describes the program that holds the connection (identical full
   path, case ignored), otherwise a WMI query of the living process, kept under the same check. Before, an
@@ -473,11 +476,28 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   not expand the short name). The file name is used here to detect, never to trust. The line of a parent (cmd) is read as before: a line that names
   the interpreter still raises its own alert in addition to that of the child, and both still count in the chain
   (CHA-001 unchanged).
+- **Fixed false negative, line breaks** (PR #@@PR@@, unit tests added, not run yet, not tried in a VM): a line feed in the
+  command line, between the interpreter and the pattern or inside the pattern (`iex (<line feed> irm …)`), hid the pattern,
+  because `.` stops there; a carriage return alone and the other blanks did not. When the line is that of PowerShell
+  (image of the process, original name given by Sysmon, or first word of the line), the interpreter may now be any number
+  of lines before the pattern, and the middle of a pattern (`-w h … http`, `iex … $`, `irm … https`) may cross at most
+  three line breaks, a run of empty lines counting as one (not the whole script: two words far apart in a long script are
+  not a pattern). The line of another program (bash, git, cmd) whose first word is not PowerShell is read as before. Tests:
+  `prc_saut_de_ligne_dans_la_commande`, `prc_saut_de_ligne_negatif`, `prc_002_milieu_du_motif_borne`,
+  `prc_002_plusieurs_lignes_empreinte_et_indice_res_002`. Effects on an existing installation: more PowerShell scripts given
+  on several lines alert; the fingerprint (rule and behaviour code) of such a line changes when a pattern is seen beyond
+  the line break (`obscurci` becomes `obscurci,telecharge`, or a rule of higher rank is carried), so an exception or a
+  learned behaviour set on the old fingerprint no longer applies (cautious direction, to be set again); a connection of
+  that PowerShell gains the clue `ligne-commande` of RES-002 (3 points, the threshold), which also changes its fingerprint.
+  The fingerprint of a line without a line break does not change.
 - **Known false negatives**: renamed copy of powershell.exe without Sysmon: the 4688 and WMI events do not carry the
   original name, and the service does not read the version resource of launched programs (it would have to open it at each
   process creation, while it may already be gone); the interpreter is then only searched for by its name in the
-  line, as it is in the command of an autostart entry (a short name is not resolved there). A line break between the
-  interpreter and the pattern in the command line still hides the pattern (not fixed). An obfuscation by
+  line, as it is in the command of an autostart entry (a short name is not resolved there). A line break still hides
+  the pattern: beyond three line breaks in the middle of a pattern (a pattern written on four lines is seen, on five it is not); when PowerShell is only named inside the line of
+  another program (its own process is read by its image); in an autostart entry, or in the line read for a connection
+  (RES-002, read without the image), whose first word is not PowerShell (another first word, or a path with blanks and
+  without quotes); in a base64 payload cut by a blank or a line break (fewer than 40 characters in one piece). An obfuscation by
   concatenation (`&('i'+'ex')`) will always escape the patterns: only the script block
   log (4104), enabled by the baseline and read by no rule (A-7-4), would see it.
 
@@ -510,6 +530,8 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   on a DLL dropped in `Temp` or `ProgramData`. False positives measured in a VM (`mesure` scenario, 22 min of synthetic activity: programs launched, files written, local
   connections): none, a figure that underestimates them: the VM has no Sysmon (command lines of short-lived processes lost by WMI),
   and the activity launches no interpreter, no LOLBin tool and no Office.
+- **Line breaks** (PR #@@PR@@, unit tests added, not run yet): certutil `-f … http` and comsvcs are read across line breaks on
+  the line of certutil or rundll32 itself; a command at the head of an interpreter still stops at the line break.
 - **Tests**: `prc_003_positif` (`certutil -urlcache … http`, `mshta vbscript:`), `prc_003_negatif` (`certutil -store`,
   `rundll32 shell32.dll,Control_RunDLL`, msiexec of a local package or one on a share, regsvr32 of an installed DLL,
   `certutil -verifyctl` without an address, comsvcs.dll without MiniDump), `prc_003_formes_elargies` (A-7-7: each added
@@ -540,6 +562,9 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
 - **Expected false positives**: web developers, automated test tools. False positives measured in a VM (`mesure` scenario, 22 min of synthetic activity: programs launched, files written, local
   connections): none, a figure that underestimates them: the VM has no Sysmon (command lines of short-lived processes lost by WMI),
   and the activity launches no interpreter, no LOLBin tool and no Office.
+- **Line breaks** (PR #@@PR@@, unit tests added, not run yet): read across line breaks when the image of the process (or the
+  first word, for an autostart entry) is one of these browsers. Known false negative, unchanged: a browser launched with
+  a first word that does not name its program (chosen by the caller of CreateProcess) is not seen, on one line or several.
 - **Tests**: `prc_004_positif` (Chrome with `--remote-debugging-port`), `prc_004_negatif` (WebView2 in debugging mode;
   normal Chrome; A-7-9: Firefox in debugging mode, `browser.exe` outside the Yandex folder, normal Vivaldi),
   `prc_004_navigateurs_chromium` (Vivaldi, Opera, Yandex, Arc, Chromium in debugging mode); existing:
@@ -552,7 +577,8 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   `bcdedit … bootstatuspolicy ignoreallfailures`, `wmic shadowcopy delete`, `diskshadow … delete shadows`;
   `Win32_ShadowCopy` deleted by `Remove-WmiObject`, `Remove-CimInstance`, their aliases `rwmi` and `rcim` at the head of a
   command, `.Delete()`, `% Delete` or `ForEach-Object Delete` on the PowerShell line;
-  text `delete shadows` passed to diskshadow launched after `|` or `&` on the cmd or PowerShell line).
+  text `delete shadows` passed to diskshadow launched after `|` or `&` on the cmd or PowerShell line, on several lines for
+  PowerShell and pwsh only).
 - **What is seen** (finding T-2 of 2026-11-23, fixed, tested in the lab, to be tried in a VM): each pattern is tied to the
   launched program: vssadmin.exe, wbadmin.exe, bcdedit.exe, wmic.exe, diskshadow.exe, recognised by the file name of
   the image or, with Sysmon, by the original name of the file (OriginalFileName, mechanism of PRC-002 reused); the forms
@@ -600,6 +626,13 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
 - **Fixed false negative** (finding D-16, unit tests green in CI, PR #340, to be tried in a VM): `gcim Win32_ShadowCopy | rcim`,
   `gwmi Win32_ShadowCopy | rwmi`, `… | % Delete`, `… | ForEach-Object -MemberName Delete`, and a line break between the
   class and the deletion (aliases not checked on a machine).
+- **Fixed false negative, line breaks** (PR #@@PR@@, unit tests added, not run yet): `vssadmin resize` on its own line, and
+  text passed to diskshadow on several lines by PowerShell or pwsh (string or here-string); never for cmd, where an `echo
+  delete shadows` followed on another line by a diskshadow would have raised a Critical alert; a line that starts with `#`
+  is not read as such a text. The WMI and CIM forms already crossed line breaks (D-16). Test:
+  `prc_005_diskshadow_plusieurs_lignes_powershell_seulement`. Possible false positive, Critical: the words in a comment at
+  the end of a line, in a comment on the first line of the command, or in any displayed text, followed further down by a
+  diskshadow after `|` or `&`. Still missed: diskshadow launched after `;` or at the head of a line.
 - **Known false negatives**: PowerShell forms where the deletion comes before the class name
   (`Remove-CimInstance -Query "… Win32_ShadowCopy"`), the class name or the command is built or escaped (concatenation, backtick),
   another alias is defined; also `CimCmdlets\rcim` (name of the module), `% -Confirm:$false Delete` (another parameter
