@@ -249,7 +249,7 @@ pub struct CauseSansCollecte {
 /// Télémétrie dont dépend chaque règle du registre (docs/detection/regles.md, « Télémétrie »). Vide : aucune collecte
 /// externe suivie (contrôles du service lui-même, empreinte du fichier hosts, adresses des cartes, registre).
 pub fn besoins(regle: &str) -> &'static [&'static [Collecte]] {
-    // Sysmon, sinon l'audit des créations de processus (4688), sinon WMI (partiel par nature)
+    // Couverture : Sysmon, sinon l'audit des créations (4688), sinon WMI (partiel par nature) ; les trois sont écoutés
     const PROCESSUS_CREES: &[Collecte] = &[Sysmon, AuditProcessus, WmiProcessus];
     const DNS: &[Collecte] = &[JournalDns, Sysmon];
     const SECURITE_OU_SYSTEME: &[Collecte] = &[JournalSecurite, JournalSysteme];
