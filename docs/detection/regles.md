@@ -63,6 +63,9 @@ undetected cases:
 - audit policy changed (logons not audited: COR-R1, R2, R3, R9 remain covered);
 - Sysmon configured without event 22 (it still covers DNS-001), or Sysmon service stopped while its log
   remains readable;
+- Sysmon configured without event 1: up to v4.4 the process rules are silent (0 detections out of 5 in a VM, 2026-11-30);
+  in the repository, in no released version, the 4688 and WMI are listened to as well (5 out of 5), but if the audit is off,
+  only WMI remains while PRC-001 to PRC-005 are published as covered;
 - threat lists loaded from an old local copy (the age is not tracked);
 - `JournalSecurite` recorded by three readers (SIEM, file access 4663, process creations 4688): a single one failing is not visible, the others
   continuing to read the same log;
@@ -115,24 +118,27 @@ Reading a followed log:
 - after a skip or a rotation, the collection remains "Partielle" for one hour ("N numéro(s) d'événement perdu(s)").
 
 A log that is unreadable at startup is followed anyway: its thread retries every 2 s and following starts from the
-first successful read (events written in the meantime are not read again). Sysmon unreadable at startup: the audit
-of process creations (4688) takes over, otherwise WMI.
-Process creations without Sysmon (ATT&CK coverage, batch 1): rules PRC-001 to PRC-005 and the chains read the
+first successful read (events written in the meantime are not read again). Sysmon installed after the start of the
+service is read only after the next start.
+Process creations (ATT&CK coverage, batch 1; up to v4.4, only when Sysmon is not read): rules PRC-001 to PRC-005 and the chains read the
 4688 events of the Security log, which carry the program, its command line and its parent even for a
 process that has already ended. Collection `AuditProcessus`, read again every 5 min, and earlier (at most once per minute) when a 4688 arrives while the audit is recorded as inactive, which happens just after installation, when the baseline enables the audit: "Active" (audit active, command line
 configured and seen); "Partielle" (command line absent: PRC-001 reads the 4688, PRC-002 to PRC-005 take the command
 line from WMI); "Desactivee" (audit never enabled: the baseline is not applied, like Sysmon absent);
 "Indisponible" (audit switched off after having been active, unreadable setting, unreadable Security log). In the last three
-cases, the fallback to WMI is stated in the reason, and a managed machine (baseline read-only) is named. Both
-sources analyse each creation (no window without analysis when the audit is switched off or the log blocked); the same
-rule raised for a PID and the same program within 30 s is not repeated by the other source. Limits: an audit
+cases, the fallback to WMI is stated in the reason (also when Sysmon is read), and a managed machine (baseline read-only) is named. Sysmon,
+the 4688 and WMI analyse each creation (no window without analysis when one of them is silent); the same
+rule raised for a PID and the same program within 30 s is not repeated by another source, unless it is Critical and the
+first one was not. The source shown is Sysmon only if an event 1 came less than 10 minutes ago. Limits: a program that
+Sysmon alone recognises (renamed copy) may raise two different rules; the cost of the two other sources next to Sysmon is
+one WMI query per creation, not measured under load; an audit
 switched off before a restart of the service is reported "non activé" (the state is kept only in memory); up to v4.4,
 a Windows whose `auditpol` is neither in English nor in French makes the audit read as "non activé" (WMI takes over; read
 as bits in the repository, in no released version, tried in a VM on an English Windows only); a frozen read of the audit
 policy leaves the state at the last inventory (WMI analyses anyway); a late 4688 does not replace, in the tree of
 chains, a living process with the same PID; command lines capped at 1,024 characters in the tree, 300 in the
 published chains, 8,192 in the cache.
-"Partielle" (WMI without Sysmon or active audit): short-lived processes may be missed, PRC-001 to PRC-005 are published
+"Partielle" (WMI): short-lived processes may be missed, PRC-001 to PRC-005 are published
 as degraded.
 
 Domains: `RES` connections, `DNS`, `PRC` processes, `CHA` process chains, `PER` persistence, `DEF` Defender,
@@ -398,7 +404,7 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   the code of a .NET assembly), `msxsl` (XSL stylesheet that carries a script): none has any reason to be launched by
   a document. `conhost` is not retained: Windows creates it for every console, an Office add-in that opens one
   would give a Critical false positive, and the child of a `conhost --headless` is still seen by the other rules.
-- **Telemetry**: process creation with the parent (Sysmon 1, otherwise event 4688 of the Security log, otherwise WMI).
+- **Telemetry**: process creation with the parent (Sysmon 1, event 4688 of the Security log, WMI).
 - **If it is missing**: without Sysmon or process creation audit, WMI feed stopped: the source remains displayed as "WMI"
   and the rule stays silent.
 - **Level**: Critical (strong signal, never softened by learning).
@@ -421,8 +427,8 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
 - **Code**: `processus.rs` (expression "PowerShell obscurci ou qui télécharge du code", `MOTIFS_PRC002`,
   `ligne_pour_motifs`).
 - **Rationale**: long `-EncodedCommand`, `DownloadString`, `IEX` from an address: typical code loading.
-- **Telemetry**: command line and image of the process (Sysmon 1, otherwise event 4688 with its command line, otherwise
-  WMI as long as the process is alive).
+- **Telemetry**: command line and image of the process (Sysmon 1, event 4688 with its command line, WMI as long as the
+  process is alive).
 - **If it is missing**: without Sysmon or a 4688 carrying the command line, process ended before the WMI read: command
   line absent, the rule stays silent.
 - **Level**: Alert.

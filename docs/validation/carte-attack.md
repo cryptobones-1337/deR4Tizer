@@ -223,6 +223,8 @@ changes as a result: only a campaign report does that. S-10 replayed without Sys
   WMI after the fact (`processus.rs`). A short process ends before the query: the detection becomes random
   (S-10, 2026-11-16: without Sysmon, non-deterministic).
 - Plugging these rules into the 4688 would make the "Partial (Sysmon)" rows reliable without Sysmon.
+- Note of 2026-11-30: lot 1 left one case, Sysmon read without event 1, where the 4688 were not listened to (0 out of 5 in
+  a VM, 5 out of 5 once fixed, in no released version; outside the campaign, no status changed).
 
 **2. The ATT&CK technique is assigned through French keywords in the text of the alert.** (fixed by lot 2, #246)
 - `mitre.rs` looks for words ("leurre", "chaîne d'attaque", "pare-feu") in the reasons; the first

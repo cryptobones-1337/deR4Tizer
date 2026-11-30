@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Process rules: a Sysmon that does not record process creations no longer silences them. Up to v4.4, as soon as the log
+  of Sysmon was readable, the audit (4688) and WMI were not listened to, and the Health page said Sysmon active: 0
+  detections out of 5 in a VM. All three are now listened to, duplicates merged (5 out of 5, unsigned build); a Critical
+  alert is no longer hidden by a weaker one of the same rule, a chain keeps a signal of Sysmon that comes before the 4688,
+  and Sysmon is shown as the source only if it delivers creations. Guide and minimal configuration in the README.
+  Remaining: if the audit of process creations (4688) is off and Sysmon delivers no event 1, only WMI remains: short-lived programs are missed, and the Health page still says Sysmon is active and the process rules covered; cost not measured under load; Sysmon stopped not measured.
+  (#348)
 - Security baseline: the "logging" profile no longer creates `audit.csv`; its audit settings are made with `auditpol`,
   so a new installation no longer sets six default audit subcategories of Windows to 0, and the uninstall gives back
   every audit setting (except one set since by a third party, kept) and the effective size of the Security log, read

@@ -7,7 +7,7 @@ is read element by element. Since PR 3.2, each alert carries the identifier of i
 (`collectes::collecte_de`: the first source read from the first telemetry group of its rule, otherwise the first
 listed), not the source actually read by the producer. Examples of mismatch: DNS-001 coming from Sysmon is recorded as
 `JournalDns` if both are read; COR-R4 and COR-R5 coming from the System log are recorded as `JournalSecurite`; LEU-002,
-drawn from 4663 events, is recorded as `Leurres`. It stays empty, and is not written, for a rule that follows no source
+drawn from 4663 events, is recorded as `Leurres`; a PRC alert coming from a 4688 is recorded as `Sysmon` if Sysmon is read. It stays empty, and is not written, for a rule that follows no source
 (INT-*, COR-R6…). It is not part of the signature of exceptions.
 
 ## Principle
