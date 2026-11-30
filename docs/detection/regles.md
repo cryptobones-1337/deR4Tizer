@@ -1188,7 +1188,7 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   the same source. A loss under a lock that lasts until the service stops is said neither by the catch-up line nor
   by a later finding (counters in memory); outside the service (console), nothing goes to the Application log. A lock that makes the open
   wait instead of failing (oplock) is not covered: the line waits under the lock of the log, the other threads that
-  write a line wait too, and no counter rises. A sharing violation is retried twice, 15 ms apart, for the first line
+  write a line wait too, and the counter of unwritten lines does not rise. A sharing violation is retried twice, 15 ms apart, for the first line
   of an episode only, and not within one second of the previous retries, so that a passing read does not raise the
   finding. Limit: a lock set and released in a loop makes a line wait about 30 ms (two nominal pauses of 15 ms, more on a loaded machine, under the lock of the
   log, so other threads that write a line wait too), once per second at most; the opens themselves are not bounded
