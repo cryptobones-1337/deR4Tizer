@@ -1832,7 +1832,8 @@ fn s13_01_porteur_vivant_jamais_archive() {
     let naissance = t + 10;
     for (nom, parent) in [("cmd", 150u32), ("CMD~1", 100), ("CMD~1", 150)] {
         for (lue, vivant) in [(Some(naissance), true), (Some(naissance - 50_000), true), (Some(naissance - 100_000_000), true),
-                              (Some(naissance - 100_000_001), false), (Some(naissance + 1), false), (None, false)] {
+                              (Some(naissance + 200_000), true),
+                              (Some(naissance - 100_000_001), false), (Some(naissance + 200_001), false), (None, false)] {
             let mut arbre = crate::chaines::Arbre::default();
             arbre.fixer_pid_service(PID_SERVICE_ESSAI);
             arbre.creation_a(100, Some(4), &explorateur, None, Some(t));

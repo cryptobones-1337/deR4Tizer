@@ -439,7 +439,7 @@ Limits (from the mock-up file):
   list gives a name and a parent PID; the 4688 reading does not keep the account): not published, it would be a new
   collection.
 - The command line compared by the interface to group repeats is the published one (300 characters, secrets masked).
-- Since D-13 (on main after v4.4), two processes of the same chain can have the same `Pid`: X, the previous holder (ended,
+- Since D-13 (on main after v4.4), two processes of the same chain can have the same `Pid` (S13-03): X, the previous holder (ended,
   `Fin` set), and Y, which took over its PID. The interface finds processes by `Pid`, the first published one wins:
   (a) parent: a child of Y can be drawn under X, and "Launched by" can name X (`VueChainesFluent.Graphe`, `parPid`;
   `LancePar`), or the reverse; (b) selection: choosing Y can open the detail of X, and so offer the file actions of X

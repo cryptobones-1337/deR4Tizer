@@ -163,6 +163,8 @@ namespace DeR4Tizer
             { "Rien d'enregistré pour cette vue.", "Nothing recorded for this view." }, { "ids.json absent ou illisible : rien n'est conclu.", "ids.json missing or unreadable: nothing is concluded." }, { "Alerte levée le", "Alert raised at" }, { "Processus qui porte ce PID lancé le", "Process with this PID started at" }, { "illisible", "unreadable" },
             { "Le processus qui porte ce PID a été lancé après l'alerte : ce n'est pas le programme de l'alerte. Rien n'est envoyé.",
               "The process with this PID was started after the alert: it is not the program of the alert. Nothing is sent." },
+            { "Ce processus est terminé : son PID a pu être repris par un autre programme. Rien n'est envoyé.",
+              "This process has ended: its PID may have been taken over by another program. Nothing is sent." },
             { "En ordre et informations", "In order and information" },
             { "Service hors ligne : rien n'est surveillé", "Service offline: nothing is being monitored" }, { "Service à vérifier", "Service needs checking" },
             { "Ouvrir la page {0}", "Open the {0} page" },

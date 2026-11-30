@@ -59,6 +59,14 @@
   word, same masking (D-23). The lock itself is not prevented, and a lock that makes the open wait (oplock) is not
   covered. Tried once in a VM with an unsigned build, for the service log (D-7, D-22), locks set by an administrator
   and not by a reader account: 10 checks passed out of 10 (signed v4.4: 4). (#344)
+- Process chains (CHA-001): an ended ancestor whose process ID is taken over keeps its place and its signals in the
+  chain, for one hour and 4,096 such ancestors at most; its signals are those attached before the new holder was created
+  (D-13). A living program whose name or parent differs between its creation event (4688) and the process list is no
+  longer taken for another one when its creation time proves it is the same (S13-01); a program that is not an `.exe`
+  keeps its extension in the chains (`x.scr`). The interface refuses to kill or suspend a chain process whose end is
+  published. Remaining: an ended process without a followed child still loses its signals; two processes of a chain can
+  have the same process ID, which the interface does not tell apart; a process ID taken over between the display and the
+  click is still acted on; cost not measured; not tried in a VM. (#@@PR@@)
 - Process chains (CHA-001): an unreadable process list no longer ends every process of the chains (D-14), and a chain
   keeps one identity and one incident entity from its first alert, while its head is kept (D-15). Unit tests only, not
   yet tried with an installed service. (#343)
