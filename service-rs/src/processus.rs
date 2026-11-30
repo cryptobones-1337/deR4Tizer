@@ -98,7 +98,7 @@ pub struct Processus {
     infos: Arc<Mutex<HashMap<u32, InfoProcessus>>>,
     pub detections: Arc<Mutex<Vec<Alerte>>>,
     pub source: Arc<Mutex<String>>,
-    /// État de l'audit des créations de processus (`Note` en u8) : décide qui analyse, l'audit ou WMI
+    /// État de l'audit des créations de processus (`Note` en u8) : décide de la source publiée, jamais de qui analyse
     audit: Arc<AtomicU8>,
     /// Alertes de processus déjà levées (PID, programme, règle) : une seule par création, quelle que soit la source
     signales: Arc<Mutex<HashMap<(u32, String, String), Instant>>>,
@@ -312,8 +312,8 @@ pub(crate) fn lire_4688(d: &HashMap<String, String>) -> Option<Creation4688> {
     })
 }
 
-/// Décision pure (testée) : source publiée sans Sysmon, l'audit (4688) s'il est actif ou partiel, sinon WMI. Les deux
-/// sources analysent toujours chaque création (aucune fenêtre sans analyse quand l'audit est coupé ou le journal
+/// Décision pure (testée) : l'audit (4688) est la source publiée s'il est actif ou partiel et que Sysmon ne livre rien,
+/// sinon WMI. Toutes les sources analysent toujours chaque création (aucune fenêtre sans analyse quand l'audit est coupé ou le journal
 /// Sécurité bloqué, prérelecture de #244, D1) ; `deja_signale` fusionne leurs doublons
 pub(crate) fn audit_analyse(note_audit: u8) -> bool {
     note_audit == Note::Active as u8 || note_audit == Note::Partielle as u8
@@ -327,9 +327,10 @@ pub(crate) fn source_de(sysmon_vu: bool, audit: u8, autre: &str) -> String {
     } else if audit_analyse(audit) { "Audit 4688".into() } else { autre.into() }
 }
 
-/// Décision pure : nom d'origine déjà lu par Sysmon pour le même programme, gardé quand WMI le relit
+/// Décision pure : nom d'origine déjà lu par Sysmon pour le même programme depuis moins de 120 s (comme
+/// `info_depuis_4688`), gardé quand WMI ou le 4688 le relit
 pub(crate) fn nom_origine_connu(cache: Option<&InfoProcessus>, image: &str) -> Option<String> {
-    cache.filter(|i| meme_programme(&i.image, image)).and_then(|i| i.nom_origine.clone())
+    cache.filter(|i| meme_programme(&i.image, image) && i.vu.elapsed() < Duration::from_secs(120)).and_then(|i| i.nom_origine.clone())
 }
 
 /// Une création vue par Sysmon compte comme récente pendant dix minutes
@@ -401,13 +402,18 @@ const DUREE_SIGNALE: Duration = Duration::from_secs(30);
 /// WMI et 4688 d'une même création). Vrai si ce PID a levé la même règle pour le même programme depuis moins de 30 s ;
 /// sinon la création est notée. Une règle plus forte vue par l'autre source (ligne de commande du 4688 absente de la
 /// trace WMI) alerte quand même. Table bornée : pleine, l'alerte part sans être notée (jamais de silence)
-pub(crate) fn deja_signale(vus: &mut HashMap<(u32, String, String), Instant>, pid: u32, image: &str, regle: &str, _fort: bool, maintenant: Instant) -> bool {
+pub(crate) fn deja_signale(vus: &mut HashMap<(u32, String, String), Instant>, pid: u32, image: &str, regle: &str, fort: bool, maintenant: Instant) -> bool {
     vus.retain(|_, t| maintenant.saturating_duration_since(*t) < DUREE_SIGNALE);
     let cle = (pid, nom_fichier_min(image), regle.to_string());
-    if vus.contains_key(&cle) {
+    // Alerte critique : notée à part, jamais absorbée par une alerte moins forte de la même règle (SYS-7)
+    let cle_forte = (pid, cle.1.clone(), format!("{regle} critique"));
+    if vus.contains_key(if fort { &cle_forte } else { &cle }) {
         return true;
     }
     if vus.len() < 10_000 {
+        if fort {
+            vus.insert(cle_forte, maintenant);
+        }
         vus.insert(cle, maintenant);
     }
     false
@@ -923,7 +929,7 @@ impl Processus {
     }
 
     /// Audit des créations de processus (4688, journal Sécurité), lu par son propre abonnement. Son état, relu toutes
-    /// les 5 min (réglage d'audit effectif, ligne de commande, lignes vues), décide qui analyse : l'audit s'il est actif
+    /// les 5 min (réglage d'audit effectif, ligne de commande, lignes vues), décide de la source publiée : l'audit s'il est actif
     /// ou partiel, sinon WMI ; le repli est dit dans la raison de la collecte
     fn demarrer_audit(&self) {
         let moi = self.clone();
@@ -988,7 +994,13 @@ impl Processus {
         }
         self.analyser(c.pid, &info);
         // Cache (origine des connexions, gardé une heure) : ligne bornée (audit de #244, S244-04)
-        self.infos.lock().unwrap().insert(c.pid, info_pour_cache(info));
+        let mut info = info_pour_cache(info);
+        let mut infos = self.infos.lock().unwrap();
+        // Sysmon arrivé pendant l'analyse : son nom d'origine n'est pas perdu
+        if info.nom_origine.is_none() {
+            info.nom_origine = nom_origine_connu(infos.get(&c.pid), &info.image);
+        }
+        infos.insert(c.pid, info);
     }
 
     /// Source publiée dans etat.json : Sysmon s'il livre des créations, l'audit quand il analyse, sinon WMI ou aucune

@@ -540,6 +540,9 @@ Verifier 'État des collectes : toutes notées, collectes de la VM actives' {
     $sysmon = [bool](Get-Service Sysmon, Sysmon64 -ErrorAction SilentlyContinue)
     if ($sysmon) {
         if ($c['Sysmon'].Etat -ne 'Active') { return "Sysmon présent mais collecte $($c['Sysmon'].Etat) ; $vu" }
+        # Sysmon peut être lisible sans livrer de création : l'audit 4688 et WMI restent à l'écoute
+        if ($c['WmiProcessus'].Etat -ne 'Partielle') { return "Sysmon présent, WMI des processus : $($c['WmiProcessus'].Etat) ; $vu" }
+        if ("$($c['AuditProcessus'].Raison)" -match 'inutile') { return "audit 4688 coupé par Sysmon : $($c['AuditProcessus'].Raison)" }
     } else {
         if ($c['Sysmon'].Etat -ne 'Desactivee') { return "Sysmon absent mais collecte $($c['Sysmon'].Etat) ; $vu" }
         if ($c['WmiProcessus'].Etat -ne 'Partielle') { return "WMI des processus : $($c['WmiProcessus'].Etat) ; $vu" }

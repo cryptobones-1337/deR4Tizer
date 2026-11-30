@@ -679,6 +679,7 @@ impl Arbre {
             Some(h) => h,
             None => self.tic(),
         };
+        let inconnu = !self.processus.contains_key(&pid);
         match self.processus.get_mut(&pid) {
             Some(e) if meme_processus(&e.nom, e.parent, e.naissance, e.exacte, e.par_4688, e.fin, &nom, parent, heure) => {
                 if e.parent == 0 {
@@ -700,7 +701,19 @@ impl Arbre {
                     vu: maintenant, vivant: false, naissance: t, exacte: heure.is_some(), par_4688: true, fin: None, du_service: false,
                     alertee: None,
                 });
-                self.signaux.remove(&pid);
+                // Processus encore inconnu de l'arbre : les signaux posés depuis sa création (Sysmon, lu avant le 4688) sont
+                // les siens ; ceux d'avant, ceux d'un ancien processus de ce PID (SYS-1)
+                match heure.filter(|_| inconnu) {
+                    Some(h) => {
+                        let f = commun::filetime(SystemTime::now());
+                        if let Some(s) = self.signaux.get_mut(&pid) {
+                            s.retain(|x| f.saturating_sub((x.vu.elapsed().as_nanos() / 100) as u64) >= h);
+                        }
+                    }
+                    None => {
+                        self.signaux.remove(&pid);
+                    }
+                }
                 self.marquer(pid, &crate::natif::dossier_windows());
             }
         }
