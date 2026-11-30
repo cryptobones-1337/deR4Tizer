@@ -124,8 +124,8 @@ replaces the executables of an existing installation.
 #### Optional: Sysmon
 
 deR4Tizer does not need Sysmon and does not install it: it adds a service and a driver to Windows. What it adds here:
-the original name of a program, so a renamed copy of PowerShell (in a VM, three builds and v4.4, one pass each: seen 0
-times out of 5 without Sysmon, 5 out of 5 with the configuration below) or of a hijacked tool (unit tests only) is
+the original name of a program, so a renamed copy of PowerShell (in a VM, four builds and v4.4: seen 0
+times out of 5 without Sysmon in each run, every time with the configuration below) or of a hijacked tool (unit tests only) is
 recognised; and the DNS queries of programs, as a second source next to the DNS log of Windows.
 
 Before you install it: Sysmon is not updated by deR4Tizer, and its log keeps, in clear, the command lines (secrets
