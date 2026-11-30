@@ -269,7 +269,10 @@ as the service on the channel.
   signed in at the console by default. A program running under this account reads there which collections are missing
   (`Collectes`, `ReglesSansCollecte`, `ReglesDegradees`: Sysmon absent, log unreadable, PRC rules degraded under
   WMI) and can choose a technique that the service does not see. The reverse also exists: Sysmon read without event 1 and the
-  audit of creations off, the rules are published as covered although only WMI remains (up to v4.4, nothing remains). The "Source" field of the processes already showed it in
+  audit of creations off, the rules are published as covered although only WMI remains (up to v4.4, nothing remains).
+  Duplicates are merged by PID, program and rule: WMI reads the command line in the memory of the process, which its
+  author can rewrite, so an alert carrying a false line can hide for 30 s that of the 4688 or of Sysmon (same rule, same
+  severity). The alert stays, its detail can be false; already true without Sysmon. The "Source" field of the processes already showed it in
   part. Deliberate choice: the user must see what is not monitored; the published reasons carry no
   account name. Reserving these fields to administrators remains possible (maintainer's decision).
 
