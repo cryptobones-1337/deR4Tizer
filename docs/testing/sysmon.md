@@ -3,7 +3,7 @@
 2026-11-30, test VM (build 26300), snapshot of the Kali campaign with Sysmon 15.22 and deR4Tizer 4.3, upgraded by the MSI
 named, Microsoft Defender active. Not a campaign trial, made by a Claude agent. Each trial: a copy of PowerShell in a
 new folder runs a short, harmless encoded command (scenario S-10), five times per case; "detected" means an alert PRC-*
-for its PID within 60 seconds. "Renamed" means that the copy is named `outil.exe`.
+for its PID within 60 seconds, without checking its path: an alert of an earlier trial under the same PID would count too. "Renamed" means that the copy is named `outil.exe`.
 
 | Case | signed v4.4 | 805364f (unsigned) | b37100f (unsigned) | 81efb8c (unsigned) | 343ad3e (unsigned) | f78dc79 (unsigned, two runs) |
 |---|---|---|---|---|---|---|
@@ -43,7 +43,8 @@ texts of the interface only: compiled in the build VM with the MSI of 343ad3e, n
 After 343ad3e, its change of the cache (a WMI reading no longer replaced a recent entry) was removed, because it could
 lend the command line of a finished process to a new one with the same PID and program. f78dc79 is the code without it:
 1470ef4 (tests only) 747 passed, 1 failed as expected; f78dc79 748 passed, 0 failed. A run of f78dc79 was stopped by a
-lack of memory on the host, before the case without Sysmon, and replayed whole (the second run).
+lack of memory on the host, after its first two cases (5/5 and 5/5, not in the table), and replayed whole (the second
+run). The branch "Sysmon present" of `tests/integration/installation.ps1` has run nowhere: no Sysmon in the CI.
 
 Not measured: Sysmon stopped (Windows refused, to an administrator, the change of its running service: not forced),
 Sysmon without event 1 and the audit (4688) off, the cost under load, Sysmon not removed before the installation of the
