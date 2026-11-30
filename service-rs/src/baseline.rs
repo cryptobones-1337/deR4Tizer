@@ -1696,10 +1696,10 @@ pub fn forcer_tailles() {
 
 pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
     let mut sauvegarde = lire_sauvegarde()?;
-    // Notre audit.csv resté après un retrait refusé : à retirer, même sans règle à annuler (DLS-15)
     if !regles.iter().any(|r| sauvegarde.regles.contains_key(r.id)) && !matches!(sauvegarde.audit_csv, ProvenanceAudit::Notre(_)) {
         return Ok("Aucune de ces règles n'a été appliquée par deR4Tizer : rien à annuler.".into());
     }
+    // Notre audit.csv resté après un retrait refusé : à retirer, même sans règle à annuler (DLS-15)
     let mut retraits = Vec::new();
     // Lue avant toute écriture, registre compris (A-2-2)
     let GpoLue { pol, mut audit, audit_octets, vide } = lire_gpo_avant_ecriture(&sauvegarde)?;
