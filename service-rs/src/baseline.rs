@@ -358,13 +358,14 @@ pub struct EtatBaseline {
 }
 
 /// Valeurs d'origine sauvegardées avant application, pour le retour en arrière
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
-struct Sauvegarde {
+pub struct Sauvegarde {
     /// id de règle -> liste (mécanisme, valeur d'origine ou null)
-    regles: HashMap<String, Vec<(String, Option<String>)>>,
+    pub regles: HashMap<String, Vec<(String, Option<String>)>>,
     /// Un audit.csv écrit par deR4Tizer a été retiré : ses effets sur les autres sous-catégories restent (SAN-016)
-    audit_ecrit: bool,
+    pub audit_ecrit: bool,
+    pub audit_csv: ProvenanceAudit,
 }
 
 /// Valeurs plus strictes qui satisfont une règle moins stricte posée sur la même clé (relecture de la baseline du
@@ -993,6 +994,24 @@ pub fn audit_de_nous(copie_absente: bool, audit: &gpo::AuditCsv, regles: &HashMa
 /// sous-catégorie absente d'audit.csv vaut 0. Celui d'un tiers est complété : un réglage posé à côté serait remis à 0
 pub fn audit_par_auditpol(present: bool, de_nous: bool) -> bool {
     !present || de_nous
+}
+
+/// Provenance d'audit.csv (amorce)
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub enum ProvenanceAudit {
+    #[default]
+    Inconnue,
+    JamaisEcrit,
+    Tiers,
+    Notre(String),
+}
+
+pub fn fixer_provenance(champ: &ProvenanceAudit, _octets: Option<&[u8]>, _reconnu: bool, _audit_applique: bool) -> ProvenanceAudit {
+    champ.clone()
+}
+
+pub fn est_notre(_provenance: &ProvenanceAudit, octets: Option<&[u8]>) -> bool {
+    octets.is_some()
 }
 
 /// Décision pure : le retrait d'audit.csv n'a lieu qu'à une opération demandée, jamais par l'application automatique du

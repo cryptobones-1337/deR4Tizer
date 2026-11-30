@@ -2315,6 +2315,91 @@ fn dl_1_audit_csv_de_nous_au_moindre_doute_non() {
 }
 
 #[test]
+fn dls_1_provenance_d_audit_csv_enregistree() {
+    // Audit du lot DL, DLS-1 : deR4Tizer ne crée plus audit.csv : un fichier créé ensuite par un administrateur, même aux
+    // valeurs de nos règles, n'est jamais de nous ; seul celui d'une version précédente, reconnu à la première opération, l'est
+    use crate::baseline::{est_notre, fixer_provenance, ProvenanceAudit::*, Sauvegarde};
+    let f: Option<&[u8]> = Some(b"notre");
+    // A : installation neuve, fichier absent à la première opération, créé ensuite aux mêmes valeurs
+    let p = fixer_provenance(&Inconnue, None, false, false);
+    assert_eq!(p, JamaisEcrit);
+    let p = fixer_provenance(&p, f, true, true);
+    assert!(p == JamaisEcrit && !est_notre(&p, f), "créé après nous");
+    // B : fichier d'un tiers complété par nous : jamais de nous, même si toutes ses lignes valent ensuite les nôtres
+    let p = fixer_provenance(&Tiers, f, true, true);
+    assert!(p == Tiers && !est_notre(&p, f));
+    // Version précédente : reconnu une fois, puis par son contenu exact
+    let p = fixer_provenance(&Inconnue, f, true, true);
+    assert!(matches!(&p, Notre(h) if !h.is_empty()) && est_notre(&p, f));
+    assert_eq!(fixer_provenance(&p, Some(b"change"), false, true), p, "jamais réévaluée");
+    assert!(!est_notre(&p, Some(b"change")) && !est_notre(&p, Some(b"notr")) && !est_notre(&p, None));
+    // Version précédente, fichier non reconnu : un tiers, qu'elle a complété ; sans règle d'audit : jamais écrit
+    assert_eq!(fixer_provenance(&Inconnue, f, false, true), Tiers);
+    assert_eq!(fixer_provenance(&Inconnue, None, false, true), Tiers, "vide ensuite : refusé comme avant (D-17)");
+    assert_eq!(fixer_provenance(&Inconnue, f, false, false), JamaisEcrit);
+    assert!(!est_notre(&Inconnue, f) && !est_notre(&Notre(String::new()), f));
+    // Ancienne sauvegarde sans les champs : lue, provenance inconnue ; nouvelle : relue à l'identique
+    let s: Sauvegarde = serde_json::from_str(r#"{"regles":{"a":[["audit|{G}|N","1"]]}}"#).unwrap();
+    assert!(!s.audit_ecrit && s.audit_csv == Inconnue && s.regles.len() == 1);
+    let s = Sauvegarde { audit_csv: Notre("x".into()), audit_ecrit: true, ..s };
+    assert_eq!(serde_json::from_str::<Sauvegarde>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
+    // Câblage : la provenance, et elle seule, décide de la voie, du retrait, du fichier vide et de SAN-016
+    let b = include_str!("baseline.rs");
+    assert_eq!(b.matches("audit_de_nous(").count(), 2, "définition et provenance_lue");
+    let corps = |n: &str| { let d = b.find(n).unwrap(); &b[d..d + b[d..].find("\n}").unwrap()] };
+    let lue = corps("fn provenance_lue(");
+    assert!(lue.contains("gpo::serialiser_audit(audit).as_bytes()"), "forme exacte exigée, colonnes ignorées comprises");
+    for n in ["pub fn appliquer(", "pub fn annuler(", "fn noter_sous_categories("] {
+        assert!(corps(n).contains("est_notre("), "{n}");
+    }
+    // DLS-9 : sauvegarde relue entière ; DLS-5 : vide admis quand nous ne l'avons jamais écrit
+    assert!(corps("fn ecrire_sauvegarde(").contains("relue == *sauvegarde"));
+    assert!(corps("fn lire_gpo_avant_ecriture(").contains("vide.audit |= sauvegarde.audit_csv == ProvenanceAudit::JamaisEcrit;"));
+    assert!(corps("fn noter_sous_categories(").contains("22000"), "DLS-6 : Windows 11 seulement");
+}
+
+#[test]
+fn dls_2_dls_3_dls_4_echecs_sans_regle_perdue_ni_fausse() {
+    let b = include_str!("baseline.rs");
+    let corps = |n: &str| { let d = b.find(n).unwrap(); &b[d..d + b[d..].find("\npub fn ").unwrap()] };
+    // DLS-2 : gpupdate n'est plus une étape de l'application ; relecture toujours faite ; après une étape en échec, une règle
+    // nouvelle dont le réglage est resté celui d'origine n'est plus marquée, et les réglages gardés sont tenus
+    let a = corps("pub fn appliquer(");
+    assert!(!a.contains("Box::new(gpo::gpupdate)"));
+    let gp = a.find("let echec_gpupdate = gpo::gpupdate().err();").expect("gpupdate, sans sortie");
+    let pose = a.find("poser_audit(guid, *v)").expect("posé");
+    assert!(a.find("executer_etapes(&mut etapes)").unwrap() < pose && pose < gp);
+    let relu = a[gp..].find("audit_tenu(guid, *v)").expect("relu") + gp;
+    assert!(!a[gp..relu].contains("return"), "aucune sortie avant la relecture");
+    let echec = &a[a.find("if let Some(e) = echec_etapes {").expect("étape en échec")..];
+    let echec = &echec[..echec.find("return Err(").unwrap()];
+    assert!(echec.contains("sauvee.get()") && echec.contains("demarquer(") && echec.contains("ecrire_sauvegarde(&sauvegarde)"));
+    // DLS-3 : retrait refusé à l'annulation : lignes annulées écrites à l'origine, l'annulation continue, et c'est dit
+    let n = corps("pub fn annuler(");
+    let retrait = &n[n.find("retirer_audit_de_nous(o)").expect("retrait")..];
+    let retrait = &retrait[..retrait.find("marquer_gpt").unwrap()];
+    assert!(retrait.contains("gpo::ecrire_audit(&audit)") && retrait.contains("repli"), "repli");
+    assert!(n.contains("{laissees_txt}{repli_txt}"));
+    // DLS-4 : sauvegarde entière (règles encore présentes, marque posée) écrite avant le retrait
+    let avant = n.find("ecrire_sauvegarde(&avant)").expect("avant le retrait");
+    assert!(avant < n.find("retirer_audit_de_nous(o)").unwrap());
+    let clone = n.find("let avant = ").unwrap();
+    assert!(clone < n.find("sauvegarde.regles.remove(r.id)").unwrap() && n[..clone].contains("audit_csv"), "avant que les règles en sortent");
+    // Copie du contenu retiré d'abord
+    let d = b.find("fn retirer_audit_de_nous(").unwrap();
+    let r = &b[d..d + b[d..].find("\n}").unwrap()];
+    assert!(r.find("commun::ecrire_fichier(").expect("copie") < r.find("gpo::retirer_si_identique(").unwrap());
+    // DLS-7 : la première pose de la taille ne garde plus la règle : la relecture après gpupdate décide
+    let t = &n[n.find("[\"taille\", canal] => {").unwrap()..];
+    let t = &t[..t.find("_ => {}").unwrap()];
+    assert!(!t.contains("remise &="), "jamais gardée pour un wevtutil en échec");
+    // DLS-8 : arrondi de Windows à 64 Ko
+    use crate::baseline::{suite_taille, LectureRegistre::Absente, SuiteTaille::*};
+    assert_eq!(suite_taille(1_048_576, 10_000_000, Some(10_027_008), &Absente), Rendue, "arrondie au-dessus");
+    assert_eq!(suite_taille(1_048_576, 10_000_000, Some(10_092_544), &Absente), Laisser, "un cran de plus : changée");
+}
+
+#[test]
 fn dl_1_retrait_du_seul_contenu_lu() {
     // DL-1 : retrait par le handle du contenu lu ; différent, lien physique, tenu, absent ou dossier : rien n'est retiré
     use crate::gpo::retirer_si_identique;
@@ -2322,6 +2407,10 @@ fn dl_1_retrait_du_seul_contenu_lu() {
     let d = dossier_gpo_test("dl1-retrait");
     let f = d.join("audit.csv");
     std::fs::write(&f, b"lu").unwrap();
+    {
+        let _ecrivain = std::fs::OpenOptions::new().write(true).share_mode(7).open(&f).unwrap();
+        assert!(retirer_si_identique(&f, b"lu").is_err(), "écrivain ouvert, partage complet");
+    }
     assert!(retirer_si_identique(&f, b"autre").is_err() && std::fs::read(&f).unwrap() == b"lu", "changé depuis la lecture");
     assert!(retirer_si_identique(&f, b"l").is_err() && f.exists(), "plus long que le contenu lu");
     {
@@ -2350,24 +2439,23 @@ fn dl_3_audit_pose_par_auditpol_sans_audit_csv() {
     assert!(audit_par_auditpol(true, true), "de nous : retiré, puis auditpol");
     assert!(!audit_par_auditpol(true, false), "d'un tiers : lignes ajoutées");
     assert!(audit_par_auditpol(false, true), "absent l'emporte");
-    let b = include_str!("baseline.rs");
+    let b = &include_str!("baseline.rs").replace("\r\n", "\n");
     let corps = |n: &str| { let d = b.find(n).unwrap(); &b[d..d + b[d..].find("\npub fn ").unwrap()] };
     let a = corps("pub fn appliquer(");
     assert!(a.find("audit_par_auditpol(").unwrap() < a.find("sauvegarder_fichiers_gpo(").unwrap(), "décidé avant toute écriture");
     assert!(a.contains("if par_auditpol {"), "voie choisie par règle d'audit");
-    let gp = a.find("Box::new(gpo::gpupdate)").unwrap();
+    let gp = a.find("let echec_gpupdate = gpo::gpupdate().err();").unwrap();
     assert!(a.find("poser_audit(guid, *v)").expect("posé avant gpupdate") < gp);
     assert!(a[gp..].contains("audit_tenu(guid, *v)"), "relu après gpupdate");
-    assert_eq!(b.matches("gpo::ecrire_audit(&audit)").count(), 2);
+    assert_eq!(b.matches("gpo::ecrire_audit(&audit)").count(), 3, "application, annulation, repli du retrait");
     for c in [a, corps("pub fn annuler(")] {
-        let ecrit = c.find("gpo::ecrire_audit(&audit)").unwrap();
-        assert!(c[..ecrit].rfind("if audit_modifie {").is_some(), "écrit seulement si le fichier est celui d'un tiers");
-        assert!(c.contains("gpo::retirer_si_identique(&gpo::fichier_audit(), o)"));
-        assert!(c.find("retirer_si_identique").unwrap() < c.find("gpo::marquer_gpt(audit_modifie, vide.gpt)").unwrap());
+        assert!(c.contains("if audit_modifie {\n        etapes.push((\"audit.csv\", Box::new(|| gpo::ecrire_audit(&audit))));"), "écrit seulement si le fichier reste");
+        assert!(c.contains("retirer_audit_de_nous(o)"));
+        assert!(c.find("retirer_audit_de_nous(o)").unwrap() < c.find("gpo::marquer_gpt(audit_modifie, vide.gpt)").unwrap());
     }
     let n = corps("pub fn annuler(");
     assert!(n.contains("let audit_modifie = audit_touche && audit_octets.is_some() && !de_nous;"), "jamais créé à l'annulation");
-    assert!(n.find("audit_de_nous(").unwrap() < n.find("sauvegarde.regles.remove(r.id)").unwrap(), "décidé avec toute la sauvegarde");
+    assert!(n.find("est_notre(").unwrap() < n.find("sauvegarde.regles.remove(r.id)").unwrap(), "décidé avec toute la sauvegarde");
     assert!(n.contains("for (guid, nom, v) in &audit_gardes {"), "règles encore appliquées tenues après le retrait");
 }
 
