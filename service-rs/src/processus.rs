@@ -103,6 +103,8 @@ pub struct Processus {
     /// Un 4688 est arrivé alors que l'audit était noté inactif : l'état est relu sans attendre les 5 min (la baseline
     /// active l'audit juste après l'installation ; la page Santé disait « non activé » jusqu'au relevé suivant)
     reveil: Arc<AtomicBool>,
+    /// Dernière création (événement 1) reçue de Sysmon
+    sysmon_vu: Arc<Mutex<Option<Instant>>>,
 }
 
 const NOM_PRC002: &str = "PowerShell obscurci ou qui télécharge du code";
@@ -311,13 +313,21 @@ pub(crate) fn audit_analyse(note_audit: u8) -> bool {
     note_audit == Note::Active as u8 || note_audit == Note::Partielle as u8
 }
 
-pub(crate) fn source_de(_sysmon_vu: bool, audit: u8, autre: &str) -> String {
-    if audit_analyse(audit) { "Audit 4688".into() } else { autre.into() }
+/// Décision pure : source publiée ; Sysmon seulement si une création (événement 1) en est arrivée récemment : sa
+/// configuration peut les exclure alors que son journal reste lisible
+pub(crate) fn source_de(sysmon_vu: bool, audit: u8, autre: &str) -> String {
+    if sysmon_vu {
+        "Sysmon".into()
+    } else if audit_analyse(audit) { "Audit 4688".into() } else { autre.into() }
 }
 
-pub(crate) fn nom_origine_connu(_cache: Option<&InfoProcessus>, _image: &str) -> Option<String> {
-    None
+/// Décision pure : nom d'origine déjà lu par Sysmon pour le même programme, gardé quand WMI le relit
+pub(crate) fn nom_origine_connu(cache: Option<&InfoProcessus>, image: &str) -> Option<String> {
+    cache.filter(|i| meme_programme(&i.image, image)).and_then(|i| i.nom_origine.clone())
 }
+
+/// Une création vue par Sysmon compte comme récente pendant dix minutes
+const SYSMON_RECENT: Duration = Duration::from_secs(600);
 
 fn nom_fichier_min(chemin: &str) -> String {
     Path::new(chemin).file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default()
@@ -779,20 +789,19 @@ impl Processus {
             creations: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             lignes: Arc::new(Mutex::new((0, 0))),
             reveil: Arc::new(AtomicBool::new(false)),
+            sysmon_vu: Arc::new(Mutex::new(None)),
         }
     }
 
     /// Démarre l'écoute des créations de processus ; `sur_dns` reçoit les requêtes DNS vues par Sysmon. Sysmon s'il est
-    /// lu ; sinon l'audit (4688) et WMI analysent tous deux chaque création, doublons fusionnés
+    /// lu, l'audit (4688) et WMI analysent tous chaque création, doublons fusionnés : Sysmon peut être lisible sans livrer
+    /// de création (configuration sans événement 1 : 0 détection sur 5 en VM le 2026-11-30)
     pub fn demarrer(&self, journaux_windows: bool, sur_dns: impl Fn(&str, &str) + Send + 'static) {
         // Sysmon illisible maintenant : WMI à la place (abonner suivrait le journal quand même, sans source entre-temps)
         if evenements::journal_actif(JOURNAL_SYSMON) == Some(true) && evenements::lisible(JOURNAL_SYSMON) {
             let moi = self.clone();
-            if evenements::abonner(JOURNAL_SYSMON, "*[System[(EventID=1 or EventID=22)]]", Collecte::Sysmon, move |xml| moi.traiter_sysmon(&xml, &sur_dns)) {
-                *self.source.lock().unwrap() = "Sysmon".into();
-                collectes::desactivee(Collecte::WmiProcessus, "inutile : Sysmon est lu");
-                collectes::desactivee(Collecte::AuditProcessus, "inutile : Sysmon est lu");
-                return;
+            if !evenements::abonner(JOURNAL_SYSMON, "*[System[(EventID=1 or EventID=22)]]", Collecte::Sysmon, move |xml| moi.traiter_sysmon(&xml, &sur_dns)) {
+                collectes::echec(Collecte::Sysmon, "abonnement au journal Sysmon impossible");
             }
         } else if evenements::journal_actif(JOURNAL_SYSMON) == Some(true) {
             collectes::echec(Collecte::Sysmon, "journal Sysmon illisible au démarrage : WMI à la place");
@@ -876,7 +885,7 @@ impl Processus {
             ligne_commande: texte(o, "CommandLine"),
             parent: nombre(o, "ParentProcessId").and_then(nom_de),
             parent_chemin: nombre(o, "ParentProcessId").map(crate::natif::chemin_processus).filter(|c| !c.is_empty()),
-            nom_origine: None,
+            nom_origine: nom_origine_connu(self.infos.lock().unwrap().get(&pid), &texte(o, "ExecutablePath").unwrap_or_default()),
             ligne_masquee: None,
             vu: Instant::now(),
         };
@@ -893,6 +902,7 @@ impl Processus {
             return;
         }
         let Some(pid) = d.get("ProcessId").and_then(|p| p.parse::<u32>().ok()) else { return };
+        *self.sysmon_vu.lock().unwrap() = Some(Instant::now());
         let info = InfoProcessus {
             image: d.get("Image").cloned().unwrap_or_default(),
             ligne_commande: d.get("CommandLine").cloned(),
@@ -975,9 +985,10 @@ impl Processus {
         self.infos.lock().unwrap().insert(c.pid, info_pour_cache(info));
     }
 
-    /// Source publiée dans etat.json : l'audit quand il analyse, sinon la source notée (Sysmon, WMI ou aucune)
+    /// Source publiée dans etat.json : Sysmon s'il livre des créations, l'audit quand il analyse, sinon WMI ou aucune
     pub fn source_publiee(&self) -> String {
-        if audit_analyse(self.audit.load(Ordering::Relaxed)) { "Audit 4688".into() } else { self.source.lock().unwrap().clone() }
+        let vu = self.sysmon_vu.lock().unwrap().is_some_and(|t| t.elapsed() < SYSMON_RECENT);
+        source_de(vu, self.audit.load(Ordering::Relaxed), &self.source.lock().unwrap().clone())
     }
 
     #[cfg(test)]
