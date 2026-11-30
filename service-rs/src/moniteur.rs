@@ -1917,7 +1917,7 @@ En-tête : Authorization: Bearer {j}"))
                     let regles = baseline::selection(&cible);
                     let resultat = match operation.as_str() {
                         "appliquer" => baseline::appliquer(&regles, false),
-                        "annuler" => baseline::annuler(&regles),
+                        "annuler" => baseline::annuler(&regles).map(|(m, _)| m),
                         _ => Ok("Conformité réévaluée.".into()),
                     };
                     let message = resultat.unwrap_or_else(|e| format!("Échec : {e}"));

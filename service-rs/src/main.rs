@@ -333,10 +333,8 @@ fn main() {
         // Désinstallation : remet les valeurs d'origine de toutes les règles appliquées par deR4Tizer
         initialiser_com();
         let toutes: Vec<&baseline::Regle> = baseline::REGLES.iter().collect();
-        match baseline::annuler(&toutes) {
+        match baseline::annuler(&toutes).map(|(m, _)| m) {
             Ok(m) => println!("Baseline : {m}"),
-            // L'action du MSI ignore code de retour et sortie, et le dossier de données (journal, sauvegarde) est effacé
-            // ensuite : l'échec est dit dans %SystemRoot%\Temp et au journal d'événements (suite de DL, F7)
             Err(e) => {
                 let texte = format!("deR4Tizer : retour aux réglages d'origine incomplet ({e})");
                 println!("{texte}");
