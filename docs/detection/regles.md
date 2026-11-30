@@ -1220,9 +1220,12 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   Integrity, Other System Events, Logoff, Account Lockout, Authentication Policy Change, Network Policy Server), with
   their audit events. The finding names those read at 0, on Windows 11 only, when the file is the one an earlier version
   wrote (exact content) or was removed by a later one; once per start of the service, then only if one more is seen.
-  Nothing is put back: the values before are not known. To put them back, as an administrator: `auditpol /set`.
+  Nothing is put back: the values before are not known. To put them back, as an administrator: `auditpol /set`, once
+  `audit.csv` is removed (by cancelling or applying an audit rule, or when no audit rule is left), otherwise the next
+  policy update sets them to 0 again; the alert says so. Raised in a VM, with its earlier text, after an upgrade from
+  the signed v4.4 (2026-11-30).
   The six were measured on one build (26300). **Expected false positives**: a subcategory set to 0 on purpose, or by
-  another tool or policy, is reported at each start. **Known false negatives**: baseline reverted by v4.4, or v4.4
+  another tool or policy, is reported at each start. **Known false negatives**: baseline reverted by v4.4, one rule whose first value was not 0 cancelled by v4.4, or v4.4
   uninstalled, before the update (the trace is lost); return to v4.4 (the mark is lost); `audit.csv` of a third party
   completed by deR4Tizer, or ours changed since. Test: `dl_3_sous_categories_coupees_signalees_jamais_remises`.
 

@@ -150,7 +150,7 @@ Each change of state of a collection (`collectes::instantane`) is written to the
   absence noted after the 5 min grace period), Info on return.
 - More than 6 changes within the hour: collection "instable", one line per hour at most (the message says so).
 - An interruption shorter than the thread's period (30 s) may go unseen.
-- Findings SAN-001, SAN-002, SAN-003, SAN-012 and SAN-013: `docs/detection/regles.md`.
+- Findings SAN-001, SAN-002, SAN-003, SAN-012, SAN-013, SAN-014 and SAN-016: `docs/detection/regles.md`.
 
 ## Reporting health (phase 4, PR 4.4b)
 

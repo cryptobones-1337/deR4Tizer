@@ -38,6 +38,23 @@ cargo test --release
   Not tried: a crash or a power cut during a rewrite, a write failure on a real file, refusals at the cancelling and at
   the uninstall, `audit.csv` and `gpt.ini` emptied or with a copy, a failing `gpupdate` (S-D1), a third-party size policy
   (D-04), a restart, a Windows in another language.
+- 2026-11-30, lot DL (`audit.csv` no longer written), between its security audits (by Claude, not independent): f0878e9 after three of them. Unit tests in the build VM: f0878e9
+  745 passed, 0 failed. After the fixes of the reviews: d5c7284 (tests only) 744 passed, 1 failed as expected; 127776c 745
+  passed, 0 failed; 37c7ea1 (tests only) 742 passed, 3 failed as expected; eab1f9c 745 passed, 0 failed. VM trials of the installed
+  unsigned build f0878e9, one pass each, Microsoft Defender active without exclusion, no detection listed; the signed
+  v4.4 with the same script as a control. Fresh installation: no `audit.csv`, no default subcategory changed (v4.4: six
+  at 0, file of 1368 bytes), ten audit settings kept after `gpupdate /force` and a restart; after the uninstall every
+  subcategory back to its first value except one set by a third party, which is kept, and the Security log back to
+  20 MB, still so after `gpupdate /force` and a restart. Upgrade from v4.4: nothing changed by the upgrade, SAN-016
+  raised; first rule cancelled: `audit.csv` removed, the rule back to 0 after `gpupdate /force`, the nine others kept;
+  after a restart the service applied the cancelled rule again; after the uninstall the six stay at 0. `audit.csv` of a third party
+  put before deR4Tizer: completed, then given back identical (192 bytes) by the uninstall; put after it: not touched by
+  the uninstall, completed then given back when a rule is applied in between. In the same VM, not joined to a domain, the settings stayed for 130 minutes after a restart, but Windows made no periodic policy refresh meanwhile (no event 4006 or 8006 in its Group Policy log): that refresh is not tried, only `gpupdate /force` and the restart.
+  The fresh installation and the upgrade tried again on 127776c, then on eab1f9c: same results. Also on 127776c, after an upgrade from v4.4, one pass each, two for a held file (in the first, the message of the cancelling was not read): file
+  held during a cancelling: said not complete, rule kept to be tried again, file removed by a second cancelling once
+  released; a third-party line added to the file: file kept, that setting applied, the settings of deR4Tizer given back
+  by the uninstall; file held during the uninstall: settings given back, file left, and the ten settings back with the
+  six at 0 after a restart, as on the signed v4.4. Not tried: a file changed during the cancelling, a failing `gpupdate`, the 64 KB rounding, another language or build of Windows.
 
 ## Build
 
