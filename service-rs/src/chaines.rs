@@ -683,7 +683,7 @@ impl Arbre {
 
     /// Met à jour la liste des processus ; garde 1 h les processus terminés pour reconstituer les chaînes
     pub fn maj(&mut self, liste: &HashMap<u32, InfoListe>) {
-        self.maj_avec(liste, &crate::natif::chemin_processus);
+        self.maj_avec(liste, &crate::natif::chemin_processus, &|_| None);
     }
 
     /// `maj`, avec la lecture du chemin d'un programme vivant (`natif::chemin_processus` ; synthétique dans les tests) :
@@ -692,7 +692,7 @@ impl Arbre {
     /// nom diffère, est un autre processus : nouvelle entrée, sans les signaux de l'ancien (T-1 ; `archiver`). Liste vide :
     /// elle n'a pas pu être lue (le service s'y voit toujours ; `natif::processus_lu` en erreur) : seuls les délais d'une
     /// heure passent, aucune fin n'est posée (D-14)
-    pub fn maj_avec(&mut self, liste: &HashMap<u32, InfoListe>, chemin_de: &dyn Fn(u32) -> String) {
+    pub fn maj_avec(&mut self, liste: &HashMap<u32, InfoListe>, chemin_de: &dyn Fn(u32) -> String, _creation_de: &dyn Fn(u32) -> Option<u64>) {
         if liste.is_empty() {
             self.purger();
             return;

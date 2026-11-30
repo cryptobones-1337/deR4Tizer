@@ -888,7 +888,7 @@ fn arbre_avec_chemins(processus: &[(u32, &str, u32)], chemins: &[(u32, &str)]) -
     let liste: std::collections::HashMap<u32, InfoListe> =
         processus.iter().map(|&(pid, nom, parent)| (pid, InfoListe { nom: nom.into(), parent })).collect();
     let chemins: std::collections::HashMap<u32, String> = chemins.iter().map(|&(p, c)| (p, c.to_string())).collect();
-    arbre.maj_avec(&liste, &|pid| chemins.get(&pid).cloned().unwrap_or_default());
+    arbre.maj_avec(&liste, &|pid| chemins.get(&pid).cloned().unwrap_or_default(), &|_| None);
     arbre
 }
 
@@ -1671,6 +1671,12 @@ fn t1_creation_heures_exactes() {
 
 // ------------------------------------------------------------ CHA-001 : mémoire des chaînes (audit du 2026-11-29, D-13 à D-15)
 
+/// Heure présente en FILETIME : les heures de naissance des tests D-13 en sont proches, car l'heure d'un signal est celle
+/// de son rattachement (D1)
+fn maintenant_ft() -> u64 {
+    crate::commun::filetime(std::time::SystemTime::now())
+}
+
 /// Suite des noms et score de la chaîne qui contient ce processus nommé (`None` : aucune)
 fn chaine_de(arbre: &crate::chaines::Arbre, nom: &str) -> Option<(String, i32)> {
     arbre.chaines().into_iter().find(|c| c.noeuds.iter().any(|n| n.nom == nom)).map(|c| (c.resume, c.score))
@@ -1682,7 +1688,8 @@ fn chaine_de(arbre: &crate::chaines::Arbre, nom: &str) -> Option<(String, i32)> 
 #[test]
 fn d13_ancetre_termine_garde_ses_signaux_pid_repris() {
     let explorateur = format!(r"{}\explorer.exe", crate::natif::dossier_windows());
-    let t = 134_000_000_000_000_000u64;
+    // Nés il y a une minute ; le repreneur, après les signaux
+    let t = maintenant_ft() - 600_000_000;
     for exactes in [false, true] {
         let mut arbre = arbre_avec_chemins(&[(100, "explorer", 4)], &[(100, &explorateur)]);
         if exactes {
@@ -1699,7 +1706,7 @@ fn d13_ancetre_termine_garde_ses_signaux_pid_repris() {
         arbre.signaler(300, 5, "deuxième");
         arbre.maj(&liste_t1(&[(100, "explorer", 4), (300, "pwsh", 200)]));
         if exactes {
-            arbre.creation_a(200, Some(100), r"C:\W\notepad.exe", None, Some(t + 200_000_000));
+            arbre.creation_a(200, Some(100), r"C:\W\notepad.exe", None, Some(maintenant_ft() + 10_000_000));
         }
         arbre.maj(&liste_t1(&[(100, "explorer", 4), (200, "notepad", 100), (300, "pwsh", 200)]));
         arbre.signaler(200, 7, "signal du repreneur");
@@ -1736,7 +1743,8 @@ fn d13_maillon_sans_signal_repris_deux_fois() {
 /// n'hérite pas des signaux de l'ancien porteur ; un processus terminé sans enfant perd les siens à la reprise
 #[test]
 fn d13_temoins_t1_repreneur_sans_heritage() {
-    let t = 134_000_000_000_000_000u64;
+    // Une minute plus tard : les signaux de l'ancien porteur sont posés avant la naissance du repreneur
+    let t = maintenant_ft() + 600_000_000;
     let explorateur = format!(r"{}\explorer.exe", crate::natif::dossier_windows());
     let mut arbre = crate::chaines::Arbre::default();
     arbre.fixer_pid_service(PID_SERVICE_ESSAI);
@@ -1754,6 +1762,112 @@ fn d13_temoins_t1_repreneur_sans_heritage() {
     arbre.creation_a(500, Some(100), r"C:\P\pwsh.exe", None, Some(t + 60));
     assert!(arbre.chaines().iter().all(|c| c.noeuds.iter().all(|n| !n.raisons.contains("sans enfant"))));
     assert!(arbre.alertes(&arbre.chaines()).is_empty());
+}
+
+/// D-13 (D1) : PID encore dans l'arbre, avec un enfant suivi. Le signal posé après la création du repreneur (Sysmon, lu avant
+/// son 4688) n'est celui ni de l'ancien porteur ni, faute de pouvoir l'attribuer, du repreneur ; celui posé avant reste à
+/// l'ancien porteur
+#[test]
+fn d13_signal_du_repreneur_avant_son_4688() {
+    let explorateur = format!(r"{}\explorer.exe", crate::natif::dossier_windows());
+    let t = maintenant_ft() - 600_000_000;
+    let mut arbre = crate::chaines::Arbre::default();
+    arbre.fixer_pid_service(PID_SERVICE_ESSAI);
+    arbre.creation_a(100, Some(4), &explorateur, None, Some(t));
+    arbre.creation_a(200, Some(100), r"C:\W\System32\cmd.exe", None, Some(t + 10));
+    arbre.creation_a(300, Some(200), r"C:\P\pwsh.exe", None, Some(t + 20));
+    arbre.signaler(200, 5, "ancien porteur");
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let naissance = maintenant_ft();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    arbre.signaler(200, 7, "signal du repreneur");
+    arbre.creation_a(200, Some(100), r"C:\G\git.exe", None, Some(naissance));
+    arbre.signaler(300, 6, "enfant");
+    assert_eq!(chaine_de(&arbre, "pwsh"), Some(("cmd → pwsh".into(), 11)), "ancien porteur : son seul signal");
+    assert_eq!(chaine_de(&arbre, "git"), None, "repreneur : aucun signal");
+    assert!(arbre.chaines().iter().all(|c| c.noeuds.iter().all(|n| !n.raisons.contains("signal du repreneur"))));
+    assert_eq!(arbre.signaux_test(200), 0);
+}
+
+/// S13-01 : le nom du 4688 et celui de la liste suivent la même règle (« .exe » retiré sans la casse, rien d'autre) : un
+/// programme « x.scr » ou « x.Exe » vivant, vu par les deux, n'est pas archivé, sa chaîne n'est pas coupée
+#[test]
+fn s13_01_meme_nom_dans_le_4688_et_la_liste() {
+    use crate::natif::sans_exe;
+    for (n, attendu) in [("x.exe", "x"), ("x.EXE", "x"), ("x.Exe", "x"), ("x.scr", "x.scr"), ("x.com", "x.com"), ("a.b.exe", "a.b"), ("x.exe.exe", "x.exe"),
+                         (".exe", ""), ("exe", "exe"), ("", ""), ("é.eXe", "é"), ("xéxe", "xéxe"), ("éxe", "éxe")] {
+        assert_eq!(sans_exe(n), attendu, "{n}");
+    }
+    crate::tests::torturer_texte("é.Exe", &mut |t| { let _ = sans_exe(t); });
+    let explorateur = format!(r"{}\explorer.exe", crate::natif::dossier_windows());
+    for fichier in ["x.scr", "x.Exe", "x.COM", "a.b.exe", "x"] {
+        let nom = sans_exe(fichier);
+        let t = maintenant_ft() - 100_000_000;
+        let mut arbre = crate::chaines::Arbre::default();
+        arbre.fixer_pid_service(PID_SERVICE_ESSAI);
+        arbre.creation_a(100, Some(4), &explorateur, None, Some(t));
+        arbre.creation_a(200, Some(100), &format!(r"C:\U\{fichier}"), None, Some(t + 10));
+        arbre.creation_a(300, Some(200), r"C:\P\pwsh.exe", None, Some(t + 20));
+        arbre.signaler(200, 5, "premier");
+        arbre.signaler(300, 7, "second");
+        let liste = liste_t1(&[(100, "explorer", 4), (200, nom, 100), (300, "pwsh", 200)]);
+        // Aucune heure de création lue : la règle de nom suffit
+        arbre.maj_avec(&liste, &|_| String::new(), &|_| None);
+        arbre.maj_avec(&liste, &|_| String::new(), &|_| None);
+        assert_eq!(arbre.anciens(), 0, "{fichier}");
+        let chaines = arbre.chaines();
+        assert_eq!(chaines.iter().map(|c| (c.resume.clone(), c.score)).collect::<Vec<_>>(), [(format!("{nom} → pwsh"), 12)], "{fichier}");
+        assert!(chaines[0].noeuds.iter().all(|n| n.vivant && n.fin_ft.is_none()), "{fichier}");
+        assert_eq!(arbre.alertes(&chaines).len(), 1, "{fichier}");
+    }
+}
+
+/// S13-01 : nom ou parent différent entre le 4688 et la liste (programme élevé, parent choisi, nom court) : l'entrée à heure
+/// exacte n'est archivée que si le porteur présent du PID est né après elle (ou n'est pas lu) ; sinon la liste corrige
+/// l'entrée, qui garde ses signaux et son enfant
+#[test]
+fn s13_01_porteur_vivant_jamais_archive() {
+    let explorateur = format!(r"{}\explorer.exe", crate::natif::dossier_windows());
+    let t = maintenant_ft() - 600_000_000;
+    let naissance = t + 10;
+    for (nom, parent) in [("cmd", 150u32), ("CMD~1", 100), ("CMD~1", 150)] {
+        for (lue, vivant) in [(Some(naissance), true), (Some(naissance - 50_000), true), (Some(naissance - 100_000_000), true),
+                              (Some(naissance - 100_000_001), false), (Some(naissance + 1), false), (None, false)] {
+            let mut arbre = crate::chaines::Arbre::default();
+            arbre.fixer_pid_service(PID_SERVICE_ESSAI);
+            arbre.creation_a(100, Some(4), &explorateur, None, Some(t));
+            arbre.creation_a(150, Some(4), &explorateur, None, Some(t));
+            arbre.creation_a(200, Some(100), r"C:\W\System32\cmd.exe", None, Some(naissance));
+            arbre.creation_a(300, Some(200), r"C:\P\pwsh.exe", None, Some(t + 20));
+            arbre.signaler(200, 5, "premier");
+            arbre.signaler(300, 7, "second");
+            let liste = liste_t1(&[(100, "explorer", 4), (150, "explorer", 4), (200, nom, parent), (300, "pwsh", 200)]);
+            arbre.maj_avec(&liste, &|_| String::new(), &|pid| { assert_eq!(pid, 200, "lue seulement en cas de différence"); lue });
+            let cas = format!("{nom} {parent} {lue:?}");
+            assert_eq!(arbre.anciens(), usize::from(!vivant), "{cas}");
+            // Entrée corrigée (ou remplacée) : plus aucune différence, rien n'est relu
+            arbre.maj_avec(&liste, &|_| String::new(), &|_| panic!("relue : {nom} {parent}"));
+            assert_eq!(arbre.anciens(), usize::from(!vivant), "{cas}");
+            let chaines = arbre.chaines();
+            let c = chaines.iter().find(|c| c.noeuds.iter().any(|n| n.nom == "pwsh")).expect("chaîne de pwsh");
+            assert_eq!((c.score, c.noeuds.len(), c.noeuds[0].vivant, c.noeuds[0].fin_ft.is_none()), (12, 2, vivant, vivant), "{cas}");
+            if vivant {
+                assert_eq!((c.noeuds[0].nom.as_str(), c.noeuds[0].parent_pid, c.noeuds[0].naissance_ft), (nom, parent, naissance), "{cas}");
+            }
+        }
+    }
+    // Parent corrigé vers le service : l'enfant hors de ses programmes est signalé, comme à l'entrée (T1134.004)
+    let mut arbre = crate::chaines::Arbre::default();
+    arbre.fixer_pid_service(PID_SERVICE_ESSAI);
+    arbre.creation_a(200, Some(100), r"C:\U\x.exe", None, Some(naissance));
+    arbre.maj_avec(&liste_t1(&[(100, "explorer", 4), (200, "x", PID_SERVICE_ESSAI)]), &|_| String::new(), &|_| Some(naissance));
+    assert_eq!((arbre.anciens(), arbre.signaux_test(200)), (0, 1));
+    assert_eq!(arbre.signal_test(200).1, ["T1134.004"]);
+    // Entrée posée par une liste (heure approchée) : les deux noms viennent de la même source, la différence est une reprise
+    let mut arbre = arbre_avec_chemins(&[(100, "explorer", 4), (200, "cmd", 100), (300, "pwsh", 200)], &[(100, &explorateur)]);
+    arbre.maj_avec(&liste_t1(&[(100, "explorer", 4), (200, "git", 100), (300, "pwsh", 200)]), &|_| String::new(), &|_| panic!("heure approchée : rien à lire"));
+    assert_eq!(arbre.anciens(), 1);
+    assert!(include_str!("chaines.rs").contains("self.maj_avec(liste, &crate::natif::chemin_processus, &crate::natif::creation_processus);"), "câblage");
 }
 
 /// D-13 : quand tous les signaux sont ceux d'un ancêtre dont le PID est repris, l'alerte ne donne pas ce PID (il désigne
@@ -1782,7 +1896,7 @@ fn d13_anciens_porteurs_bornes() {
     assert_eq!(arbre.anciens(), 1);
     arbre.maj(&liste_t1(&[(100, "explorer", 4), (200, "git", 100), (300, "autre", 100)]));
     assert_eq!(arbre.anciens(), 0, "enfant repris à son tour, sans enfant : plus personne n'en descend");
-    let t = 134_000_000_000_000_000u64;
+    let t = maintenant_ft() + 600_000_000;
     let mut arbre = crate::chaines::Arbre::default();
     arbre.fixer_pid_service(PID_SERVICE_ESSAI);
     arbre.creation_a(100, Some(4), &explorateur, None, Some(t));
@@ -1812,7 +1926,10 @@ fn d13_interface_refuse_un_processus_termine() {
     let gui = include_str!("../../src/Gui.cs");
     let debut = gui.find("void AgirSur(object tag, string action)").expect("AgirSur");
     let agir = &gui[debut..];
-    let garde = agir.find("if (besoinPid && (pid == null || pid <= 4 || (n != null && !string.IsNullOrEmpty(n.Fin)))) { MessageBox.Show(").expect("garde sur la fin publiée");
+    let message = "Ce processus est terminé : son PID a pu être repris par un autre programme. Rien n'est envoyé.";
+    let garde = agir.find(&format!("if (besoinPid && n != null && !string.IsNullOrEmpty(n.Fin)) {{ MessageBox.Show(L.T(\"{message}\"), \"deR4Tizer\"); return; }}"))
+        .expect("garde sur la fin publiée, avec son message");
+    assert!(include_str!("../../src/Langue.cs").contains(message), "message traduit");
     let question = agir.find("MessageBox.Show(libelles[action]").expect("question");
     let envoi = agir.find("Canal.Executer(").expect("envoi");
     assert!(garde < question && question < envoi, "garde avant la question et l'envoi");
@@ -2021,8 +2138,8 @@ fn t20_champs_publies_par_noeud() {
     arbre.creation_a(300, Some(200), r"C:\W\System32\cmd.exe", None, Some(t + 20));
     arbre.creation_a(400, Some(300), r"C:\P\pwsh.exe", None, Some(t + 30));
     let vivants = liste_t20(&[(100, "explorer", 4), (200, "WINWORD", 100), (300, "cmd", 200)]);
-    arbre.maj_avec(&vivants, &|_| String::new());
-    arbre.maj_avec(&vivants, &|_| String::new());
+    arbre.maj_avec(&vivants, &|_| String::new(), &|_| None);
+    arbre.maj_avec(&vivants, &|_| String::new(), &|_| None);
     arbre.signaler_code(300, 5, "document qui lance un interpréteur", &["T1204.002".to_string()], "PRC-001#document");
     arbre.signaler_code(400, 7, "PowerShell obscurci", &["T1059.001".to_string(), "T1027".to_string()], "PRC-002#PRC-002:obscurci");
     let chaines = arbre.chaines();
