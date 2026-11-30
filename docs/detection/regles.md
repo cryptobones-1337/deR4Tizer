@@ -1121,6 +1121,7 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
 | SAN-012 | Alerts not followed for lack of room: more than 500 unclosed incidents (the alert stays in `alertes.json`) | `sante.rs` | Critical | aucune (none) |
 | SAN-013 | Mini-SIEM history incomplete: events lost (queue of 20,000 full), events not written (file of the day at the cap of 1 GB / 30, about 34 MB, or impossible to open or to write, or event with an unreadable time), or file of a previous day deleted because of the total size (1 GB); or service log incomplete (lines not written to `journal.txt`) | `sante.rs`, `siem.rs`, `commun.rs` | Alert | aucune (none) |
 | SAN-014 | Configuration present but not loaded: `config.json` unreadable, refused (owner, hard links) or malformed after three attempts; the service runs with the default configuration and does not rewrite the file | `sante.rs`, `moniteur.rs`, `commun.rs` | Critical | aucune (none) |
+| SAN-016 | Default audit subcategories of Windows 11 read at 0 on a machine where an earlier version of deR4Tizer wrote `audit.csv`, which set to 0 every subcategory absent from the file | `baseline.rs`, `sante.rs` | Alert | aucune (none) |
 
 - **Rationale**: a switched-off collection silences the rules that depend on it; without a finding, this silence looks like
   a quiet machine. Cutting off the view of Defender is what an attacker gains most by doing (SAN-003).
@@ -1214,6 +1215,15 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   `commun::lire` (blocks, "known" databases, firewall history, network state…): present but not loaded, it
   is no longer rewritten as long as a read has not loaded it or seen it absent. Tests: `lot_a_lecture_absent_distinct_de_illisible`,
   `lot_a_fichier_non_charge_jamais_reecrit`, `lot_a_configuration_non_chargee_et_san014`. Trial in a VM still to be done.
+- **SAN-016** (DL-3, 2026-11-30, on main after v4.4): up to v4.4 the "logging" profile wrote a local `audit.csv`, and
+  Windows sets to 0 every subcategory absent from that file. Six that Windows 11 enables by default were lost (System
+  Integrity, Other System Events, Logoff, Account Lockout, Authentication Policy Change, Network Policy Server), with
+  their audit events. The finding names those read at 0, on Windows 11 only, when the file is the one an earlier version
+  wrote (exact content) or was removed by a later one; once per start of the service, then only if one more is seen.
+  Nothing is put back: the values before are not known. To put them back, as an administrator: `auditpol /set`.
+  **Expected false positives**: a subcategory set to 0 on purpose is reported at each start. **Known false negatives**:
+  baseline reverted by v4.4, or v4.4 uninstalled, before the update (the trace is lost); `audit.csv` of a third party
+  completed by deR4Tizer. Test: `dl_3_sous_categories_coupees_signalees_jamais_remises`.
 
 ## REP: response (phase 6)
 
