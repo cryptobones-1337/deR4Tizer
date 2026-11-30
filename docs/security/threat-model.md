@@ -217,7 +217,7 @@ as the service on the channel.
   `tache_longue_detection_sur_commande_non_masquee`). Each 4688 line is masked once, and masking costs linear time
   (a 32,768-character line built to slow it down is masked in a few milliseconds, test
   `masquer_secrets_cout_lineaire`; a line that names all the tools with a secret cost 17 to 24 times more, measured by
-  the audit of 2026-11-29 outside the service, D-23: the common tables are now read once per word, cost guard by counter
+  the audit of 2026-11-29 outside the service, D-23: on main after v4.4 the common tables are read once per word, cost guard by counter
   added, green in the build VM on 2026-11-30, time not measured). Alerts and response events written before this version keep the pieces of a
   secret cut before its `@` until they leave the history. Masking follows known patterns: for any tool (`net use`, `net user`, `/pass:`,
   `/password:`, `--password`, `-Password`, `-Credential`, `ConvertTo-SecureString`, `PGPASSWORD=` and similar
@@ -364,17 +364,18 @@ Privileged operations, audit of 2026-11-23: the local GPO is read fail-closed be
   is never deleted, and beyond its ceiling (1 GB / 30) the events of the day are no longer written but counted;
   it can therefore still silence the SIEM for the rest of the day, and make its queue overflow: finding SAN-013 says so
   (first loss, first ceiling, first purge by size; since D-21, audit of 2026-11-29, also the first event whose file of
-  the day cannot be opened or written, unit tests added, green in the build VM on 2026-11-30). The service log rotates over 5 generations
+  the day cannot be opened or written, on main after v4.4, unit tests added, green in the build VM on 2026-11-30). The service log rotates over 5 generations
   (A-8-3, fixed in the lab): provoked noise must write more than 10 MB to erase a line. A reader account that holds
   `journal.txt` or one of its generations open without delete sharing made generations disappear (four out of five with `journal.txt` held) and, with `journal.txt` held, the file
-  grow without bound (D-7); one that holds it without write sharing silenced it without a trace (D-22). Now a refused
+  grow without bound (D-7); one that holds it without write sharing silenced it without a trace (D-22). On main after v4.4, a refused
   rotation replaces no generation by a newer one, `journal.txt` stops at 4 MB (28 MB in all at worst, unless a file was already
   larger before this limit), and a line that cannot be
   written is counted and reported by SAN-013; the Windows event log (Application), readable by every interactive account,
-  receives only the running count and the reason, never the text of a line, at most once per minute; unit tests added,
+  receives only a running count (possibly behind) and the reason, never the text of a line, at most once per minute; unit tests added,
   green in the build VM on 2026-11-30, nothing tried with a real service. An event in the Application log is never a proof (any account can write
   one under the same source), and a loss under a lock that lasts until the service stops is not said afterwards. Such an account can still make the service lose the text of the
-  lines written while it holds `journal.txt`, and the Application log can be pushed out by noise. The SIEM (`siem\`, 30 days
+  lines written while it holds `journal.txt` (or beyond 4 MB while it holds a generation), make the threads that write a
+  line wait with an oplock (present before this change, not covered, no counter rises), and the Application log can be pushed out by noise. The SIEM (`siem\`, 30 days
   and 1 GB at most) and the service log (`journal.txt`, 2 MB, then `journal.1.txt` to `journal.5.txt`, each
   rotation stating the interval covered) stay on the monitored machine: an administrator can
   erase them, and an intrusion older than these limits is no longer there. Only a copy already sent elsewhere escapes this,
