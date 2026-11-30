@@ -271,6 +271,10 @@ impl Sante {
             "config.json est présent mais n'a pas pu être chargé (illisible, refusé ou mal formé) : deR4Tizer tourne avec la configuration par défaut \
              (réglages, remontée, filtrage) et ne réécrit pas le fichier ; les réglages sont refusés. Voir le journal, corriger ou retirer config.json, puis redémarrer le service".into()))
     }
+
+    pub fn observer_audit(&mut self, _coupees: &[&'static str]) -> Option<Alerte> {
+        None
+    }
 }
 
 /// Compteurs du battement quotidien (pur, testé) : collectes actives et indisponibles (Inconnue comptée indisponible ;

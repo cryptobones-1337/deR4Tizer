@@ -998,6 +998,13 @@ pub fn retrait_permis(de_nous: bool, automatique: bool) -> bool {
     de_nous && !automatique
 }
 
+pub const SIX_SOUS_CATEGORIES: [(&str, &str); 6] = [("", ""); 6];
+
+/// Sous-catégories d'audit coupées (amorce)
+pub fn sous_categories_coupees(_ecrit: bool, _lues: &[(&'static str, Option<u32>)]) -> Vec<&'static str> {
+    Vec::new()
+}
+
 /// audit.csv absent de la copie d'origine de la GPO ; copie absente, illisible ou pas un dossier : faux (doute)
 fn audit_absent_de_la_copie(dossier: &std::path::Path) -> bool {
     std::fs::symlink_metadata(dossier).map(|m| m.file_type().is_dir()).unwrap_or(false) && matches!(gpo::lire_ou_absent(&dossier.join("audit.csv")), Ok(None))
