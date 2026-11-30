@@ -363,6 +363,8 @@ pub struct EtatBaseline {
 struct Sauvegarde {
     /// id de règle -> liste (mécanisme, valeur d'origine ou null)
     regles: HashMap<String, Vec<(String, Option<String>)>>,
+    /// Un audit.csv écrit par deR4Tizer a été retiré : ses effets sur les autres sous-catégories restent (SAN-016)
+    audit_ecrit: bool,
 }
 
 /// Valeurs plus strictes qui satisfont une règle moins stricte posée sur la même clé (relecture de la baseline du
@@ -782,6 +784,7 @@ pub fn evaluer() -> EtatBaseline {
         });
     }
     let scores = totaux.into_iter().map(|(p, (ok, n))| (p.to_string(), if n == 0 { 0 } else { ok * 100 / n })).collect();
+    noter_sous_categories(&sauvegarde);
     noter_audit_fichiers(regles.iter().find(|r| r.id == "audit.fichiers").map_or("inconnu", |r| r.etat.as_str()));
     EtatBaseline { mis_a_jour: commun::maintenant(), regles, scores, message: gestion().unwrap_or_default() }
 }
@@ -998,11 +1001,36 @@ pub fn retrait_permis(de_nous: bool, automatique: bool) -> bool {
     de_nous && !automatique
 }
 
-pub const SIX_SOUS_CATEGORIES: [(&str, &str); 6] = [("", ""); 6];
+/// Sous-catégories activées par défaut par Windows 11, hors du catalogue, que l'audit.csv écrit jusqu'à la v4.4 mettait à 0
+/// (mesurées en VM, DL-3)
+pub const SIX_SOUS_CATEGORIES: [(&str, &str); 6] = [
+    ("{0CCE9212-69AE-11D9-BED3-505054503030}", "System Integrity"),
+    ("{0CCE9214-69AE-11D9-BED3-505054503030}", "Other System Events"),
+    ("{0CCE9216-69AE-11D9-BED3-505054503030}", "Logoff"),
+    ("{0CCE9217-69AE-11D9-BED3-505054503030}", "Account Lockout"),
+    ("{0CCE9230-69AE-11D9-BED3-505054503030}", "Authentication Policy Change"),
+    ("{0CCE9243-69AE-11D9-BED3-505054503030}", "Network Policy Server"),
+];
 
-/// Sous-catégories d'audit coupées (amorce)
-pub fn sous_categories_coupees(_ecrit: bool, _lues: &[(&'static str, Option<u32>)]) -> Vec<&'static str> {
-    Vec::new()
+/// Décision pure (DL-3) : sous-catégories à citer : audit.csv écrit par deR4Tizer et réglage à 0 ; illisible : pas citée.
+/// Jamais remises : les valeurs d'avant ne sont pas connues
+pub fn sous_categories_coupees(ecrit: bool, lues: &[(&'static str, Option<u32>)]) -> Vec<&'static str> {
+    lues.iter().filter(|(_, v)| ecrit && *v == Some(0)).map(|(n, _)| *n).collect()
+}
+
+/// Dernier relevé des sous-catégories coupées (SAN-016)
+static COUPEES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// Relevé à chaque évaluation (toutes les 10 min) ; aucune écriture
+fn noter_sous_categories(sauvegarde: &Sauvegarde) {
+    let ecrit = sauvegarde.audit_ecrit
+        || gpo::lire_audit(true).is_ok_and(|a| audit_de_nous(audit_absent_de_la_copie(&dossier_gpo_origine()), &a, &sauvegarde.regles));
+    let lues: Vec<_> = if ecrit { SIX_SOUS_CATEGORIES.iter().map(|(g, n)| (*n, gpo::audit_effectif(g))).collect() } else { Vec::new() };
+    *COUPEES.lock().unwrap_or_else(|e| e.into_inner()) = sous_categories_coupees(ecrit, &lues);
+}
+
+pub fn sous_categories_notees() -> Vec<&'static str> {
+    COUPEES.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// audit.csv absent de la copie d'origine de la GPO ; copie absente, illisible ou pas un dossier : faux (doute)
@@ -1417,6 +1445,7 @@ pub fn appliquer(regles_demandees: &[&Regle], automatique: bool) -> Result<Strin
     // appliquées sont relus, et tenus, à la valeur effective d'avant (changée par un tiers comprise)
     let retirer_audit = de_nous && !audit_poses.is_empty();
     if retirer_audit {
+        sauvegarde.audit_ecrit = true;
         for (guid, _, _) in &audit.lignes {
             if audit_poses.iter().any(|x| x.0 == *guid) {
                 continue;
@@ -1722,6 +1751,9 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
     // à leur valeur effective d'avant ; absent : jamais créé (DL-1, DL-3)
     let audit_modifie = audit_touche && audit_octets.is_some() && !de_nous;
     let retirer_audit = audit_touche && de_nous;
+    if retirer_audit {
+        sauvegarde.audit_ecrit = true;
+    }
     let mut audit_gardes: Vec<(String, &str, Option<u32>)> = Vec::new();
     if retirer_audit {
         for (guid, _, _) in &audit_lu {
