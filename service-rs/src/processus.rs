@@ -120,16 +120,56 @@ const NOM_PRC005: &str = "suppression des sauvegardes (typique d'un rançongicie
 
 /// Motifs lus dans le texte de la ligne : PRC-002 (l'interpréteur PowerShell est cherché dans la ligne) et PRC-004 (le
 /// navigateur est ancré sur son exécutable). PRC-003 et PRC-005 sont liés au programme lancé (`MOTIFS_PROGRAMMES`)
-fn regles_texte() -> &'static (Regex, Regex) {
-    static R: OnceLock<(Regex, Regex)> = OnceLock::new();
+fn regles_texte() -> &'static (MotifTexte, MotifTexte) {
+    static R: OnceLock<(MotifTexte, MotifTexte)> = OnceLock::new();
     R.get_or_init(|| {
         (
-            Regex::new(&format!("(?i){INTERPRETEUR_PRC002}({})", MOTIFS_PRC002.iter().map(|(_, m, _)| *m).collect::<Vec<_>>().join("|"))).unwrap(),
+            MotifTexte::prc002(&MOTIFS_PRC002.iter().map(|(_, m, _)| *m).collect::<Vec<_>>().join("|")),
             // Navigateurs Chromium (audit du 2026-11-23, A-7-9 : Vivaldi, Opera, Arc, Yandex dont le programme s'appelle
             // browser.exe, reconnu dans son seul dossier ; Chromium s'appelle chrome.exe). Firefox n'est pas retenu
-            Regex::new(r#"(?i)((^|[\\/"\s])(chrome|msedge|brave|vivaldi|opera|arc)\.exe|\\yandexbrowser\\application\\browser\.exe)"?\s.*--remote-debugging-(port|pipe)"#).unwrap(),
+            MotifTexte::nouveau(r#"((^|[\\/"\s])(chrome|msedge|brave|vivaldi|opera|arc)\.exe|\\yandexbrowser\\application\\browser\.exe)"?\s.*--remote-debugging-(port|pipe)"#),
         )
     })
+}
+
+/// Noms (`nom_programme`) des navigateurs de PRC-004 (browser : Yandex, que le motif ne reconnaît que dans son dossier)
+const NAVIGATEURS_PRC004: &[&str] = &["chrome", "msedge", "brave", "vivaldi", "opera", "arc", "browser"];
+
+/// PRC-002 : dans la lecture qui franchit les sauts de ligne, milieu d'un motif (`.*`) : trois sauts au plus, une suite de
+/// lignes vides en compte un (deux mots éloignés d'un long script ne font pas un motif ; aucun compteur long : coût borné)
+const MILIEU_PRC002: &str = r".*(?:\n\s*.*){0,3}";
+
+/// Motif lu dans le texte de la ligne, en deux lectures : `.` s'arrête au saut de ligne (tout programme), ou le franchit
+/// (seulement quand la ligne est celle de PowerShell, ou le programme l'un des navigateurs de PRC-004 : un saut de ligne
+/// entre l'interpréteur et le motif cachait le motif). La ligne d'un autre programme qui porte les deux mots sur deux
+/// lignes n'alerte pas plus qu'avant, sauf si son premier mot est PowerShell
+struct MotifTexte {
+    par_ligne: Regex,
+    entier: Regex,
+}
+
+impl MotifTexte {
+    fn nouveau(motif: &str) -> MotifTexte {
+        MotifTexte { par_ligne: Regex::new(&format!("(?i){motif}")).unwrap(), entier: Regex::new(&format!("(?is){motif}")).unwrap() }
+    }
+
+    /// Motif de PRC-002 précédé de l'interpréteur : l'interpréteur aussi loin qu'on veut, le milieu du motif borné
+    fn prc002(m: &str) -> MotifTexte {
+        MotifTexte {
+            par_ligne: Regex::new(&format!("(?i){INTERPRETEUR_PRC002}(?:{m})")).unwrap(),
+            entier: Regex::new(&format!("(?i)(?s:{INTERPRETEUR_PRC002})(?:{})", m.replace(".*", MILIEU_PRC002))).unwrap(),
+        }
+    }
+
+    fn vu(&self, ligne: &str, programme_vise: bool) -> bool {
+        self.par_ligne.is_match(ligne) || (programme_vise && ligne.contains('\n') && self.entier.is_match(ligne))
+    }
+}
+
+/// Décision pure : la ligne est-elle celle de PowerShell ? Son premier mot : celui que `ligne_pour_motifs` pose pour un
+/// processus reconnu par son image ou son nom d'origine, ou celui de la commande (démarrage automatique)
+fn ligne_de_powershell(ligne: &str) -> bool {
+    programme_en_tete(ligne).is_some_and(|(p, _)| POWERSHELLS.contains(&p.as_str()))
 }
 
 /// Noms d'origine (ressource de version, champ OriginalFileName de Sysmon 1) de PowerShell : Windows PowerShell et
@@ -194,13 +234,13 @@ pub(crate) fn suspicions_programme(programmes: &[String], ligne: &str) -> Vec<(&
     let vus = motifs_programme(programmes, ligne);
     let vu = |id: &str| vus.iter().any(|m| m.regle == id);
     let mut r = Vec::new();
-    if prc002.is_match(ligne) {
+    if prc002.vu(ligne, ligne_de_powershell(ligne)) {
         r.push((NOM_PRC002, crate::regles::PRC_002));
     }
     if vu(crate::regles::PRC_003) {
         r.push((NOM_PRC003, crate::regles::PRC_003));
     }
-    if prc004.is_match(ligne) {
+    if prc004.vu(ligne, programmes.iter().any(|p| NAVIGATEURS_PRC004.contains(&p.as_str()))) {
         r.push((NOM_PRC004, crate::regles::PRC_004));
     }
     if vu(crate::regles::PRC_005) {
@@ -477,21 +517,23 @@ const MOTIFS_PRC002: &[(&str, &str, &[&str])] = &[
         r"|-w(?:indowstyle)?\s+h(?:idden)?.*(?:http|iex|-enc)"), &["T1059.001"]),
 ];
 
-fn motifs_prc002() -> &'static [(Regex, &'static str, &'static [&'static str])] {
-    static M: OnceLock<Vec<(Regex, &'static str, &'static [&'static str])>> = OnceLock::new();
-    M.get_or_init(|| MOTIFS_PRC002.iter().map(|(c, m, t)| (Regex::new(&format!("(?i){INTERPRETEUR_PRC002}(?:{m})")).unwrap(), *c, *t)).collect())
+fn motifs_prc002() -> &'static [(MotifTexte, &'static str, &'static [&'static str])] {
+    static M: OnceLock<Vec<(MotifTexte, &'static str, &'static [&'static str])>> = OnceLock::new();
+    M.get_or_init(|| MOTIFS_PRC002.iter().map(|(c, m, t)| (MotifTexte::prc002(m), *c, *t)).collect())
 }
 
 /// Codes des motifs PRC-002 qui correspondent, dans l'ordre de la table (`obscurci`, `telecharge`)
 pub(crate) fn codes_prc002(ligne: &str) -> Vec<&'static str> {
-    motifs_prc002().iter().filter(|(r, _, _)| r.is_match(ligne)).map(|(_, c, _)| *c).collect()
+    let powershell = ligne_de_powershell(ligne);
+    motifs_prc002().iter().filter(|(r, _, _)| r.vu(ligne, powershell)).map(|(_, c, _)| *c).collect()
 }
 
 /// Décision pure (testée) : techniques ATT&CK d'une alerte PRC-002, celles de chaque motif qui correspond (sans doublon,
 /// dans l'ordre de la table, séparées par « / ») ; vide sinon
 pub(crate) fn technique_prc002(ligne: &str) -> String {
     let mut t: Vec<&str> = Vec::new();
-    for (_, _, ids) in motifs_prc002().iter().filter(|(r, _, _)| r.is_match(ligne)) {
+    let powershell = ligne_de_powershell(ligne);
+    for (_, _, ids) in motifs_prc002().iter().filter(|(r, _, _)| r.vu(ligne, powershell)) {
         for id in ids.iter() {
             if !t.contains(id) {
                 t.push(id);
@@ -549,7 +591,9 @@ const POWERSHELLS: &[&str] = &["powershell", "pwsh", "powershell_ise"];
 /// `bootstatuspolicy ignoreallfailures`, et diskshadow dont la ligne dit `delete shadows` (diskshadow /s seul : le
 /// script n'est pas lu, la ligne ne dit pas s'il supprime). D-16 : clichés supprimés aussi par les alias rcim et rwmi en
 /// position de commande, « % Delete » ou « ForEach-Object Delete », sauts de ligne compris (la lecture seule n'est pas
-/// visée)
+/// visée). Les motifs de portée programme franchissent les sauts de ligne (`(?is)`) sur la ligne de leur programme ; une
+/// commande en tête d'un interpréteur s'arrête au saut de ligne. De portée interpréteur : powershell_wmi (PowerShell seul),
+/// diskshadow_texte (cmd compris) ne les franchit pas, diskshadow_lignes les franchit pour PowerShell seul
 const MOTIFS_PROGRAMMES: &[MotifProgramme] = &[
     motif(crate::regles::PRC_003, "certutil", &["certutil"], Portee::Programme, r"[-/](?:urlcache|decode)|[-/](?:verifyctl|f)\b.*https?://", "T1105"),
     motif(crate::regles::PRC_003, "bitsadmin", &["bitsadmin"], Portee::Programme, r"/transfer", "T1197"),
@@ -572,12 +616,16 @@ const MOTIFS_PROGRAMMES: &[MotifProgramme] = &[
         r#"|\|\s*(?:%|foreach(?:-object)?)\s+(?:-m[a-z]*[\s:]\s*)?["']?delete\b)"#), ""),
     // Texte passé à diskshadow lancé après un séparateur (tube, ou script écrit puis lu par /s dans la même ligne)
     motif(crate::regles::PRC_005, "diskshadow_texte", &["cmd", "powershell", "pwsh"], Portee::Interpreteur,
-          r#"delete\s+shadows.*[|&]\s*["']?(?:[^\s"'|&]*[\\/])?diskshadow(?:\.exe)?(?:[\s"']|$)"#, ""),
+          r#"delete\s+shadows(?-s:.*)[|&]\s*["']?(?:[^\s"'|&]*[\\/])?diskshadow(?:\.exe)?(?:[\s"']|$)"#, ""),
+    // Le même texte sur plusieurs lignes (chaîne ou here-string) : PowerShell seul, jamais cmd, qui arrête sa commande au
+    // saut de ligne ; pas sur une ligne qui commence par « # » (commentaire)
+    motif(crate::regles::PRC_005, "diskshadow_lignes", &["powershell", "pwsh"], Portee::Interpreteur,
+          r#"(?:^|\n)[^\S\n]*(?:[^\s#][^\n]*)?delete\s+shadows.*[|&]\s*["']?(?:[^\s"'|&]*[\\/])?diskshadow(?:\.exe)?(?:[\s"']|$)"#, ""),
 ];
 
 fn motifs_programmes() -> &'static [(Regex, &'static MotifProgramme)] {
     static M: OnceLock<Vec<(Regex, &'static MotifProgramme)>> = OnceLock::new();
-    M.get_or_init(|| MOTIFS_PROGRAMMES.iter().map(|m| (Regex::new(&format!("(?i){}", m.motif)).unwrap(), m)).collect())
+    M.get_or_init(|| MOTIFS_PROGRAMMES.iter().map(|m| (Regex::new(&format!("(?is){}", m.motif)).unwrap(), m)).collect())
 }
 
 /// Noms (`nom_programme`) d'un processus : son image, et le nom d'origine du fichier lu par Sysmon (copie renommée)
