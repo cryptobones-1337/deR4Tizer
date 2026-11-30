@@ -1854,6 +1854,9 @@ fn s13_01_porteur_vivant_jamais_archive() {
             assert_eq!((c.score, c.noeuds.len(), c.noeuds[0].vivant, c.noeuds[0].fin_ft.is_none()), (12, 2, vivant, vivant), "{cas}");
             if vivant {
                 assert_eq!((c.noeuds[0].nom.as_str(), c.noeuds[0].parent_pid, c.noeuds[0].naissance_ft), (nom, parent, naissance), "{cas}");
+                // Audit, A-1 : le même 4688 lu une seconde fois (nom et parent d'origine) n'efface ni l'entrée corrigée ni ses signaux
+                arbre.creation_a(200, Some(100), r"C:\W\System32\cmd.exe", None, Some(naissance));
+                assert_eq!((arbre.anciens(), arbre.signaux_test(200)), (0, 1), "{cas}, 4688 relu");
             }
         }
     }
