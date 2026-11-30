@@ -4035,6 +4035,31 @@ fn d8_lecteurs_non_charges_jamais_reecrits() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// R-3 (essai VM du 2026-11-30) : des droits sans la lecture d'un compte autorisé ne sont pas conformes, sinon un
+/// sous-dossier fermé pendant que la liste était illisible n'est jamais rendu à ses lecteurs
+#[test]
+fn d8_r3_lecteur_absent_des_droits_non_conforme() {
+    use crate::protection::droits_lecture_de;
+    const SY: &str = "S-1-5-18";
+    const BA: &str = "S-1-5-32-544";
+    let (un, deux) = (lecteur_test(1), lecteur_test(2));
+    let ferme = securite(BA, true, &[(true, 0x1f01ff, SY), (true, 0x1f01ff, BA)]);
+    let pour_un = securite(BA, true, &[(true, 0x1f01ff, SY), (true, 0x1f01ff, BA), (true, 0x1200a9, &un.sid)]);
+    let partiel = securite(BA, true, &[(true, 0x1f01ff, SY), (true, 0x1f01ff, BA), (true, 0x100080, &un.sid)]);
+    let refus = securite(BA, true, &[(false, 0x1200a9, &un.sid), (true, 0x1f01ff, SY), (true, 0x1f01ff, BA)]);
+    let (_, conforme) = droits_lecture_de(Some(&[un.clone()]));
+    assert!(conforme(&ferme).is_err(), "lecteur absent");
+    assert!(conforme(&partiel).is_err(), "lecture incomplète");
+    assert!(conforme(&refus).is_err(), "entrée de refus seule");
+    assert!(conforme(&pour_un).is_ok());
+    let (_, conforme) = droits_lecture_de(Some(&[un.clone(), deux]));
+    assert!(conforme(&pour_un).is_err(), "second lecteur absent");
+    let (_, conforme) = droits_lecture_de(Some(&[]));
+    assert!(conforme(&ferme).is_ok(), "aucun lecteur : droits fermés conformes");
+    let (_, conforme) = droits_lecture_de(None);
+    assert!(conforme(&ferme).is_ok(), "liste non chargée : droits fermés conformes");
+}
+
 /// D-8 : comptes autorisés non chargés : les droits déjà en place d'un sous-dossier lu par l'interface (chronologies) sont
 /// gardés (lecture d'un compte permise, écriture jamais) ; comptes chargés : la règle exacte, comme avant. Câblage
 #[test]
