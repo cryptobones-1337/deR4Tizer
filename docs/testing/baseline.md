@@ -21,8 +21,12 @@ cargo test --release
 - The `windows` job of the CI runs the same command (MSVC toolchain) on every PR and on `main`, and checks that the
   service does not depend on the Visual C++ runtime (`dumpbin /dependents`). GitHub Actions was disabled from
   2026-10-22 to 2026-11-17; since then, this job runs on every PR (469 passed on 2026-11-19, run 44480286774 (PR #205, `cd36ee4`, 2026-11-19)).
-- 2026-11-30, batch D (D-17, D-18, then the fixes after its two reviews and its security audit): `cargo check --tests --locked` (MSVC toolchain, local): no error. Unit tests
-  added, not run yet.
+- 2026-11-30, batch D (D-17, D-18, then the fixes after its two reviews and its security audit): `cargo check --tests --locked` (MSVC toolchain, local): no error. Unit
+  tests in the build VM: 2c03e54 (tests only) 708 passed, 10 failed; 15715b7 (tests only) 715 passed, 4 failed; b6db020
+  719 passed, 0 failed. One intermittent Microsoft Defender detection during one of two passes of 15715b7, object
+  unknown, none in the second pass. VM trial of the installed unsigned build b6db020: 12 checks passed, 1 failed (limit
+  D-03); signed v4.4 with the same script: 8 passed, 5 failed. Windows maintenance had not ended at the start of the trials.
+  Not tried: a crash or a power cut during a rewrite, a Windows in another language.
 
 ## Build
 
