@@ -31,6 +31,9 @@ const SDDL_DOSSIER: &str = "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 pub const SID_SYSTEME: &str = "S-1-5-18";
 pub const SID_ADMINISTRATEURS: &str = "S-1-5-32-544";
 
+/// Lecture et parcours accordés aux comptes lecteurs (0x1200a9)
+const LECTURE: u32 = 0x0012_00a9;
+
 /// Droits qui permettent d'écrire, de supprimer ou de changer les droits (fichiers et dossiers)
 const DROITS_ECRITURE: u32 = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 // données, ajout, attributs étendus, suppression d'enfants, attributs
     | 0x1_0000 | 0x4_0000 | 0x8_0000 // DELETE, WRITE_DAC, WRITE_OWNER
@@ -260,13 +263,20 @@ pub fn droits_lecture_de(lecteurs: Option<&[Lecteur]>) -> (String, Conforme) {
     let Some(l) = lecteurs else { return (sddl_racine(&[]), Box::new(racine_conforme)) };
     let sids: Vec<String> = sids_lecteurs(l).into_iter().map(String::from).collect();
     (sddl_racine(l), Box::new(move |s| {
-        droits_conformes(s, &[SID_SYSTEME, SID_ADMINISTRATEURS], &sids.iter().map(String::as_str).collect::<Vec<_>>())
+        droits_conformes(s, &[SID_SYSTEME, SID_ADMINISTRATEURS], &sids.iter().map(String::as_str).collect::<Vec<_>>())?;
+        // Lecteur autorisé sans sa lecture : reposée (R-3, sinon un dossier fermé par retirer_lecteurs le reste)
+        let lu = |sid: &str| s.aces.iter().any(|a| a.autorise && !a.heritage_seul && a.sid == sid && a.masque & LECTURE == LECTURE);
+        match sids.iter().find(|x| !lu(x.as_str())) {
+            Some(x) => Err(format!("lecture absente pour {x}")),
+            None => Ok(()),
+        }
     }))
 }
 
 /// Comptes non chargés au démarrage (audit du lot A2, S-01) : un sous-dossier à droits propres est ramené, comme la racine, à
 /// SYSTEM et aux administrateurs ; sinon un compte retiré de la liste y gardait la lecture après le redémarrage. Les lecteurs
-/// y reviennent dès que la liste est lue (incidents.rs, chaque minute)
+/// y reviennent une fois la liste lue : leur absence rend les droits non conformes (droits_lecture_de, R-3), et
+/// incidents.rs les repose chaque minute
 fn retirer_lecteurs(racine: &Path, id: &str) -> Result<(), String> {
     let (sddl, conforme) = droits_lecture_de(Some(&[]));
     retirer_lecteurs_avec(racine, id, &sddl, &conforme)
