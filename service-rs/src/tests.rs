@@ -10243,6 +10243,7 @@ fn audit_d_4_contenu_du_dossier_d_installation() {
 
     // Élément hors paquet : refusé quel que soit son propriétaire, et nommé ; l'absence d'extension .dll n'y change rien
     for (nom, dossier) in [("iphlpapi.dll", false), ("CRYPTBASE.dll", false), ("deR4TizerSvc.exe.local", true), ("deR4TizerSvc.exe.manifest", false),
+                           ("deR4Tizer.exe.config", false),
                            ("notes.txt", false), ("wbem", true)] {
         let p = d.join(nom);
         if dossier { std::fs::create_dir(&p).unwrap() } else { std::fs::write(&p, b"temoin").unwrap() }
@@ -10363,6 +10364,44 @@ fn audit_d_4_dll_importees_cherchees_dans_system32() {
     assert_eq!(drapeaux_dll_importees(b"MZ"), None, "témoin illisible");
     let nous = std::fs::read(std::env::current_exe().unwrap()).unwrap();
     assert_eq!(drapeaux_dll_importees(&nous), Some(0x800), "/DEPENDENTLOADFLAG:0x800 absent de l'édition de liens");
+}
+
+/// A3-1 (audit du lot A3) : manifeste incorporé (ressource 24, RT_MANIFEST, numéro 1 d'un exécutable), sans élévation
+/// demandée. Option d'édition de liens de `.cargo/config.toml`, propre à MSVC : lue dans l'exécutable du test, lié avec la
+/// même configuration que le service
+#[test]
+#[cfg_attr(not(target_env = "msvc"), ignore = "option propre à l'éditeur de liens MSVC")]
+fn audit_a3_1_manifeste_incorpore() {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{FreeLibrary, HANDLE};
+    use windows::Win32::System::LibraryLoader::{
+        FindResourceW, LoadLibraryExW, LoadResource, LockResource, SizeofResource, LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+    };
+    const RT_MANIFEST: usize = 24;
+    // Fichier ouvert comme données : rien n'y est exécuté
+    let ressource = |chemin: &str, numero: usize| -> Option<String> {
+        unsafe {
+            let m = LoadLibraryExW(PCWSTR(crate::natif::large(chemin).as_ptr()), HANDLE::default(), LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE)
+                .unwrap_or_else(|e| panic!("{chemin} non ouvert : {e}"));
+            let r = FindResourceW(m, PCWSTR(numero as *const u16), PCWSTR(RT_MANIFEST as *const u16));
+            let texte = if r.is_invalid() {
+                None
+            } else {
+                let (p, n) = (LockResource(LoadResource(m, r).unwrap()) as *const u8, SizeofResource(m, r) as usize);
+                assert!(!p.is_null() && n > 0, "{chemin} : ressource vide");
+                Some(String::from_utf8_lossy(std::slice::from_raw_parts(p, n)).to_string())
+            };
+            let _ = FreeLibrary(m);
+            texte
+        }
+    };
+    // Témoins de la lecture : le manifeste d'un programme de Windows est trouvé, un numéro absent ne l'est pas
+    let cmd = crate::natif::systeme32("cmd.exe");
+    assert!(ressource(&cmd, 1).is_some_and(|t| t.contains("<assembly")), "témoin : manifeste de cmd.exe");
+    assert_eq!(ressource(&cmd, 4242), None, "témoin : numéro absent");
+    let nous = ressource(&std::env::current_exe().unwrap().to_string_lossy(), 1).expect("aucun manifeste incorporé");
+    assert!(nous.contains("<assembly") && nous.contains("asInvoker"), "{nous}");
+    assert!(!nous.contains("requireAdministrator") && !nous.contains("highestAvailable") && !nous.contains("autoElevate"), "{nous}");
 }
 
 /// La tâche cible notre exécutable, reconnu par son empreinte : pas de remarque de persistance ni d'interpréteur
