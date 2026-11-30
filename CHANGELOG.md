@@ -2,13 +2,24 @@
 
 ## Unreleased
 
+- Security baseline: the "logging" profile no longer creates `audit.csv`; its audit settings are made with `auditpol`,
+  so a new installation no longer sets six default audit subcategories of Windows to 0, and the uninstall gives back
+  every audit setting (except one set since by a third party, kept) and the effective size of the Security log, read
+  again after the policy update (D-03, lot DL). The file of an earlier version, recognised byte for byte, is copied then
+  removed only by a cancelling or an application asked by an administrator; at the slightest doubt it is kept. SAN-016
+  names the six read at 0 on a machine upgraded from v4.4: they are not put back. The file of a third party is still
+  completed, then given back. Exchanged for it: Windows no longer applies the settings again at each policy update.
+  Remaining: `gpt.ini` and `Registry.pol` stay after the uninstall; a file held by another program during the uninstall
+  stays and Windows applies its settings again at the next restart (signed v4.4 too). Tried in a VM with unsigned
+  builds, one pass per case, the signed v4.4 as a control; a periodic policy refresh was not observed, so not tried
+  (details: `docs/testing/baseline.md`). (#347)
 - Security baseline: before a local Group Policy file is rewritten in place, its original is copied next to it, and put
   back if the write fails (if that fails too, the copy stays); a leftover copy that differs, or a file found empty although deR4Tizer wrote it, makes
   applying and cancelling refuse before any write (D-17). Cancelling leaves an audit setting, or a size of the Security
   log, changed since by a third party (D-18). The audit policy is read as bits, no longer in the translated text of
   `auditpol`. Tried once in a VM with an unsigned build: 12 checks passed, 1 failed (signed v4.4: 8 and 5). The failed
   check, with this build: a third-party audit setting kept by the cancelling is set to 0 by the next
-  `gpupdate /force`. Not fixed, in v4.4 too: the "logging" profile sets six default audit subcategories of Windows to 0
+  `gpupdate /force`. Not fixed by this change, in v4.4 too (see the entry above): the "logging" profile sets six default audit subcategories of Windows to 0
   and never gives them back; `audit.csv` and `Registry.pol`, absent before, stay after the uninstall; the effective
   size of the Security log stays at 1 GB after the cancelling. Not tried: a crash or a write failure during a
   rewrite, the refusals at the cancelling and at the uninstall (other limits: `docs/testing/baseline.md`). (#345)
