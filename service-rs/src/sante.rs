@@ -1,5 +1,5 @@
 //! Santé des collectes (phase 4, PR 4.4a) : historique des changements d'état des collectes dans le SIEM (source
-//! « sante ») et constats SAN-001, SAN-002, SAN-003, SAN-012, SAN-013 et SAN-014. La décision (`Sante::observer`) est pure et testée ;
+//! « sante ») et constats SAN-001, SAN-002, SAN-003, SAN-012, SAN-013, SAN-014 et SAN-016. La décision (`Sante::observer`) est pure et testée ;
 //! le fil « sante » du moniteur l'applique toutes les 30 s, hors du verrou du moniteur, qu'il ne prend que pour lire le
 //! compteur des alertes non suivies.
 
@@ -284,7 +284,8 @@ impl Sante {
         Some(constat(regles::SAN_016, "Alerte", "stratégie d'audit",
             format!("{} sous-catégorie(s) d'audit activée(s) par défaut par Windows sont à 0 et une version précédente de deR4Tizer, dont l'audit.csv \
                  coupait les sous-catégories absentes du fichier, a pu les couper : {}. Les valeurs d'avant ne sont pas connues : deR4Tizer ne les remet pas. \
-                 À rétablir au besoin en administrateur avec auditpol", coupees.len(), coupees.join(", "))))
+                 Tant que cet audit.csv est en place, chaque mise à jour des stratégies les remet à 0 : pour le retirer, annulez ou appliquez une règle \
+                 d'audit de la page Baseline. Puis, au besoin, rétablissez-les en administrateur avec auditpol", coupees.len(), coupees.join(", "))))
     }
 }
 
