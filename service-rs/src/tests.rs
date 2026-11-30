@@ -2267,6 +2267,111 @@ fn audit_d_18_taille_de_journal_jamais_reduite_sous_celle_d_un_tiers() {
 }
 
 #[test]
+fn dl_1_audit_csv_de_nous_au_moindre_doute_non() {
+    // DL-1, DL-3 : audit.csv n'est retiré que si chaque ligne est celle que deR4Tizer a écrite pour une règle encore
+    // appliquée, et que le fichier manquait dans la copie d'origine ; au moindre doute, il est celui d'un tiers
+    use crate::baseline::audit_de_nous;
+    use crate::gpo::AuditCsv;
+    use std::collections::HashMap;
+    const FIC: &str = "{0CCE921D-69AE-11D9-BED3-505054503030}";
+    const POL: &str = "{0CCE922F-69AE-11D9-BED3-505054503030}";
+    let origine = |g: &str, n: &str, v: Option<&str>| vec![(format!("audit|{g}|{n}"), v.map(String::from))];
+    let regles = |fic: Option<&str>| HashMap::from([
+        ("audit.fichiers".to_string(), origine(FIC, "Audit File System", fic)),
+        ("audit.politique".to_string(), origine(POL, "Audit Audit Policy Change", Some("1"))),
+        ("journal.taches".to_string(), vec![("journal|X".to_string(), Some("false".to_string()))]),
+    ]);
+    let csv = |l: &[(&str, &str, u32)]| AuditCsv { lignes: l.iter().map(|x| (x.0.to_string(), x.1.to_string(), x.2)).collect(), autres: vec![] };
+    let (f, p) = ((FIC, "Audit File System", 1), (POL, "Audit Audit Policy Change", 3));
+    let r = regles(Some("0"));
+    assert!(audit_de_nous(true, &csv(&[f, p]), &r), "posées par nous");
+    assert!(audit_de_nous(true, &csv(&[f]), &r), "une partie des règles");
+    assert!(audit_de_nous(true, &csv(&[(FIC, "Audit File System", 3)]), &regles(Some("2"))), "origine et réglage");
+    assert!(!audit_de_nous(false, &csv(&[f, p]), &r), "présent à l'origine, ou copie illisible");
+    assert!(!audit_de_nous(true, &csv(&[]), &r), "aucune ligne");
+    assert!(!audit_de_nous(true, &csv(&[f, (POL, "Audit Audit Policy Change", 1)]), &r), "valeur changée");
+    assert!(!audit_de_nous(true, &csv(&[f, ("{0CCE9217-69AE-11D9-BED3-505054503030}", "Audit Account Lockout", 1)]), &r), "sous-catégorie étrangère");
+    assert!(!audit_de_nous(true, &csv(&[f, (POL, "Strategie", 3)]), &r), "autre nom");
+    assert!(!audit_de_nous(true, &AuditCsv { autres: vec!["option".into()], ..csv(&[f]) }, &r), "autre ligne");
+    assert!(!audit_de_nous(true, &csv(&[f]), &HashMap::new()), "sauvegarde sans la règle");
+    assert!(!audit_de_nous(true, &csv(&[f]), &regles(None)), "origine inutilisable");
+    assert!(!audit_de_nous(true, &csv(&[f]), &regles(Some("4"))), "origine hors de 0..3");
+    // Entrée d'audit rangée sous une autre règle : étrangère (S220-03)
+    let deplacee = HashMap::from([("audit.politique".to_string(), origine(FIC, "Audit File System", Some("0")))]);
+    assert!(!audit_de_nous(true, &csv(&[f]), &deplacee));
+    // DL-2 : le message « absent de la copie » n'est pas dit pour un fichier de nous, il l'est pour les autres
+    use crate::baseline::sauvegarder_fichiers_gpo_sauf;
+    let d = dossier_gpo_test("dl2");
+    let (racine, copie) = (d.join("GroupPolicy"), d.join("gpo-origine"));
+    let a = racine.join(r"Machine\Microsoft\Windows NT\Audit\audit.csv");
+    std::fs::create_dir_all(a.parent().unwrap()).unwrap();
+    assert_eq!(sauvegarder_fichiers_gpo_sauf(&racine, &copie, None), Ok(String::new()));
+    std::fs::write(&a, b"x").unwrap();
+    assert!(sauvegarder_fichiers_gpo_sauf(&racine, &copie, None).unwrap().contains("audit.csv"));
+    assert_eq!(sauvegarder_fichiers_gpo_sauf(&racine, &copie, Some("audit.csv")), Ok(String::new()));
+    std::fs::write(racine.join("gpt.ini"), b"x").unwrap();
+    assert!(sauvegarder_fichiers_gpo_sauf(&racine, &copie, Some("audit.csv")).unwrap().contains("gpt.ini"), "les autres restent dits");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn dl_1_retrait_du_seul_contenu_lu() {
+    // DL-1 : retrait par le handle du contenu lu ; différent, lien physique, tenu, absent ou dossier : rien n'est retiré
+    use crate::gpo::retirer_si_identique;
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = dossier_gpo_test("dl1-retrait");
+    let f = d.join("audit.csv");
+    std::fs::write(&f, b"lu").unwrap();
+    assert!(retirer_si_identique(&f, b"autre").is_err() && std::fs::read(&f).unwrap() == b"lu", "changé depuis la lecture");
+    assert!(retirer_si_identique(&f, b"l").is_err() && f.exists(), "plus long que le contenu lu");
+    {
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(1).open(&f).unwrap();
+        assert!(retirer_si_identique(&f, b"lu").is_err(), "tenu sans partage de suppression");
+    }
+    assert!(f.exists());
+    let lien = d.join("lien.csv");
+    std::fs::hard_link(&f, &lien).unwrap();
+    assert!(retirer_si_identique(&f, b"lu").is_err() && f.exists(), "plusieurs liens");
+    std::fs::remove_file(&lien).unwrap();
+    assert_eq!(retirer_si_identique(&f, b"lu"), Ok(()));
+    assert!(!f.exists());
+    assert!(retirer_si_identique(&f, b"lu").is_err(), "absent");
+    std::fs::create_dir(&f).unwrap();
+    assert!(retirer_si_identique(&f, b"").is_err() && f.is_dir(), "dossier");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn dl_3_audit_pose_par_auditpol_sans_audit_csv() {
+    // DL-3 (essai VM du 2026-11-30) : toute sous-catégorie absente d'audit.csv vaut 0 ; le fichier n'est plus créé. Un
+    // audit.csv d'un tiers garde la méthode d'avant : un réglage posé à côté serait remis à 0 au gpupdate
+    use crate::baseline::audit_par_auditpol;
+    assert!(audit_par_auditpol(false, false), "absent : auditpol seul");
+    assert!(audit_par_auditpol(true, true), "de nous : retiré, puis auditpol");
+    assert!(!audit_par_auditpol(true, false), "d'un tiers : lignes ajoutées");
+    assert!(audit_par_auditpol(false, true), "absent l'emporte");
+    let b = include_str!("baseline.rs");
+    let corps = |n: &str| { let d = b.find(n).unwrap(); &b[d..d + b[d..].find("\npub fn ").unwrap()] };
+    let a = corps("pub fn appliquer(");
+    assert!(a.find("audit_par_auditpol(").unwrap() < a.find("sauvegarder_fichiers_gpo(").unwrap(), "décidé avant toute écriture");
+    assert!(a.contains("if par_auditpol {"), "voie choisie par règle d'audit");
+    let gp = a.find("Box::new(gpo::gpupdate)").unwrap();
+    assert!(a.find("poser_audit(guid, *v)").expect("posé avant gpupdate") < gp);
+    assert!(a[gp..].contains("audit_tenu(guid, *v)"), "relu après gpupdate");
+    assert_eq!(b.matches("gpo::ecrire_audit(&audit)").count(), 2);
+    for c in [a, corps("pub fn annuler(")] {
+        let ecrit = c.find("gpo::ecrire_audit(&audit)").unwrap();
+        assert!(c[..ecrit].rfind("if audit_modifie {").is_some(), "écrit seulement si le fichier est celui d'un tiers");
+        assert!(c.contains("gpo::retirer_si_identique(&gpo::fichier_audit(), o)"));
+        assert!(c.find("retirer_si_identique").unwrap() < c.find("gpo::marquer_gpt(audit_modifie, vide.gpt)").unwrap());
+    }
+    let n = corps("pub fn annuler(");
+    assert!(n.contains("let audit_modifie = audit_touche && audit_octets.is_some() && !de_nous;"), "jamais créé à l'annulation");
+    assert!(n.find("audit_de_nous(").unwrap() < n.find("sauvegarde.regles.remove(r.id)").unwrap(), "décidé avec toute la sauvegarde");
+    assert!(n.contains("for (guid, nom, v) in &audit_gardes {"), "règles encore appliquées tenues après le retrait");
+}
+
+#[test]
 fn dl_4_taille_du_journal_relue_apres_gpupdate() {
     // DL-4 (essai VM du 2026-11-30) : wevtutil passé pendant que la stratégie s'applique encore laisse la taille effective
     // à celle de la règle : elle est relue après gpupdate, remise au besoin, et jamais dite rendue sans relecture

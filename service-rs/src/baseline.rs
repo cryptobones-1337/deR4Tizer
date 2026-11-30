@@ -963,6 +963,16 @@ pub fn vides_admis<'a>(origine: &std::path::Path, regles: impl Iterator<Item = &
     }
 }
 
+/// DL-1, DL-3 : audit.csv écrit par deR4Tizer (amorce : jamais)
+pub fn audit_de_nous(_copie_absente: bool, _audit: &gpo::AuditCsv, _regles: &HashMap<String, Vec<(String, Option<String>)>>) -> bool {
+    false
+}
+
+/// Audit posé par auditpol seul, ou par audit.csv (amorce : toujours audit.csv)
+pub fn audit_par_auditpol(_present: bool, _de_nous: bool) -> bool {
+    false
+}
+
 /// Décision de l'annulation pour une valeur de registre
 #[derive(Debug, PartialEq)]
 pub enum Decision {
@@ -1179,6 +1189,10 @@ fn sauvegarder_fichiers_gpo() -> Result<String, String> {
 /// copie différente arrête l'application avant toute écriture, et la copie incomplète est retirée pour être reprise
 /// la fois suivante. Le dossier déjà présent n'est jamais refait (l'original a pu être modifié depuis) : un fichier
 /// qui y manque alors que l'original existe est dit dans la note rendue
+pub fn sauvegarder_fichiers_gpo_sauf(racine: &std::path::Path, dossier: &std::path::Path, _sauf: Option<&str>) -> Result<String, String> {
+    sauvegarder_fichiers_gpo_dans(racine, dossier)
+}
+
 pub fn sauvegarder_fichiers_gpo_dans(racine: &std::path::Path, dossier: &std::path::Path) -> Result<String, String> {
     match std::fs::symlink_metadata(dossier) {
         Ok(m) if m.file_type().is_dir() => {
