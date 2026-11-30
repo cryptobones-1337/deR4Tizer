@@ -311,6 +311,14 @@ pub(crate) fn audit_analyse(note_audit: u8) -> bool {
     note_audit == Note::Active as u8 || note_audit == Note::Partielle as u8
 }
 
+pub(crate) fn source_de(_sysmon_vu: bool, audit: u8, autre: &str) -> String {
+    if audit_analyse(audit) { "Audit 4688".into() } else { autre.into() }
+}
+
+pub(crate) fn nom_origine_connu(_cache: Option<&InfoProcessus>, _image: &str) -> Option<String> {
+    None
+}
+
 fn nom_fichier_min(chemin: &str) -> String {
     Path::new(chemin).file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
@@ -876,7 +884,7 @@ impl Processus {
         Some(info)
     }
 
-    fn traiter_sysmon(&self, xml: &str, sur_dns: &dyn Fn(&str, &str)) {
+    pub(crate) fn traiter_sysmon(&self, xml: &str, sur_dns: &dyn Fn(&str, &str)) {
         let d = evenements::donnees(xml);
         if xml.contains("<EventID>22</EventID>") {
             if let (Some(n), Some(r)) = (d.get("QueryName"), d.get("QueryResults")) {

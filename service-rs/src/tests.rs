@@ -8174,7 +8174,12 @@ fn phase3_branchements_des_collectes() {
     assert!(p.contains("collectes::desactivee(Collecte::Sysmon,"), "Sysmon absent non noté");
     assert!(p.contains("if evenements::journal_actif(JOURNAL_SYSMON) == Some(true) && evenements::lisible(JOURNAL_SYSMON) {"), "Sysmon illisible au démarrage : pas de repli sur WMI");
     assert!(p.contains("collectes::echec(Collecte::Sysmon,"), "Sysmon illisible non noté");
-    assert!(p.contains("collectes::desactivee(Collecte::WmiProcessus,"), "WMI inutile (Sysmon lu) non noté");
+    // Sysmon lu sans événement 1 (sa configuration l'exclut) : mesuré en VM le 2026-11-30, 0 détection sur 5. L'audit et WMI
+    // restent donc à l'écoute : aucune sortie entre l'abonnement à Sysmon et leur démarrage
+    let sysmon = &p[p.find("Collecte::Sysmon, move |xml|").unwrap()..];
+    let sysmon = &sysmon[..sysmon.find("self.demarrer_audit();").unwrap()];
+    assert!(!sysmon.contains("return"), "Sysmon lu : ni audit ni WMI");
+    assert!(!p.contains("inutile : Sysmon est lu"), "aucune source coupée par Sysmon");
     assert!(p.contains("collectes::partielle(Collecte::WmiProcessus,"), "WMI partielle non notée");
     let fin = p.find("// Flux terminé : plus aucune création de processus n'est vue").expect("fin du flux WMI non notée");
     assert!(p[fin..fin + 300].contains("collectes::echec(Collecte::WmiProcessus,"));

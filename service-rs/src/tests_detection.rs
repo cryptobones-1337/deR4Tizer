@@ -1077,6 +1077,50 @@ fn attack_lot1_processus_termine_detecte_par_son_4688() {
     assert_eq!(r.creations.lock().unwrap().len(), 1);
 }
 
+/// Sysmon, 4688 et WMI d'une même création : une seule alerte ; Sysmon muet : le 4688 alerte. La source publiée n'est
+/// « Sysmon » que si une création en est arrivée récemment (mesure en VM du 2026-11-30)
+#[test]
+fn sysmon_et_audit_fusionnes_source_dite_seulement_si_vue() {
+    use crate::collectes::Note;
+    use crate::processus::{nom_origine_connu, source_de, InfoProcessus, Processus};
+    const LIGNE: &str = "powershell.exe -NoProfile -EncodedCommand SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABOAGUAdAAuAFcAZQBiAEMAbABpAGUAbgB0ACkA";
+    const PS: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+    let x = xml_4688("0xfffff0", PS, Some(LIGNE), "0xfffff4", Some(r"C:\Windows\System32\cmd.exe"));
+    let s = format!("<Event><System><EventID>1</EventID></System><EventData><Data Name='ProcessId'>{}</Data><Data Name='Image'>{PS}</Data>\
+        <Data Name='CommandLine'>{LIGNE}</Data><Data Name='OriginalFileName'>PowerShell.EXE</Data></EventData></Event>", 0xfffff0);
+    let dns = |_: &str, _: &str| {};
+    let p = Processus::nouveau();
+    p.regler_audit_test(Note::Active);
+    assert_eq!(p.source_publiee(), "Audit 4688", "aucune création de Sysmon : source jamais dite Sysmon");
+    p.traiter_sysmon(&s, &dns);
+    assert_eq!(p.source_publiee(), "Sysmon");
+    p.traiter_4688(&x);
+    let a = std::mem::take(&mut *p.detections.lock().unwrap());
+    assert_eq!(a.iter().map(|a| a.regle.as_str()).collect::<Vec<_>>(), ["PRC-002"], "doublon fusionné");
+    // 4688 d'abord, puis Sysmon
+    let p = Processus::nouveau();
+    p.traiter_4688(&x);
+    p.traiter_sysmon(&s, &dns);
+    assert_eq!(p.detections.lock().unwrap().len(), 1, "doublon fusionné, ordre inverse");
+    // Sysmon sans événement 1 : seul un événement 22 arrive
+    let p = Processus::nouveau();
+    p.regler_audit_test(Note::Active);
+    p.traiter_sysmon("<Event><System><EventID>22</EventID></System><EventData><Data Name='QueryName'>a.example</Data><Data Name='QueryResults'>-</Data></EventData></Event>", &dns);
+    assert_eq!(p.source_publiee(), "Audit 4688", "une requête DNS n'est pas une création");
+    p.traiter_4688(&x);
+    assert_eq!(p.detections.lock().unwrap().len(), 1, "le 4688 alerte");
+    assert_eq!(source_de(true, Note::Active as u8, "WMI"), "Sysmon");
+    assert_eq!(source_de(false, Note::Partielle as u8, "WMI"), "Audit 4688");
+    assert_eq!(source_de(false, Note::Desactivee as u8, "WMI"), "WMI");
+    // Câblage : le nom d'origine lu par Sysmon n'est pas perdu quand WMI relit le même programme
+    let c = include_str!("processus.rs");
+    let i = &c[c.find("fn interroger(").unwrap()..];
+    assert!(i[..i.find("\n    }").unwrap()].contains("nom_origine_connu("), "nom d'origine gardé");
+    let connu = InfoProcessus::pour_test(r"C:\t\x.exe", None, None).avec_nom_origine("PowerShell.EXE");
+    assert_eq!(nom_origine_connu(Some(&connu), r"c:\T\x.exe").as_deref(), Some("PowerShell.EXE"));
+    assert!(nom_origine_connu(Some(&connu), r"C:\t\autre.exe").is_none() && nom_origine_connu(None, r"C:\t\x.exe").is_none());
+}
+
 /// Prérelecture de #244 : la boucle WMI analyse chaque création, sans filtre selon l'état de l'audit (D1) ; ce test
 /// verrouille le source, la boucle n'étant pas appelable hors de Windows
 #[test]
