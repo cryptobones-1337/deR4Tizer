@@ -706,6 +706,11 @@ impl Arbre {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn signaux_test(&self, pid: u32) -> usize {
+        self.signaux.get(&pid).map_or(0, |s| s.len())
+    }
+
     /// Ajoute un signal à un processus (une même raison n'est comptée qu'une fois), sans technique
     pub fn signaler(&mut self, pid: u32, score: i32, raison: &str) {
         self.signaler_avec(pid, score, raison, &[]);

@@ -1102,6 +1102,25 @@ fn sysmon_et_audit_fusionnes_source_dite_seulement_si_vue() {
     p.traiter_4688(&x);
     p.traiter_sysmon(&s, &dns);
     assert_eq!(p.detections.lock().unwrap().len(), 1, "doublon fusionné, ordre inverse");
+    // Trace WMI de la même création, après les deux autres
+    let trace = InfoProcessus::pour_test(PS, Some(LIGNE), Some(r"C:\Windows\System32\cmd.exe"));
+    p.traiter_sysmon(&s, &dns);
+    p.analyser(0xfffff0, &trace);
+    assert_eq!(p.detections.lock().unwrap().len(), 1, "trois sources, une alerte");
+    // Copie renommée : le nom d'origine n'est lu que par Sysmon, avant ou après le 4688 ; une seule alerte
+    const X: &str = r"C:\t\outil.exe";
+    let x2 = xml_4688("0xffff00", X, Some("outil.exe -NoProfile -EncodedCommand SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABOAGUAdAAuAFcAZQBiAEMAbABpAGUAbgB0ACkA"), "0xfffff4", None);
+    let s2 = s.replace(PS, X).replace("powershell.exe -NoProfile", "outil.exe -NoProfile").replace(&0xfffff0.to_string(), &0xffff00.to_string());
+    for sysmon_avant in [true, false] {
+        let p = Processus::nouveau();
+        if sysmon_avant { p.traiter_sysmon(&s2, &dns) }
+        p.traiter_4688(&x2);
+        if !sysmon_avant {
+            assert!(p.detections.lock().unwrap().is_empty(), "sans Sysmon : copie renommée non vue (limite)");
+            p.traiter_sysmon(&s2, &dns);
+        }
+        assert_eq!(p.detections.lock().unwrap().len(), 1, "copie renommée, Sysmon avant : {sysmon_avant}");
+    }
     // Sysmon sans événement 1 : seul un événement 22 arrive
     let p = Processus::nouveau();
     p.regler_audit_test(Note::Active);
@@ -1116,9 +1135,36 @@ fn sysmon_et_audit_fusionnes_source_dite_seulement_si_vue() {
     let c = include_str!("processus.rs");
     let i = &c[c.find("fn interroger(").unwrap()..];
     assert!(i[..i.find("\n    }").unwrap()].contains("nom_origine_connu("), "nom d'origine gardé");
+    let i = &c[c.find("pub(crate) fn traiter_4688").unwrap()..];
+    assert!(i[..i.find("pub fn source_publiee").unwrap()].contains("nom_origine_connu("), "nom d'origine gardé après l'analyse du 4688");
     let connu = InfoProcessus::pour_test(r"C:\t\x.exe", None, None).avec_nom_origine("PowerShell.EXE");
     assert_eq!(nom_origine_connu(Some(&connu), r"c:\T\x.exe").as_deref(), Some("PowerShell.EXE"));
+    assert!(nom_origine_connu(Some(&connu.vieilli_test(std::time::Duration::from_secs(121))), r"C:\t\x.exe").is_none(), "plus de 120 s");
+    let connu = InfoProcessus::pour_test(r"C:\t\x.exe", None, None).avec_nom_origine("PowerShell.EXE");
     assert!(nom_origine_connu(Some(&connu), r"C:\t\autre.exe").is_none() && nom_origine_connu(None, r"C:\t\x.exe").is_none());
+}
+
+/// SYS-1 : Sysmon signale avant que l'arbre connaisse le processus, puis son 4688 arrive : le signal est gardé ; un signal
+/// d'avant la création (ancien processus de ce PID) est effacé, comme celui d'une entrée remplacée (T-1)
+#[test]
+fn sysmon_signal_garde_quand_le_4688_arrive_apres() {
+    use std::time::{Duration, SystemTime};
+    let maintenant = crate::commun::filetime(SystemTime::now());
+    let nes = |avant_s: u64| Some(maintenant - Duration::from_secs(avant_s).as_nanos() as u64 / 100);
+    let mut a = crate::chaines::Arbre::default();
+    a.signaler(900, 5, "PRC-002");
+    a.creation_a(900, Some(100), r"C:\W\powershell.exe", None, nes(5));
+    assert_eq!(a.signaux_test(900), 1, "création d'avant le signal : gardé");
+    a.signaler(901, 5, "ancien");
+    a.creation_a(901, Some(100), r"C:\W\powershell.exe", None, Some(maintenant + 600_000_000));
+    assert_eq!(a.signaux_test(901), 0, "création d'après le signal : celui d'un ancien processus");
+    a.signaler(902, 5, "sans heure");
+    a.creation_a(902, Some(100), r"C:\W\powershell.exe", None, None);
+    assert_eq!(a.signaux_test(902), 0, "heure inconnue : effacé, comme avant");
+    a.creation_a(903, Some(100), r"C:\W\cmd.exe", None, nes(60));
+    a.signaler(903, 5, "ancien");
+    a.creation_a(903, Some(100), r"C:\W\notepad.exe", None, nes(1));
+    assert_eq!(a.signaux_test(903), 0, "PID réutilisé : effacé");
 }
 
 /// Prérelecture de #244 : la boucle WMI analyse chaque création, sans filtre selon l'état de l'audit (D1) ; ce test
@@ -1189,12 +1235,19 @@ fn attack_lot1_une_alerte_par_creation_et_cache_wmi() {
     use std::time::{Duration, Instant};
     let mut vus = std::collections::HashMap::new();
     let t = Instant::now();
-    assert!(!deja_signale(&mut vus, 50, r"C:\x\PowerShell.exe", "PRC-002", t));
-    assert!(deja_signale(&mut vus, 50, "powershell.exe", "PRC-002", t + Duration::from_secs(5)), "même création vue par l'autre source");
-    assert!(!deja_signale(&mut vus, 50, "powershell.exe", "PRC-005", t + Duration::from_secs(5)), "règle plus forte vue par l'autre source");
-    assert!(!deja_signale(&mut vus, 50, r"C:\x\cmd.exe", "PRC-002", t + Duration::from_secs(6)), "PID réutilisé par un autre programme");
+    assert!(!deja_signale(&mut vus, 50, r"C:\x\PowerShell.exe", "PRC-002", false, t));
+    assert!(deja_signale(&mut vus, 50, "powershell.exe", "PRC-002", false, t + Duration::from_secs(5)), "même création vue par l'autre source");
+    assert!(!deja_signale(&mut vus, 50, "powershell.exe", "PRC-005", false, t + Duration::from_secs(5)), "règle plus forte vue par l'autre source");
+    assert!(!deja_signale(&mut vus, 50, r"C:\x\cmd.exe", "PRC-002", false, t + Duration::from_secs(6)), "PID réutilisé par un autre programme");
     // Prérelecture de #244, D2 : même PID, même programme, création nouvelle deux minutes plus tard : elle alerte
-    assert!(!deja_signale(&mut vus, 50, "powershell.exe", "PRC-002", t + Duration::from_secs(120)), "création nouvelle sous le même PID");
+    assert!(!deja_signale(&mut vus, 50, "powershell.exe", "PRC-002", false, t + Duration::from_secs(120)), "création nouvelle sous le même PID");
+    // SYS-7 : alerte plus forte de la même règle (nom d'origine vu par Sysmon seulement) : jamais absorbée ; l'inverse l'est
+    let mut vus = std::collections::HashMap::new();
+    assert!(!deja_signale(&mut vus, 60, r"C:\x\certutil.exe", "PRC-003", false, t));
+    assert!(!deja_signale(&mut vus, 60, r"C:\x\certutil.exe", "PRC-003", true, t), "Critique après Alerte");
+    assert!(deja_signale(&mut vus, 60, r"C:\x\certutil.exe", "PRC-003", true, t));
+    assert!(!deja_signale(&mut vus, 61, r"C:\x\certutil.exe", "PRC-003", true, t));
+    assert!(deja_signale(&mut vus, 61, r"C:\x\certutil.exe", "PRC-003", false, t), "Alerte après Critique");
     // Ligne de commande absente du 4688 : reprise du cache WMI du même programme, jamais d'un autre
     let c = Creation4688 { pid: 9, image: r"C:\W\powershell.exe".into(), ligne_commande: None, ppid: Some(8), parent_image: None, heure: None };
     let wmi = InfoProcessus::pour_test(r"C:\W\powershell.exe", Some("powershell -enc AAAA"), Some(r"C:\W\cmd.exe"));
