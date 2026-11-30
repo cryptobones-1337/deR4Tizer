@@ -333,8 +333,11 @@ pub(crate) fn nom_origine_connu(cache: Option<&InfoProcessus>, image: &str) -> O
     cache.filter(|i| meme_programme(&i.image, image) && i.vu.elapsed() < Duration::from_secs(120)).and_then(|i| i.nom_origine.clone())
 }
 
-pub(crate) fn garder_entree(_cache: Option<&InfoProcessus>, _lue: &InfoProcessus) -> bool {
-    false
+/// Décision pure : l'entrée du cache, lue depuis moins de 120 s avec sa ligne de commande (Sysmon, 4688), est gardée face à
+/// une lecture WMI vide (processus en train de finir) ou du même programme (ligne relue dans la mémoire du processus)
+pub(crate) fn garder_entree(cache: Option<&InfoProcessus>, lue: &InfoProcessus) -> bool {
+    cache.is_some_and(|i| i.ligne_commande.is_some() && i.vu.elapsed() < Duration::from_secs(120)
+        && (lue.image.is_empty() || meme_programme(&i.image, &lue.image)))
 }
 
 /// Une création vue par Sysmon compte comme récente pendant dix minutes
@@ -905,7 +908,10 @@ impl Processus {
             ligne_masquee: None,
             vu: Instant::now(),
         };
-        self.infos.lock().unwrap().insert(pid, info.clone());
+        let mut infos = self.infos.lock().unwrap();
+        if !garder_entree(infos.get(&pid), &info) {
+            infos.insert(pid, info.clone());
+        }
         Some(info)
     }
 

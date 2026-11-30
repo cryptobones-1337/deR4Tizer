@@ -749,7 +749,18 @@ impl Arbre {
             return;
         }
         let s = self.signaux.entry(pid).or_default();
-        if !s.iter().any(|x| x.raison == raison) {
+        // Même raison : un seul signal, au score (et au code) le plus fort, avec les techniques des deux
+        if let Some(x) = s.iter_mut().find(|x| x.raison == raison) {
+            for t in techniques {
+                if !x.techniques.contains(t) {
+                    x.techniques.push(t.clone());
+                }
+            }
+            if score > x.score {
+                x.score = score;
+                x.code = code.to_string();
+            }
+        } else {
             s.push(Signal { score, raison: raison.to_string(), techniques: techniques.to_vec(), code: code.to_string(), vu: Instant::now(), heure: commun::maintenant() });
         }
     }
