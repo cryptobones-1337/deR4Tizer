@@ -133,8 +133,8 @@ first one was not. The source shown is Sysmon only if an event 1 came less than 
 Sysmon alone recognises (renamed copy) may raise two different rules, and then CHA-001 for this single process; the first
 source read gives the alert its detail (WMI may come first without command line or path: PRC-001 is then poorer, although
 Sysmon or the 4688 had them); a signal read before the 4688 is lost for the chain, not the alert, if the PID is still in
-its tree; a WMI reading of the same PID replaces the entry of Sysmon in the cache used for connections, even when it is
-poorer, until a later event of that creation, at most one hour; events of the Sysmon log are not filtered by provider (an administrator could
+its tree; a WMI reading of the same PID replaces the entry of Sysmon or of the 4688 in the cache used for connections, even when
+it is poorer, until a later event of that creation, about 70 minutes at most; events of the Sysmon log are not filtered by provider (an administrator could
 write false ones); for one reason, a chain keeps the highest score seen, not refreshed in time; the cost of the two other sources next to Sysmon is at least one WMI query and one 4688 to read per creation,
 not measured under load; an audit
 switched off before a restart of the service is reported "non activé" (the state is kept only in memory); up to v4.4,
@@ -893,6 +893,8 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
 - **If it is missing**: audit disabled: the rule stays silent.
 - **Level**: Critical if the program comes from a temporary folder, the downloads or the public profile, otherwise
   Alert.
+- **Known false negatives**: code injection; a folder renamed during the check of the signature (D-10, not tried) and two
+  unverified cases of the key of its cache (D-11).
 - **Expected false positives**: password managers, profile migration tools.
   False positives measured in a VM (`mesure` scenario, 22 min of synthetic activity): none; the measurement underestimates them:
   no browser or wallet is installed or open during the measurement.
