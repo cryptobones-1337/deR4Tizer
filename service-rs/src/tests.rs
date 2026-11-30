@@ -2390,6 +2390,34 @@ fn dl_1_aucun_retrait_par_l_application_automatique() {
 }
 
 #[test]
+fn dl_3_sous_categories_coupees_signalees_jamais_remises() {
+    // DL-3 : les valeurs d'avant sont perdues : constat seul, quand deR4Tizer a écrit audit.csv et qu'elles valent 0
+    use crate::baseline::{sous_categories_coupees, SIX_SOUS_CATEGORIES};
+    let lues = |v: Option<u32>| SIX_SOUS_CATEGORIES.iter().map(|(_, n)| (*n, v)).collect::<Vec<_>>();
+    assert_eq!(SIX_SOUS_CATEGORIES.len(), 6);
+    assert!(SIX_SOUS_CATEGORIES.iter().all(|(g, _)| crate::gpo::guid_u128(g).is_some()));
+    assert_eq!(sous_categories_coupees(true, &lues(Some(0))).len(), 6);
+    assert!(sous_categories_coupees(false, &lues(Some(0))).is_empty(), "audit.csv jamais écrit par deR4Tizer");
+    assert!(sous_categories_coupees(true, &lues(Some(1))).is_empty());
+    assert!(sous_categories_coupees(true, &lues(None)).is_empty(), "illisible : pas « coupée »");
+    let mut s = crate::sante::Sante::default();
+    assert!(s.observer_audit(&[]).is_none());
+    let a = s.observer_audit(&["Logoff", "Account Lockout"]).expect("constat");
+    assert_eq!(a.regle, crate::regles::SAN_016);
+    assert!(a.raisons.contains("Logoff") && a.raisons.contains("auditpol"), "{}", a.raisons);
+    assert!(s.observer_audit(&["Logoff", "Account Lockout"]).is_none(), "une fois par démarrage");
+    assert!(s.observer_audit(&["Logoff"]).is_none(), "moins : rien de nouveau");
+    assert!(s.observer_audit(&["Logoff", "System Integrity"]).is_some(), "une de plus");
+    // Câblage : jamais d'écriture ; la marque survit au retrait du fichier
+    let b = include_str!("baseline.rs");
+    let d = b.find("fn noter_sous_categories(").unwrap();
+    let corps = &b[d..d + b[d..].find("\n}").unwrap()];
+    assert!(!corps.contains("poser_audit") && !corps.contains("auditpol.exe"), "rien n'est posé");
+    assert_eq!(b.matches("sauvegarde.audit_ecrit = true;").count(), 2, "application et annulation");
+    assert!(include_str!("moniteur.rs").contains("sante.observer_audit(&baseline::sous_categories_notees())"));
+}
+
+#[test]
 fn dl_4_taille_du_journal_relue_apres_gpupdate() {
     // DL-4 (essai VM du 2026-11-30) : wevtutil passé pendant que la stratégie s'applique encore laisse la taille effective
     // à celle de la règle : elle est relue après gpupdate, remise au besoin, et jamais dite rendue sans relecture
@@ -7619,7 +7647,7 @@ fn phase3_collecte_inconnue_ne_vaut_pas_rien_de_suspect() {
 #[test]
 fn phase3_chaque_regle_a_sa_telemetrie() {
     use crate::collectes::{besoins, Collecte::*};
-    let sans = ["RES-004", "SYS-001", "VIE-003", "COR-R6", "INT-001", "INT-002", "INT-003", "SAN-001", "SAN-002", "SAN-003", "SAN-004", "SAN-012", "SAN-013", "SAN-014", "REP-001", "REP-002", "REP-003", "REP-004"];
+    let sans = ["RES-004", "SYS-001", "VIE-003", "COR-R6", "INT-001", "INT-002", "INT-003", "SAN-001", "SAN-002", "SAN-003", "SAN-004", "SAN-012", "SAN-013", "SAN-014", "SAN-016", "REP-001", "REP-002", "REP-003", "REP-004"];
     for r in crate::regles::REGLES {
         assert_eq!(besoins(r.id).is_empty(), sans.contains(&r.id), "{}", r.id);
     }
