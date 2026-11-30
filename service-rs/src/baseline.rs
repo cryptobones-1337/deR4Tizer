@@ -1070,6 +1070,23 @@ pub fn taille_a_remettre(cible_ko: u32, origine: u64, actuelle: u64, strategie_t
     (d != Decision::Laisser).then(|| origine.max(strategie_tiers_ko.unwrap_or(0).saturating_mul(1024)))
 }
 
+/// Suite donnée à la taille d'un journal relue après la mise à jour des stratégies (DL-4)
+#[derive(Debug, PartialEq)]
+pub enum SuiteTaille {
+    Rendue,
+    Relancer,
+    Laisser,
+    NonRendue(String),
+}
+
+pub fn message_tailles(_t: &[String]) -> String {
+    String::new()
+}
+
+pub fn suite_taille(_cible_ko: u32, _voulue: u64, _relue: Option<u64>, _strategie: &LectureRegistre) -> SuiteTaille {
+    SuiteTaille::Rendue
+}
+
 /// Décision pure (D-04) : stratégie de taille d'un tiers (Ko) : celle du registre laissée en place, et celle de
 /// Registry.pol si elle n'est pas la valeur de la règle (gpupdate pas encore passé) ; la plus grande
 pub fn strategie_taille_tiers(pol: &[EntreePol], cle: &str, cible_ko: u32, registre: Option<&str>) -> Option<u64> {
