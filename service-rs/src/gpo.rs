@@ -531,6 +531,10 @@ pub fn serialiser_audit(a: &AuditCsv) -> String {
     t
 }
 
+pub fn retirer_si_identique(_chemin: &Path, _attendu: &[u8]) -> Result<(), String> {
+    Err("pas encore".into())
+}
+
 pub fn ecrire_audit(a: &AuditCsv) -> Result<(), String> {
     ecrire_d_un_bloc(&fichier_audit(), serialiser_audit(a).as_bytes())
 }
