@@ -38,7 +38,7 @@ IDS/IPS are experimental and under validation in the Kali lab campaign (reports 
 |---|---|
 | **Network** | Live outbound connections per program, suspicion score, beaconing detection, first Internet connection of a program |
 | **Threat intelligence** | Open-source lists refreshed every 12 h (the two Spamhaus DROP lists every 24 h, as Spamhaus asks); automatic firewall blocking, on by default and can be turned off, for three lists only: Spamhaus DROP IPv4, Spamhaus DROP IPv6 and Feodo Tracker, at most 30 per hour; other lists only raise an alert |
-| **Processes** | Process tree with cumulative chain score, obfuscated PowerShell, MITRE ATT&CK techniques; process creations are read from the Security log (event 4688), so short-lived programs are seen with their command line and their parent (WMI only when this audit is off, which the Health page states without Sysmon); [Sysmon](#optional-sysmon) is optional, and up to v4.4 replaces both |
+| **Processes** | Process tree with cumulative chain score, obfuscated PowerShell, MITRE ATT&CK techniques; process creations are read from the Security log (event 4688), so short-lived programs are seen with their command line and their parent (WMI only when this audit is off, which the Health page states); [Sysmon](#optional-sysmon) is optional, and up to v4.4 replaces both |
 | **Persistence** | Run keys, services, scheduled tasks, WMI, Startup folders: alert on any new or changed entry |
 | **Ransomware** | Canary files, automatic suspension of the program touching them; alert only if it is known, signed software with its exact name, installed in a folder that only SYSTEM, Administrators, TrustedInstaller or services can write to or own (permissions checked) and running as SYSTEM or an elevated administrator, if an administrator resumed it (7 days, same file), or after 3 suspensions in 24 h of such a signed program installed in Program Files (script hosts excluded). Sync clients running under the user's account (OneDrive, Dropbox, Box), and software whose folder is owned by the account that installed it, are suspended if they touch a canary file |
 | **Data theft** | Access auditing on sensitive browser and application folders |
@@ -124,13 +124,18 @@ replaces the executables of an existing installation.
 #### Optional: Sysmon
 
 deR4Tizer does not need Sysmon and does not install it: it adds a service and a driver to Windows. What it adds here:
-the original name of a program, so a renamed copy of PowerShell or of a hijacked tool is recognised (in a VM, two
-builds and v4.4, one pass each: renamed PowerShell seen 0 times out of 5 without Sysmon, 5 out of 5 with the
-configuration below).
+the original name of a program, so a renamed copy of PowerShell (in a VM, three builds and v4.4, one pass each: seen 0
+times out of 5 without Sysmon, 5 out of 5 with the configuration below) or of a hijacked tool (unit tests only) is
+recognised; and the DNS queries of programs, as a second source next to the DNS log of Windows.
+
+Before you install it: Sysmon is not updated by deR4Tizer, and its log keeps, in clear, the command lines (secrets
+included) and the DNS queries of the computer, readable by administrators. If Sysmon is already installed, keep its
+configuration if it records process creations: `-i` is for a first installation, and `-c` would replace it.
 
 1. Download Sysmon from [Microsoft Sysinternals](https://learn.microsoft.com/sysinternals/downloads/sysmon) and
-   [sysmon-minimal.xml](docs/sysmon/sysmon-minimal.xml), which records process creations and DNS queries only.
-2. In a terminal run as administrator: `.\Sysmon64.exe -i sysmon-minimal.xml` (it asks to accept its licence).
+   [sysmon-minimal.xml](docs/sysmon/sysmon-minimal.xml) (process creations and DNS queries, plus the events on the state
+   of Sysmon itself), into a new empty folder. Check in the properties of `Sysmon64.exe` that Microsoft signed it.
+2. In that folder, in a terminal run as administrator: `.\Sysmon64.exe -i sysmon-minimal.xml` (it asks to accept its licence).
 3. Restart the computer: deR4Tizer looks for Sysmon only when its service starts. The Health page then shows
    "Sysmon · active" as the process source.
 
@@ -139,8 +144,9 @@ To remove it: `.\Sysmon64.exe -u`, then restart. With another configuration, che
 (measured: 0 detections out of 5), because deR4Tizer then stops listening to the audit and to WMI. In this repository,
 in no released version yet, all three sources are listened to and their duplicates merged (5 out of 5). Remaining
 limit: if the audit of process creations (4688) is off and Sysmon delivers no event 1, only WMI remains: short-lived
-programs are missed, and the Health page still says Sysmon is active and the process rules covered. Sysmon stopped
-while its log stays readable: not measured. Trials: [docs/testing/sysmon.md](docs/testing/sysmon.md).
+programs are missed; the source shown becomes WMI after 10 minutes at most (read in the code, not tried), but the
+collection Sysmon stays "Active" and the rules are not published as degraded. Sysmon stopped while its log stays
+readable: not measured. Trials: [docs/testing/sysmon.md](docs/testing/sysmon.md).
 
 ### SIEM integration
 

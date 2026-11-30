@@ -126,12 +126,15 @@ process that has already ended. Collection `AuditProcessus`, read again every 5 
 configured and seen); "Partielle" (command line absent: PRC-001 reads the 4688, PRC-002 to PRC-005 take the command
 line from WMI); "Desactivee" (audit never enabled: the baseline is not applied, like Sysmon absent);
 "Indisponible" (audit switched off after having been active, unreadable setting, unreadable Security log). In the last three
-cases, the fallback to WMI is stated in the reason (also when Sysmon is read), and a managed machine (baseline read-only) is named. Sysmon,
+cases, the fallback to WMI is stated in the reason (also when Sysmon is read: false then if Sysmon delivers creations), and a managed machine (baseline read-only) is named. Sysmon,
 the 4688 and WMI analyse each creation (no window without analysis when one of them is silent); the same
 rule raised for a PID and the same program within 30 s is not repeated by another source, unless it is Critical and the
 first one was not. The source shown is Sysmon only if an event 1 came less than 10 minutes ago. Limits: a program that
-Sysmon alone recognises (renamed copy) may raise two different rules; the cost of the two other sources next to Sysmon is
-one WMI query per creation, not measured under load; an audit
+Sysmon alone recognises (renamed copy) may raise two different rules, and then CHA-001 for this single process; the first
+source read gives the alert its detail (WMI may come first without command line or path: PRC-001 is then poorer, although
+Sysmon or the 4688 had them); a signal read before the 4688 is lost for the chain, not the alert, if the PID is still in
+its tree; the cost of the two other sources next to Sysmon is at least one WMI query and one 4688 to read per creation,
+not measured under load; an audit
 switched off before a restart of the service is reported "non activé" (the state is kept only in memory); up to v4.4,
 a Windows whose `auditpol` is neither in English nor in French makes the audit read as "non activé" (WMI takes over; read
 as bits in the repository, in no released version, tried in a VM on an English Windows only); a frozen read of the audit
