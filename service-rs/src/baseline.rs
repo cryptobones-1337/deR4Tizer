@@ -1741,7 +1741,9 @@ pub fn forcer_tailles() {
 /// Décision pure : compte rendu d'un retour aux réglages d'origine non fait ou incomplet à la désinstallation. Le message
 /// est écrit pour l'interface (« gardée dans la sauvegarde, à réessayer ») : ce qui n'est plus vrai est dit en tête
 pub fn compte_rendu_desinstallation(message: &str) -> String {
-    message.to_string()
+    format!("deR4Tizer : désinstallation : retour aux réglages d'origine non fait ou incomplet. La sauvegarde dont parle le détail est \
+        supprimée ensuite avec les données, sauf avec GARDER_DONNEES=1 : un nouvel essai n'est alors plus possible et les réglages \
+        restants sont à remettre à la main. Détail : {}", commun::borner_texte(&commun::masquer_secrets(&commun::ligne_de_journal(message)), 4000))
 }
 
 /// Rend aussi vrai si rien n'est resté en place de ce que deR4Tizer a écrit (audit.csv réécrit faute de retrait : faux)
@@ -2038,6 +2040,7 @@ pub fn annuler(regles: &[&Regle]) -> Result<(String, bool), String> {
     drop(etapes);
     sauvegarde.audit_csv = provenance.into_inner();
     let repli_txt = repli.into_inner();
+    let complet = repli_txt.is_empty();
     let retrait_echec = retrait_non_fait.into_inner();
     // Hors des étapes : même en échec, la remise, le rétablissement et la relecture qui suivent sont faits (S-D1, D-05)
     let echec_gpupdate = gpo::gpupdate().err();
@@ -2151,9 +2154,9 @@ pub fn annuler(regles: &[&Regle]) -> Result<(String, bool), String> {
         return Err(e);
     }
     if n == 0 {
-        return Ok((format!("{}{laissees_txt}{repli_txt}", message_audit_seul(&sauvegarde.audit_csv, audit_octets.is_some())), true));
+        return Ok((format!("{}{laissees_txt}{repli_txt}", message_audit_seul(&sauvegarde.audit_csv, audit_octets.is_some())), complet));
     }
-    Ok((format!("{n} règle(s) annulée(s) : valeurs d'origine restaurées.{laissees_txt}{repli_txt}"), true))
+    Ok((format!("{n} règle(s) annulée(s) : valeurs d'origine restaurées.{laissees_txt}{repli_txt}"), complet))
 }
 
 /// Réglage d'audit relu ; posé de nouveau au besoin, puis relu
