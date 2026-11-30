@@ -274,11 +274,14 @@ Known, by design. Be aware before relying on it:
 - Traces stay on the monitored machine (SIEM: 30 days and 1 GB at most): an administrator can erase them, and an intrusion
   found late may have aged out. A standard account that generates many events no longer pushes previous days out, but
   it can fill the current day (1 GB / 30): further events of that day are counted and not written, and a health
-  finding (SAN-013) says so, as it does for dropped events and for events whose file cannot be opened or written. The
-  service log keeps 5 previous files of 2 MB; an account allowed to read them can hold
-  `journal.txt` or one of these files open and make the service lose
-  the lines of that time: SAN-013 says so, and the Windows event log (Application) receives their number and the
-  reason, not their text (a hint, not a proof: any account can write such an event; unit tests added, green in the build VM on 2026-11-30). No
+  finding (SAN-013) says so, as it does for dropped events and, on main after v4.4, for events whose file cannot be opened or written. The
+  service log keeps 5 previous files of 2 MB. An account allowed to read it can still silence it: the lines written while
+  it holds `journal.txt` open without write sharing are lost, and, when it holds one of the files so that the rotation is
+  refused, those written once `journal.txt` reaches 4 MB. The same account can hold the SIEM file of the day. On main
+  after v4.4, SAN-013 says so, and the Windows event log (Application) receives a running count of the lines of the
+  service log, possibly behind, and the reason, not their text (a hint, not a proof: any account can write such an
+  event; unit tests only, green in the build VM on 2026-11-30, nothing tried with an installed service). A lock that
+  makes the open wait (oplock) is not covered: the threads that write a line can wait for it. No
   encrypted and complete export exists (`docs/security/threat-model.md`).
 
 ### Roadmap

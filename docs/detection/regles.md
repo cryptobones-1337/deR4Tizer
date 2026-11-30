@@ -1170,31 +1170,33 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   memory. **Limit**: a standard account can still saturate the current day (what it does next that day is no
   longer written to the SIEM, the alerts stay in `alertes.json`): that is what SAN-013 says; cap to be measured in a
   VM on an ordinary machine. Tests: `siem_purge_par_jour`, `sante_san013_historique_incomplet`.
-  Audit of 2026-11-29, D-21: an event whose file of the day could not be opened (held open without write sharing by a
+  Audit of 2026-11-29, D-21 (on main after v4.4): an event whose file of the day could not be opened (held open without write sharing by a
   reader account, for example just after a restart of the service) or written (disk full), or whose time could not be
   read, was lost without a counter
   and counted as recorded; it is now counted, a line of the service log says so (1st, 10th, 100th…) and SAN-013 is
-  raised at the first one. The file is opened again at the next event; after a cut write, the next event starts on its
-  own line. Unit tests added, green in the build VM on 2026-11-30 (`siem_echec_d_ecriture_rendu`, `siem_non_ecrit_compte_et_san013`); the real
+  raised at the first one. After a refused open, the file is opened again at the next
+  event; after a failed write, the same handle is kept. After a cut write, the next event starts on its own line, as
+  long as the file stays open (not after a restart of the service). Unit tests added, green in the build VM on 2026-11-30 (`siem_echec_d_ecriture_rendu`, `siem_non_ecrit_compte_et_san013`); the real
   lock during a restart has not been tried.
-- **SAN-013, service log** (audit of 2026-11-29, D-22): `journal.txt` is opened again for each line; a reader account
+- **SAN-013, service log** (audit of 2026-11-29, D-22, on main after v4.4): `journal.txt` is opened again for each line; a reader account
   that held it open without write sharing made every line disappear, without a trace. A line that cannot be written
   is now counted, and the next line written says how many are missing at that place; the Windows event log
-  (Application, source deR4Tizer), readable by any interactive account, receives only the running count and the reason,
+  (Application, source deR4Tizer), readable by any interactive account, receives only a running count, possibly behind (no final event when an episode ends), and the reason,
   never the text of a line, at most one event per minute; finding at the first one (destination "journal du service"), then once per 24 h at
   most on a rise. The lock itself is not prevented: the text of the lines that fall during it is lost, and the
   Application log can be pushed out by noise. An event there is a hint, never a proof: any account can write one under
   the same source. A loss under a lock that lasts until the service stops is said neither by the catch-up line nor
   by a later finding (counters in memory); outside the service (console), nothing goes to the Application log. A lock that makes the open
-  wait instead of failing (oplock) is not covered. A sharing violation is retried twice, 15 ms apart, for the first line
+  wait instead of failing (oplock) is not covered: the line waits under the lock of the log, the other threads that
+  write a line wait too, and no counter rises. A sharing violation is retried twice, 15 ms apart, for the first line
   of an episode only, and not within one second of the previous retries, so that a passing read does not raise the
-  finding. Limit: a lock set and released in a loop makes a line wait 30 ms at most (two pauses, under the lock of the
+  finding. Limit: a lock set and released in a loop makes a line wait about 30 ms (two nominal pauses of 15 ms, more on a loaded machine, under the lock of the
   log, so other threads that write a line wait too), once per second at most; the opens themselves are not bounded
   (oplock). The export of the log from the interface
   (copy of the file) may still hold it longer and raise SAN-013: to be tried in a VM. Same counter when the rotation
   is refused (`journal.txt` or one of its generations held) and `journal.txt` reaches 4 MB (D-7); once released, the
   pending rotation and that of `journal.txt` are both done before the next line. After a cut write (disk full), the
-  next line starts on its own line. Unit tests added, green in the build VM on 2026-11-30 (`journal_lignes_non_ecrites_comptees`,
+  next line starts on its own line (not after a restart of the service). Unit tests added, green in the build VM on 2026-11-30 (`journal_lignes_non_ecrites_comptees`,
   `journal_evenement_de_perte_sans_texte_et_limite`, `sante_journal_du_service_incomplet`, `journal_plafond_quand_la_rotation_echoue`,
   `journal_relache_au_plafond_ligne_suivante_ecrite`, `journal_violation_passagere_essayee`,
   `journal_ligne_coupee_puis_fin_de_ligne`); the write to the event log by the

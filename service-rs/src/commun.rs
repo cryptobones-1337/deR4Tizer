@@ -2415,7 +2415,7 @@ pub fn tourner_journal(d: &Path) -> Option<String> {
     for g in (0..place).rev() {
         fs::rename(generation(g), generation(g + 1)).ok()?;
     }
-    Some(format!("journal : rotation au-delà de {} Mo ; journal.1.txt couvre {debut} à {fin} ; générations gardées : journal.1 à journal.{GENERATIONS_JOURNAL}",
+    Some(format!("journal : rotation au-delà de {} Mo ; la génération passée alors en journal.1.txt couvre {debut} à {fin} ; générations gardées : journal.1 à journal.{GENERATIONS_JOURNAL}",
         TAILLE_JOURNAL / (1024 * 1024)))
 }
 
