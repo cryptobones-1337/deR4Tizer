@@ -133,7 +133,9 @@ first one was not. The source shown is Sysmon only if an event 1 came less than 
 Sysmon alone recognises (renamed copy) may raise two different rules, and then CHA-001 for this single process; the first
 source read gives the alert its detail (WMI may come first without command line or path: PRC-001 is then poorer, although
 Sysmon or the 4688 had them); a signal read before the 4688 is lost for the chain, not the alert, if the PID is still in
-its tree; the cost of the two other sources next to Sysmon is at least one WMI query and one 4688 to read per creation,
+its tree; a WMI reading of the same PID replaces the entry of Sysmon in the cache used for connections, even when it is
+poorer, until a later event of that creation, at most one hour; events of the Sysmon log are not filtered by provider (an administrator could
+write false ones); for one reason, a chain keeps the highest score seen, not refreshed in time; the cost of the two other sources next to Sysmon is at least one WMI query and one 4688 to read per creation,
 not measured under load; an audit
 switched off before a restart of the service is reported "non activé" (the state is kept only in memory); up to v4.4,
 a Windows whose `auditpol` is neither in English nor in French makes the audit read as "non activé" (WMI takes over; read

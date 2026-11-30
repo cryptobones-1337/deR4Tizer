@@ -1,7 +1,7 @@
 <!--
   Minimal Sysmon configuration for deR4Tizer: the two events it reads (1 process creation, 22 DNS query);
   the other events that can be filtered are off, those on the state of Sysmon itself cannot be.
-  Tried once in a test VM (docs/testing/sysmon.md). Optional: see "Optional: Sysmon" in README.md.
+  Tried in a test VM (docs/testing/sysmon.md). Optional: see "Optional: Sysmon" in README.md.
 -->
 <Sysmon schemaversion="4.90">
   <HashAlgorithms>SHA256</HashAlgorithms>
