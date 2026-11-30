@@ -1043,6 +1043,10 @@ fn provenance_lue(sauvegarde: &Sauvegarde, audit: &gpo::AuditCsv, octets: Option
     fixer_provenance(&sauvegarde.audit_csv, octets, reconnu, applique)
 }
 
+pub fn fichier_a_nous_reste(sauvegarde: &Sauvegarde) -> bool {
+    matches!(sauvegarde.audit_csv, ProvenanceAudit::Notre(_))
+}
+
 /// Issue du retrait d'audit.csv (DLS-12) : absent (retiré), changé depuis sa lecture, ou encore celui lu mais pas retirable
 #[derive(Debug, PartialEq)]
 pub enum Retrait {
