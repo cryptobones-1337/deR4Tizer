@@ -1125,7 +1125,10 @@ pub fn a_demarquer(deja: bool, origine: Option<u32>, pose: u32, effectif: Option
 }
 
 /// Texte pur : ce qu'il reste à réessayer après une annulation incomplète
-pub fn suite_annulation(ids: &[&str], _fichier_reste: bool) -> String {
+pub fn suite_annulation(ids: &[&str], fichier_reste: bool) -> String {
+    if ids.is_empty() && fichier_reste {
+        return "une nouvelle annulation essaiera encore de retirer audit.csv".into();
+    }
     if ids.is_empty() {
         return "aucune règle à réessayer".into();
     }
@@ -1347,7 +1350,7 @@ fn rendre_tailles(remises: &[TailleRemise], laissees: &mut Vec<String>) -> Vec<S
         let pourquoi = match suite_taille(*cible_ko, *voulue, lire_taille_journal(canal), &lire_registre_etat(cle, "MaxSize")) {
             SuiteTaille::Rendue => continue,
             SuiteTaille::Laisser => {
-                laissees.push(commun::borner_texte(&format!("{id} : taille du journal « {canal} » changée pendant l'annulation"), 200));
+                laissees.push(commun::borner_texte(&format!("{id} : taille du journal « {canal} », changée pendant l'annulation ou fixée par une stratégie d'un tiers"), 200));
                 continue;
             }
             SuiteTaille::NonRendue(p) => p,
@@ -1868,7 +1871,7 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
                         continue;
                     };
                     if intouchable && audit_lu.iter().any(|l| l.0.eq_ignore_ascii_case(guid)) {
-                        laissees.push(commun::borner_texte(&format!("{} : audit « {nom} », fixé par un audit.csv que deR4Tizer n'a pas écrit", r.id), 200));
+                        laissees.push(commun::borner_texte(&format!("{} : audit « {nom} », fixé par un audit.csv non reconnu comme écrit par deR4Tizer", r.id), 200));
                         continue;
                     }
                     // Changé depuis par un tiers (ni posé, ni d'origine) : laissé, et rétabli après gpupdate au besoin
@@ -2227,7 +2230,7 @@ pub fn message_laissees(laissees: &[String]) -> String {
     }
     let citees: Vec<&str> = laissees.iter().take(5).map(String::as_str).collect();
     let reste = if laissees.len() > 5 { format!(" et {} autre(s)", laissees.len() - 5) } else { String::new() };
-    format!(" Valeur(s) changée(s) hors de deR4Tizer depuis l'application (ni posée(s) par deR4Tizer, ni d'origine), gardée(s) telle(s) quelle(s), stratégie de deR4Tizer retirée : {}{reste}.", citees.join(", "))
+    format!(" Valeur(s) gardée(s) telle(s) quelle(s), changée(s) hors de deR4Tizer ou fixée(s) par une stratégie d'un tiers, stratégie de deR4Tizer retirée : {}{reste}.", citees.join(", "))
 }
 
 /// Mécanisme de registre de la règle pour une clé et un nom lus dans la sauvegarde ; None si étranger à la règle
