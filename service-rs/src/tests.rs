@@ -2668,7 +2668,8 @@ fn baseline_s215_07_a_09_cablage() {
 fn baseline_s216_01_a_03_cablage() {
     let src = include_str!("baseline.rs");
     let d = src.find("pub fn appliquer(").unwrap();
-    let corps = &src[d..d + 4000];
+    let corps = &src[d..d + src[d..].find("
+pub fn ").unwrap()];
     // S216-01 : une règle déjà appliquée ne retient une écriture que si sa valeur est vraiment en place
     assert!(corps.contains("(sauvegarde.regles.contains_key(r.id) && valeur_satisfaite(nom, valeur, lire_registre(cle, nom).as_deref()))"),
         "retenue seulement si la valeur plus stricte est en place");
