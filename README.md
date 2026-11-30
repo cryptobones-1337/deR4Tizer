@@ -278,7 +278,7 @@ Known, by design. Be aware before relying on it:
   service log keeps 5 previous files of 2 MB; an account allowed to read them can hold
   `journal.txt` or one of these files open and make the service lose
   the lines of that time: SAN-013 says so, and the Windows event log (Application) receives their number and the
-  reason, not their text (a hint, not a proof: any account can write such an event; unit tests added, not run yet). No
+  reason, not their text (a hint, not a proof: any account can write such an event; unit tests added, green in the build VM on 2026-11-30). No
   encrypted and complete export exists (`docs/security/threat-model.md`).
 
 ### Roadmap
