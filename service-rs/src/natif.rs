@@ -274,6 +274,12 @@ pub struct InfoListe {
     pub parent: u32,
 }
 
+/// Nom d'un programme sans « .exe ». Couture du test : casse exacte, comme avant
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn sans_exe(nom: &str) -> &str {
+    nom.strip_suffix(".exe").or_else(|| nom.strip_suffix(".EXE")).unwrap_or(nom)
+}
+
 /// Liste de tous les processus : pid -> nom (sans .exe) et pid du parent
 pub fn processus() -> HashMap<u32, InfoListe> {
     processus_lu().unwrap_or_default()
