@@ -834,8 +834,9 @@ impl Arbre {
                 e.par_4688 = true;
                 self.completer(pid, chemin, ligne);
             }
-            // Création plus ancienne que l'entrée (4688 en retard) ; sans heure, entrée vivante (S244-01)
-            Some(e) if heure.map_or(e.vivant, |h| h < e.naissance) => {}
+            // Création plus ancienne que l'entrée (4688 en retard) ; sans heure, entrée vivante (S244-01). Même heure exacte : le
+            // même 4688 lu de nouveau, l'entrée a pris entre-temps le nom et le parent de la liste (audit, A-1)
+            Some(e) if heure.map_or(e.vivant, |h| h < e.naissance || (e.exacte && h == e.naissance)) => {}
             _ => {
                 // PID absent de l'arbre : les signaux posés depuis cette création (Sysmon, lu avant le 4688) sont ceux du
                 // nouveau processus ; ceux d'avant, d'un ancien processus de ce PID, sont effacés.
