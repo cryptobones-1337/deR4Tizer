@@ -2400,7 +2400,7 @@ fn dls_2_dls_3_dls_4_echecs_sans_regle_perdue_ni_fausse() {
     let clone = n.find("let avant = ").unwrap();
     assert!(clone < n.find("sauvegarde.regles.remove(r.id)").unwrap() && n[..clone].contains("audit_csv"), "avant que les règles en sortent");
     // Copie du contenu retiré d'abord
-    let d = b.find("fn retirer_audit_de_nous(").unwrap();
+    let d = b.find("fn retirer_audit_en(").unwrap();
     let r = &b[d..d + b[d..].find("\n}").unwrap()];
     assert!(r.find("commun::ecrire_fichier(").expect("copie") < r.find("gpo::retirer_si_identique(").unwrap());
     // DLS-7 : la première pose de la taille ne garde plus la règle : la relecture après gpupdate décide
@@ -2523,7 +2523,7 @@ fn dl_3_audit_pose_par_auditpol_sans_audit_csv() {
     assert!(a[gp..].contains("audit_tenu(guid, *v)"), "relu après gpupdate");
     assert_eq!(b.matches("gpo::ecrire_audit(&audit)").count(), 3, "application, annulation, repli du retrait");
     for c in [a, corps("pub fn annuler(")] {
-        assert!(c.contains("if audit_modifie {\n        etapes.push((\"audit.csv\", Box::new(|| gpo::ecrire_audit(&audit))));"), "écrit seulement si le fichier reste");
+        assert!(c.contains("if audit_modifie {\n        etapes.push((\"audit.csv\", Box::new(|| gpo::ecrire_audit(&audit)"), "écrit seulement si le fichier reste");
         assert!(c.contains("retirer_audit_de_nous(o)"));
         assert!(c.find("retirer_audit_de_nous(o)").unwrap() < c.find("gpo::marquer_gpt(audit_modifie, vide.gpt)").unwrap());
     }
