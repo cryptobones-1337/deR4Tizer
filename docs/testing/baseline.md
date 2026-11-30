@@ -25,8 +25,16 @@ cargo test --release
   tests in the build VM: 2c03e54 (tests only) 708 passed, 10 failed; 15715b7 (tests only) 715 passed, 4 failed; b6db020
   719 passed, 0 failed. One intermittent Microsoft Defender detection during one of two passes of 15715b7, object
   unknown, none in the second pass. VM trial of the installed unsigned build b6db020: 12 checks passed, 1 failed (limit
-  D-03); signed v4.4 with the same script: 8 passed, 5 failed. Windows maintenance had not ended at the start of the trials.
-  Not tried: a crash or a power cut during a rewrite, a Windows in another language.
+  D-03); signed v4.4 with the same script: 8 passed, 5 failed. Only four checks tell the two apart entirely (size of the
+  Security log enlarged by a third party, leftover copy that differs, emptied `Registry.pol`, uninstall), and the audit
+  setting of a third party in part; the size check only proves that 2 GB are not reduced. The commits are those before
+  the rebase; the baseline and GPO sources are the same. Second trial, whole state before, after the cancelling of every
+  rule and after the uninstall, one pass for b6db020 and one for the signed v4.4, same results, defects present before
+  this batch: six default audit subcategories set to 0 and not given back, `audit.csv` left, effective size of the
+  Security log not given back (1 GB instead of 20 MB). Windows maintenance had not ended at the start of the trials.
+  Not tried: a crash or a power cut during a rewrite, a write failure on a real file, refusals at the cancelling and at
+  the uninstall, `audit.csv` and `gpt.ini` emptied or with a copy, a failing `gpupdate` (S-D1), a third-party size policy
+  (D-04), a restart, a Windows in another language.
 
 ## Build
 
