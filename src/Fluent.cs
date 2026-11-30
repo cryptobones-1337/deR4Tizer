@@ -653,8 +653,8 @@ namespace DeR4Tizer
             string src = etat == null ? null : etat.SourceProcessus;
             if (ancien) l.Add(NonPublie(sp, false, Ancien()));
             else if (src == "Sysmon") l.Add(Poser(sp, Verifie, T("Sysmon · actif", "Sysmon · active"), T("Créations de programmes avec ligne de commande et empreintes.", "Program creations with command lines and hashes.")));
-            else if (src == "Audit 4688") l.Add(Poser(sp, Verifie, T("Audit 4688 · actif", "Audit 4688 · active"), T("Créations de programmes lues dans le journal Sécurité (Sysmon non installé).", "Program creations come from the Security log (Sysmon not installed).")));
-            else if (src == "WMI") l.Add(Poser(sp, Information, "WMI", T("Créations de programmes vues par WMI, moins complètes (Sysmon et audit 4688 indisponibles).", "Program creations seen through WMI, less complete (Sysmon and audit 4688 unavailable).")));
+            else if (src == "Audit 4688") l.Add(Poser(sp, Verifie, T("Audit 4688 · actif", "Audit 4688 · active"), T("Créations de programmes lues dans le journal Sécurité (Sysmon absent, ou aucune création reçue de lui depuis 10 minutes).", "Program creations come from the Security log (Sysmon absent, or no creation received from it for 10 minutes).")));
+            else if (src == "WMI") l.Add(Poser(sp, Information, "WMI", T("Créations de programmes vues par WMI, moins complètes (aucune création reçue de Sysmon depuis 10 minutes, audit 4688 inactif ou indisponible).", "Program creations seen through WMI, less complete (no creation received from Sysmon for 10 minutes, audit 4688 off or unavailable).")));
             else if (src == "aucune") l.Add(Poser(sp, Attention, T("Aucune", "None"), T("Aucune création de programme n'est vue : les détections sur les processus ne peuvent pas se déclencher.", "No program creation is seen: process detections cannot fire.")));
             else l.Add(NonPublie(sp, false, null));
 
