@@ -1043,7 +1043,7 @@ fn provenance_lue(sauvegarde: &Sauvegarde, audit: &gpo::AuditCsv, octets: Option
     fixer_provenance(&sauvegarde.audit_csv, octets, reconnu, applique)
 }
 
-/// Issue du retrait (amorce)
+/// Issue du retrait d'audit.csv (DLS-12) : absent (retiré), changé depuis sa lecture, ou encore celui lu mais pas retirable
 #[derive(Debug, PartialEq)]
 pub enum Retrait {
     Retire,
@@ -1051,30 +1051,44 @@ pub enum Retrait {
     Tenu(String),
 }
 
-pub fn retirer_audit_en(_chemin: &std::path::Path, _copie: &std::path::Path, _o: &[u8]) -> Result<Retrait, String> {
-    Ok(Retrait::Retire)
-}
-
-pub fn audit_a_reecrire(_touche: bool, present: bool, de_nous: bool, _provenance: &ProvenanceAudit) -> bool {
-    present && !de_nous
-}
-
-pub fn retrait_a_faire(_de_nous: bool, _touche: bool, _reste_une_regle_d_audit: bool) -> bool {
-    false
-}
-
-/// Copie du contenu dans les données protégées, puis retrait, essayé trois fois (fichier tenu un instant par un autre)
-fn retirer_audit_de_nous(o: &[u8]) -> Result<(), String> {
-    commun::ecrire_fichier(commun::dossier().join(r"sauvegardes\audit.csv.retire"), o).map_err(|e| format!("copie d'audit.csv non écrite ({e}) : fichier inchangé"))?;
-    let mut r = gpo::retirer_si_identique(&gpo::fichier_audit(), o);
-    for _ in 0..2 {
-        if r.is_ok() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        r = gpo::retirer_si_identique(&gpo::fichier_audit(), o);
+/// Contenu copié (copie relue, DLS-17), puis fichier retiré, essayé trois fois ; l'état du fichier décide, pas l'erreur
+pub fn retirer_audit_en(chemin: &std::path::Path, copie: &std::path::Path, o: &[u8]) -> Result<Retrait, String> {
+    commun::ecrire_fichier(copie, o).map_err(|e| format!("copie d'audit.csv non écrite ({e}) : fichier inchangé"))?;
+    if !std::fs::read(copie).is_ok_and(|c| c == o) {
+        return Err("copie d'audit.csv relue différente : fichier inchangé".into());
     }
-    r
+    let mut erreur = String::new();
+    for _ in 0..3 {
+        match gpo::retirer_si_identique(chemin, o) {
+            Ok(()) => return Ok(Retrait::Retire),
+            Err(e) => erreur = e,
+        }
+        match gpo::lire_ou_absent(chemin) {
+            Ok(None) => return Ok(Retrait::Retire),
+            Ok(Some(x)) if x != o => return Ok(Retrait::Change),
+            _ => std::thread::sleep(std::time::Duration::from_millis(300)),
+        }
+    }
+    Ok(match gpo::lire_ou_absent(chemin) {
+        Ok(None) => Retrait::Retire,
+        Ok(Some(x)) if x != o => Retrait::Change,
+        _ => Retrait::Tenu(erreur),
+    })
+}
+
+/// Décision pure (DLS-13) : audit.csv réécrit à l'annulation seulement s'il reste et que deR4Tizer y a écrit
+pub fn audit_a_reecrire(touche: bool, present: bool, de_nous: bool, provenance: &ProvenanceAudit) -> bool {
+    touche && present && !de_nous && *provenance != ProvenanceAudit::JamaisEcrit
+}
+
+/// Décision pure (DLS-15) : notre audit.csv est retiré quand une règle d'audit est touchée, ou qu'il n'en reste aucune
+pub fn retrait_a_faire(de_nous: bool, touche: bool, reste_une_regle_d_audit: bool) -> bool {
+    de_nous && (touche || !reste_une_regle_d_audit)
+}
+
+/// Retrait de l'audit.csv de la GPO locale, contenu copié dans les données protégées
+fn retirer_audit_de_nous(o: &[u8]) -> Result<Retrait, String> {
+    retirer_audit_en(&gpo::fichier_audit(), &commun::dossier().join(r"sauvegardes\audit.csv.retire"), o)
 }
 
 /// Règles nouvelles dont le réglage d'audit est resté celui d'origine : plus marquées appliquées (DLS-2)
@@ -1559,18 +1573,26 @@ pub fn appliquer(regles_demandees: &[&Regle], automatique: bool) -> Result<Strin
     }
     // Fichier complété : nouvelle empreinte du nôtre, ou celui d'un tiers (DLS-1) ; enregistrée avant l'écriture : un arrêt
     // entre les deux le fait prendre pour celui d'un tiers, jamais l'inverse
+    let provenance_avant = sauvegarde.audit_csv.clone();
     if audit_modifie {
         sauvegarde.audit_csv = if ecrit { ProvenanceAudit::Notre(empreinte_audit(gpo::serialiser_audit(&audit).as_bytes())) } else { ProvenanceAudit::Tiers };
     }
-    let (sauvee, retire) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+    let (sauvee, retire, ecrite) = (std::cell::Cell::new(false), std::cell::Cell::new(false), std::cell::Cell::new(false));
     // La sauvegarde du retour arrière d'abord : si elle ne peut pas être écrite et relue, rien n'est modifié
     let mut etapes: Vec<Etape> = vec![("sauvegarde du retour arrière", Box::new(|| ecrire_sauvegarde(&sauvegarde).map(|_| sauvee.set(true))))];
     etapes.push(("Registry.pol", Box::new(|| gpo::modifier_pol(&ajouts, &[], vide.pol).map(|_| ()))));
     if audit_modifie {
-        etapes.push(("audit.csv", Box::new(|| gpo::ecrire_audit(&audit))));
+        etapes.push(("audit.csv", Box::new(|| gpo::ecrire_audit(&audit).map(|_| ecrite.set(true)))));
     }
     if let Some(o) = audit_octets.as_deref().filter(|_| retirer_audit) {
-        etapes.push(("retrait d'audit.csv écrit par deR4Tizer", Box::new(|| retirer_audit_de_nous(o).map(|_| retire.set(true)))));
+        etapes.push(("retrait d'audit.csv écrit par deR4Tizer", Box::new(|| match retirer_audit_de_nous(o)? {
+            Retrait::Retire => {
+                retire.set(true);
+                Ok(())
+            }
+            Retrait::Change => Err("changé depuis sa lecture : fichier laissé".into()),
+            Retrait::Tenu(e) => Err(e),
+        })));
     }
     etapes.push(("gpt.ini", Box::new(|| gpo::marquer_gpt(audit_modifie, vide.gpt))));
     if !journaux.is_empty() {
@@ -1583,6 +1605,10 @@ pub fn appliquer(regles_demandees: &[&Regle], automatique: bool) -> Result<Strin
     drop(etapes);
     if retire.get() {
         sauvegarde.audit_csv = ProvenanceAudit::JamaisEcrit;
+    }
+    // audit.csv pas écrit : provenance d'avant (DLS-16)
+    if audit_modifie && !ecrite.get() {
+        sauvegarde.audit_csv = provenance_avant;
     }
     if let Some(e) = echec_etapes {
         commun::journal(&format!("baseline : application en échec : {e}"));
@@ -1670,7 +1696,8 @@ pub fn forcer_tailles() {
 
 pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
     let mut sauvegarde = lire_sauvegarde()?;
-    if !regles.iter().any(|r| sauvegarde.regles.contains_key(r.id)) {
+    // Notre audit.csv resté après un retrait refusé : à retirer, même sans règle à annuler (DLS-15)
+    if !regles.iter().any(|r| sauvegarde.regles.contains_key(r.id)) && !matches!(sauvegarde.audit_csv, ProvenanceAudit::Notre(_)) {
         return Ok("Aucune de ces règles n'a été appliquée par deR4Tizer : rien à annuler.".into());
     }
     let mut retraits = Vec::new();
@@ -1680,6 +1707,8 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
     sauvegarde.audit_csv = provenance_lue(&sauvegarde, &audit, audit_octets.as_deref());
     let de_nous = est_notre(&sauvegarde.audit_csv, audit_octets.as_deref());
     let audit_lu = audit.lignes.clone();
+    // Fichier jamais écrit par deR4Tizer : ses sous-catégories sont celles d'un tiers, ni lui ni elles ne sont touchés (DLS-13)
+    let intouchable = audit_octets.is_some() && sauvegarde.audit_csv == ProvenanceAudit::JamaisEcrit;
     // Sauvegarde entière, marque posée, écrite avant le retrait : un arrêt entre les deux ne perd rien (DLS-4)
     let avant = Sauvegarde { audit_ecrit: sauvegarde.audit_ecrit || de_nous, ..sauvegarde.clone() };
     // Valeurs changées depuis par un tiers, laissées en place et citées dans le message (A-2-3)
@@ -1797,6 +1826,10 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
                         illisibles.push(commun::borner_texte(&format!("{} : audit « {nom} »", r.id), 200));
                         continue;
                     };
+                    if intouchable && audit_lu.iter().any(|l| l.0.eq_ignore_ascii_case(guid)) {
+                        laissees.push(commun::borner_texte(&format!("{} : audit « {nom} », fixé par un audit.csv que deR4Tizer n'a pas écrit", r.id), 200));
+                        continue;
+                    }
                     // Changé depuis par un tiers (ni posé, ni d'origine) : laissé, et rétabli après gpupdate au besoin
                     // (D-18) ; une ligne d'audit.csv changée par un tiers est laissée aussi, gpupdate l'appliquera
                     let ligne_laissee = annuler_ligne_audit(&mut audit.lignes, guid, reglage, avant);
@@ -1884,8 +1917,9 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
     // Première étape déjà faite ci-dessus : une étape suivante en échec ne dit jamais « rien n'a été modifié » (S-D2)
     // audit.csv d'un tiers : réécrit ; le nôtre : retiré, les réglages des règles encore appliquées étant relus, et tenus,
     // à leur valeur effective d'avant ; absent : jamais créé (DL-1, DL-3)
-    let audit_modifie = audit_touche && audit_octets.is_some() && !de_nous;
-    let retirer_audit = audit_touche && de_nous;
+    let audit_modifie = audit_a_reecrire(audit_touche, audit_octets.is_some(), de_nous, &sauvegarde.audit_csv);
+    let reste = sauvegarde.regles.values().flatten().any(|(m, _)| m.starts_with("audit|"));
+    let retirer_audit = retrait_a_faire(de_nous, audit_touche, reste);
     if retirer_audit {
         sauvegarde.audit_ecrit = true;
     }
@@ -1899,6 +1933,7 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
     }
     let provenance = std::cell::RefCell::new(sauvegarde.audit_csv.clone());
     let repli = std::cell::RefCell::new(String::new());
+    let retrait_non_fait = std::cell::RefCell::new(String::new());
     let mut etapes: Vec<Etape> = vec![("remise du registre, de l'audit et des journaux", Box::new(|| Ok(())))];
     etapes.push(("Registry.pol", Box::new(|| gpo::modifier_pol(&ajouts, &retraits, vide.pol).map(|g| *gardees_pol.borrow_mut() = g))));
     if audit_modifie {
@@ -1906,15 +1941,24 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
     }
     if let Some(o) = audit_octets.as_deref().filter(|_| retirer_audit) {
         etapes.push(("sauvegarde avant le retrait d'audit.csv", Box::new(|| ecrire_sauvegarde(&avant))));
-        // Retrait refusé (fichier tenu, lien) : les lignes annulées sont écrites à l'origine, l'annulation continue (DLS-3)
+        // L'annulation continue dans tous les cas (DLS-3, DLS-14). Changé depuis sa lecture : celui d'un tiers, laissé tel quel
+        // (DLS-12). Encore celui lu, mais pas retirable : ses lignes annulées sont écrites à l'origine ; sinon c'est un échec
         etapes.push(("retrait d'audit.csv écrit par deR4Tizer", Box::new(|| {
-            let Err(e) = retirer_audit_de_nous(o) else {
-                *provenance.borrow_mut() = ProvenanceAudit::JamaisEcrit;
-                return Ok(());
-            };
-            gpo::ecrire_audit(&audit).map_err(|x| format!("{e} ; {x}"))?;
-            *provenance.borrow_mut() = ProvenanceAudit::Notre(empreinte_audit(gpo::serialiser_audit(&audit).as_bytes()));
-            *repli.borrow_mut() = format!(" audit.csv laissé en place, ses lignes annulées remises à l'origine : {}.", commun::borner_texte(&e, 300));
+            match retirer_audit_de_nous(o) {
+                Ok(Retrait::Retire) => *provenance.borrow_mut() = ProvenanceAudit::JamaisEcrit,
+                Ok(Retrait::Change) => {
+                    *provenance.borrow_mut() = ProvenanceAudit::Tiers;
+                    *repli.borrow_mut() = " audit.csv changé pendant l'annulation : laissé en place.".into();
+                }
+                Ok(Retrait::Tenu(e)) => match gpo::ecrire_audit(&audit) {
+                    Ok(()) => {
+                        *provenance.borrow_mut() = ProvenanceAudit::Notre(empreinte_audit(gpo::serialiser_audit(&audit).as_bytes()));
+                        *repli.borrow_mut() = format!(" audit.csv laissé en place, ses lignes annulées remises à l'origine : {}.", commun::borner_texte(&e, 300));
+                    }
+                    Err(x) => *retrait_non_fait.borrow_mut() = commun::borner_texte(&format!("{e} ; {x}"), 400),
+                },
+                Err(e) => *retrait_non_fait.borrow_mut() = commun::borner_texte(&e, 400),
+            }
             Ok(())
         })));
     }
@@ -1924,6 +1968,11 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
     })));
     let non_remises_txt = format!("{}{}{}", message_non_remises(&non_remises, &etrangeres), message_illisibles(&illisibles), message_origines(&origines));
     if let Err(e) = executer_etapes(&mut etapes) {
+        for (guid, nom, v) in &audit_gardes {
+            if !v.is_some_and(|v| audit_tenu(guid, v)) {
+                commun::journal(&format!("baseline : audit « {nom} » d'une règle encore appliquée non vérifié"));
+            }
+        }
         let e = format!("annulation incomplète : {e}{non_remises_txt}");
         commun::journal(&format!("baseline : {e}"));
         return Err(e);
@@ -1931,6 +1980,7 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
     drop(etapes);
     sauvegarde.audit_csv = provenance.into_inner();
     let repli_txt = repli.into_inner();
+    let retrait_echec = retrait_non_fait.into_inner();
     // Hors des étapes : même en échec, la remise, le rétablissement et la relecture qui suivent sont faits (S-D1, D-05)
     let echec_gpupdate = gpo::gpupdate().err();
     // Après gpupdate : valeurs d'origine remises et relues, sauf celles d'un réglage partagé encore utilisé par une
@@ -1980,11 +2030,15 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
     let pas_remises = remettre_valeurs(&valeurs_a_remettre);
     let tailles_non_rendues = rendre_tailles(&tailles_remises, &mut laissees);
     let laissees_txt = message_laissees(&laissees);
-    if echec_gpupdate.is_some() || !pas_remises.is_empty() || !tiers_echecs.is_empty() || !audit_echecs.is_empty() || !tailles_non_rendues.is_empty() || !gardes_echecs.is_empty() {
+    if echec_gpupdate.is_some() || !pas_remises.is_empty() || !tiers_echecs.is_empty() || !audit_echecs.is_empty() || !tailles_non_rendues.is_empty() || !gardes_echecs.is_empty() || !retrait_echec.is_empty() {
         // Jamais perdue : la règle revient dans la sauvegarde (une nouvelle annulation la réessaie) et la valeur
         // d'origine est dite, pour une remise à la main au besoin (prérelecture de #220, D1)
         let mut ids: Vec<&str> = pas_remises.iter().map(|x| x.4).chain(tiers_echecs.iter().map(|x| x.1)).collect();
         ids.extend(audit_echecs.iter().map(|x| x.1));
+        // audit.csv resté avec nos lignes : la prochaine mise à jour des stratégies les reposerait, l'annulation est à refaire
+        if !retrait_echec.is_empty() {
+            ids.extend(annulees.iter().filter(|(_, o)| o.iter().any(|(m, _)| m.starts_with("audit|"))).map(|(id, _)| *id));
+        }
         if echec_gpupdate.is_some() {
             ids.extend(annulees.iter().filter(|(_, o)| a_reverifier(o)).map(|(id, _)| *id));
         }
@@ -2012,6 +2066,9 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
         if !audit_echecs.is_empty() {
             let d: Vec<String> = audit_echecs.iter().map(|x| x.0.clone()).collect();
             quoi.push(format!("réglage d'audit d'origine non remis après la mise à jour des stratégies : {}", citer(&d)));
+        }
+        if !retrait_echec.is_empty() {
+            quoi.push(format!("audit.csv écrit par deR4Tizer laissé en place, la prochaine mise à jour des stratégies repose ses réglages ({retrait_echec})"));
         }
         if !gardes_echecs.is_empty() {
             quoi.push(format!("réglage d'audit d'une règle encore appliquée non vérifié après le retrait d'audit.csv : {}", citer(&gardes_echecs)));
