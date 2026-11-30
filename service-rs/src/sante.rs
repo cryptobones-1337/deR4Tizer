@@ -70,6 +70,8 @@ pub struct Sante {
     san013_journal: Option<i64>,
     /// SAN-014 : heure du dernier constat de la configuration non chargée
     san014: Option<i64>,
+    /// SAN-016 : sous-catégories déjà signalées depuis le démarrage
+    san016: Vec<&'static str>,
 }
 
 /// Remontée en échec depuis plus d'une heure : constat SAN-004
@@ -272,8 +274,17 @@ impl Sante {
              (réglages, remontée, filtrage) et ne réécrit pas le fichier ; les réglages sont refusés. Voir le journal, corriger ou retirer config.json, puis redémarrer le service".into()))
     }
 
-    pub fn observer_audit(&mut self, _coupees: &[&'static str]) -> Option<Alerte> {
-        None
+    /// SAN-016 (pure, testée ; DL-3) : sous-catégories d'audit par défaut de Windows mises à 0 par l'audit.csv d'une version
+    /// précédente ; une fois par démarrage, puis seulement si une de plus est vue
+    pub fn observer_audit(&mut self, coupees: &[&'static str]) -> Option<Alerte> {
+        if coupees.iter().all(|c| self.san016.contains(c)) {
+            return None;
+        }
+        self.san016.extend(coupees.iter().filter(|c| !self.san016.contains(c)).copied().collect::<Vec<_>>());
+        Some(constat(regles::SAN_016, "Alerte", "stratégie d'audit",
+            format!("{} sous-catégorie(s) d'audit activée(s) par défaut par Windows sont à 0 et une version précédente de deR4Tizer, dont l'audit.csv \
+                 coupait les sous-catégories absentes du fichier, a pu les couper : {}. Les valeurs d'avant ne sont pas connues : deR4Tizer ne les remet pas. \
+                 À rétablir au besoin en administrateur avec auditpol", coupees.len(), coupees.join(", "))))
     }
 }
 

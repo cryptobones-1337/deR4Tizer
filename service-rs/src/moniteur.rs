@@ -618,6 +618,8 @@ impl Moniteur {
                     constats.extend(sante.observer_journal(commun::lignes_non_ecrites(), t));
                     // SAN-014 : configuration présente mais non chargée (audit du 2026-11-23, C-3)
                     constats.extend(sante.observer_config(configuration_non_chargee(), t));
+                    // SAN-016 : sous-catégories d'audit coupées par une version précédente (DL-3)
+                    constats.extend(sante.observer_audit(&baseline::sous_categories_notees()));
                     crate::notifications::publier_compteurs(crate::sante::compteurs(&etats, non_clos));
                     for c in &changements {
                         crate::siem::enregistrer(crate::sante::evenement(c));
