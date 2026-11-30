@@ -1043,8 +1043,9 @@ fn provenance_lue(sauvegarde: &Sauvegarde, audit: &gpo::AuditCsv, octets: Option
     fixer_provenance(&sauvegarde.audit_csv, octets, reconnu, applique)
 }
 
+/// Décision pure (DLS-15, DLS-21) : notre audit.csv resté après un retrait refusé, plus aucune règle d'audit appliquée
 pub fn fichier_a_nous_reste(sauvegarde: &Sauvegarde) -> bool {
-    matches!(sauvegarde.audit_csv, ProvenanceAudit::Notre(_))
+    matches!(sauvegarde.audit_csv, ProvenanceAudit::Notre(_)) && !sauvegarde.regles.values().flatten().any(|(m, _)| m.starts_with("audit|"))
 }
 
 /// Issue du retrait d'audit.csv (DLS-12) : absent (retiré), changé depuis sa lecture, ou encore celui lu mais pas retirable
@@ -1073,11 +1074,12 @@ pub fn retirer_audit_en(chemin: &std::path::Path, copie: &std::path::Path, o: &[
             _ => std::thread::sleep(std::time::Duration::from_millis(300)),
         }
     }
-    Ok(match gpo::lire_ou_absent(chemin) {
-        Ok(None) => Retrait::Retire,
-        Ok(Some(x)) if x != o => Retrait::Change,
-        _ => Retrait::Tenu(erreur),
-    })
+    // Illisible : contenu inconnu, jamais « encore celui lu » (DLS-18)
+    match gpo::lire_ou_absent(chemin)? {
+        None => Ok(Retrait::Retire),
+        Some(x) if x != o => Ok(Retrait::Change),
+        Some(_) => Ok(Retrait::Tenu(erreur)),
+    }
 }
 
 /// Décision pure (DLS-13) : audit.csv réécrit à l'annulation seulement s'il reste et que deR4Tizer y a écrit
@@ -1700,7 +1702,7 @@ pub fn forcer_tailles() {
 
 pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
     let mut sauvegarde = lire_sauvegarde()?;
-    if !regles.iter().any(|r| sauvegarde.regles.contains_key(r.id)) && !matches!(sauvegarde.audit_csv, ProvenanceAudit::Notre(_)) {
+    if !regles.iter().any(|r| sauvegarde.regles.contains_key(r.id)) && !fichier_a_nous_reste(&sauvegarde) {
         return Ok("Aucune de ces règles n'a été appliquée par deR4Tizer : rien à annuler.".into());
     }
     // Notre audit.csv resté après un retrait refusé : à retirer, même sans règle à annuler (DLS-15)
@@ -1952,7 +1954,8 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
                 Ok(Retrait::Retire) => *provenance.borrow_mut() = ProvenanceAudit::JamaisEcrit,
                 Ok(Retrait::Change) => {
                     *provenance.borrow_mut() = ProvenanceAudit::Tiers;
-                    *repli.borrow_mut() = " audit.csv changé pendant l'annulation : laissé en place.".into();
+                    // Nos lignes peuvent y rester : à refaire, elles en sortiront comme du fichier d'un tiers (DLS-19)
+                    *retrait_non_fait.borrow_mut() = "changé pendant l'annulation".into();
                 }
                 Ok(Retrait::Tenu(e)) => match gpo::ecrire_audit(&audit) {
                     Ok(()) => {
@@ -1968,7 +1971,12 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
     }
     etapes.push(("gpt.ini", Box::new(|| gpo::marquer_gpt(audit_modifie, vide.gpt))));
     etapes.push(("mise à jour de la sauvegarde (sinon les règles annulées restent marquées appliquées)", Box::new(|| {
-        ecrire_sauvegarde(&Sauvegarde { audit_csv: provenance.borrow().clone(), ..sauvegarde.clone() })
+        let mut s = Sauvegarde { audit_csv: provenance.borrow().clone(), ..sauvegarde.clone() };
+        // Retrait à refaire : règles d'audit gardées dès maintenant, un arrêt pendant gpupdate ne perd pas les origines (DLS-22)
+        if !retrait_non_fait.borrow().is_empty() {
+            s.regles.extend(annulees.iter().filter(|(_, o)| o.iter().any(|(m, _)| m.starts_with("audit|"))).map(|(id, o)| (id.to_string(), o.clone())));
+        }
+        ecrire_sauvegarde(&s)
     })));
     let non_remises_txt = format!("{}{}{}", message_non_remises(&non_remises, &etrangeres), message_illisibles(&illisibles), message_origines(&origines));
     if let Err(e) = executer_etapes(&mut etapes) {
@@ -2096,6 +2104,9 @@ pub fn annuler(regles: &[&Regle]) -> Result<String, String> {
         let e = format!("{} règle(s) annulée(s) sur {n}.{non_remises_txt}{laissees_txt}{repli_txt}", n - non_remises.len());
         commun::journal(&format!("baseline : annulation incomplète : {e}"));
         return Err(e);
+    }
+    if n == 0 {
+        return Ok(format!("audit.csv écrit par deR4Tizer retiré.{laissees_txt}{repli_txt}"));
     }
     Ok(format!("{n} règle(s) annulée(s) : valeurs d'origine restaurées.{laissees_txt}{repli_txt}"))
 }
