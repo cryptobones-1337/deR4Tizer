@@ -1199,8 +1199,8 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   next line starts on its own line (not after a restart of the service). Unit tests added, green in the build VM on 2026-11-30 (`journal_lignes_non_ecrites_comptees`,
   `journal_evenement_de_perte_sans_texte_et_limite`, `sante_journal_du_service_incomplet`, `journal_plafond_quand_la_rotation_echoue`,
   `journal_relache_au_plafond_ligne_suivante_ecrite`, `journal_violation_passagere_essayee`,
-  `journal_ligne_coupee_puis_fin_de_ligne`); the write to the event log by the
-  installed service has not been tried.
+  `journal_ligne_coupee_puis_fin_de_ligne`); tried once in a VM on 2026-11-30 with an installed unsigned build, locks set by an administrator, not by a reader account: lines lost said by the next one, event in the
+  Application log without text, SAN-013, generations kept and 4 MB ceiling.
 - **SAN-014** (audit of 2026-11-23, C-3): a `config.json` present but unreadable (lock, rights, owner refused,
   several hard links) or malformed passed for absent: the service ran with the default configuration, and
   the first settings command wrote it over the legitimate configuration. Now `commun::lire_etat` distinguishes

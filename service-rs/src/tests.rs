@@ -7910,7 +7910,7 @@ fn masquer_secrets_tables_communes_meme_resultat() {
     }
     let l = format!("{} /p S6 -pwS7 --password S8 \"x --token=S9\"", crate::commun::noms_des_outils().join(" "));
     let m = masquer_secrets(&l);
-    assert!(!["S6", "S7", "S8", "S9"].iter().any(|x| m.contains(x)), "{m}");
+    assert!(!["S6", "S7", "S8", "S9"].iter().any(|x| m.contains(x)), "un secret reste lisible");
 }
 
 /// Secret des essais « masquer avant de couper » : aucun de ses morceaux de 3 caractères n'apparaît ailleurs dans les
