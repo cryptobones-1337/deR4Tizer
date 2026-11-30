@@ -2381,7 +2381,11 @@ fn dls_2_dls_3_dls_4_echecs_sans_regle_perdue_ni_fausse() {
     assert!(n.contains("{laissees_txt}{repli_txt}"));
     // DLS-12 : repli seulement si le fichier est encore celui lu ; changé : laissé, jamais réécrit. DLS-14 : jamais d'arrêt
     let change = &retrait[retrait.find("Ok(Retrait::Change)").expect("changé")..];
-    assert!(!change[..change.find("Ok(Retrait::Tenu(").unwrap()].contains("ecrire_audit"));
+    let change = &change[..change.find("Ok(Retrait::Tenu(").unwrap()];
+    assert!(!change.contains("ecrire_audit") && change.contains("retrait_non_fait"), "DLS-19 : nos lignes peuvent y rester, à refaire");
+    // DLS-22 : règles d'audit laissées dans la sauvegarde dès l'étape finale, avant gpupdate
+    let finale = &n[n.find("(\"mise à jour de la sauvegarde").unwrap()..];
+    assert!(finale[..finale.find("executer_etapes").unwrap()].contains("retrait_non_fait.borrow().is_empty()"));
     assert!(retrait[retrait.find("Ok(Retrait::Tenu(").unwrap()..].contains("gpo::ecrire_audit(&audit)"));
     assert!(!retrait.contains("return Err") && !retrait.contains("?;"), "l'annulation continue");
     assert!(n.contains("if !retrait_echec.is_empty()"), "dite, et règles d'audit gardées pour réessayer");
@@ -2425,6 +2429,11 @@ fn dls_12_issues_du_retrait_d_audit_csv() {
         assert!(matches!(retirer_audit_en(&f, &c, b"lu"), Ok(Tenu(_))));
     }
     assert_eq!(std::fs::read(&f).unwrap(), b"lu", "tenu : intact");
+    // DLS-18 : illisible : contenu inconnu, jamais « encore celui lu »
+    {
+        let _exclusif = std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&f).unwrap();
+        assert!(retirer_audit_en(&f, &c, b"lu").is_err());
+    }
     // Retiré par un autre pendant les essais : retiré, jamais recréé
     std::fs::remove_file(&f).unwrap();
     assert_eq!(retirer_audit_en(&f, &c, b"lu"), Ok(Retire));
@@ -2456,7 +2465,12 @@ fn dls_13_dls_15_fichier_d_un_tiers_intact_et_notre_fichier_retire() {
     let branche = &n[n.find("[\"audit\", guid, _] => {").unwrap()..n.find("[\"journal\", canal] => {").unwrap()];
     let cite = branche.find("if intouchable && audit_lu.iter().any(").expect("sous-catégorie du fichier d'un tiers");
     assert!(cite < branche.find("annuler_ligne_audit(").unwrap() && branche[cite..].find("continue;").unwrap() < branche[cite..].find("poser_audit").unwrap(), "citée, effectif laissé");
-    assert!(n[..400].contains("ProvenanceAudit::Notre(_)"), "notre fichier resté : l'opération n'est pas « rien à annuler »");
+    assert!(n[..400].contains("fichier_a_nous_reste(&sauvegarde)"), "notre fichier resté : l'opération n'est pas « rien à annuler »");
+    // DLS-21 : seulement si plus aucune règle d'audit n'est appliquée
+    use crate::baseline::{fichier_a_nous_reste, Sauvegarde};
+    let s = |p, m: &str| Sauvegarde { audit_csv: p, regles: std::collections::HashMap::from([("r".to_string(), vec![(m.to_string(), Some("0".to_string()))])]), ..Default::default() };
+    assert!(fichier_a_nous_reste(&s(Notre("x".into()), "reg|A|B")));
+    assert!(!fichier_a_nous_reste(&s(Notre("x".into()), "audit|{G}|N")) && !fichier_a_nous_reste(&s(Tiers, "reg|A|B")) && !fichier_a_nous_reste(&s(JamaisEcrit, "reg|A|B")));
 }
 
 #[test]
