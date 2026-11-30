@@ -445,7 +445,7 @@
           <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 4 6v6c0 5 3.5 8.5 8 10 4.5-1.5 8-5 8-10V6l-8-4Z"/><path d="m9 12 2 2 4-4"/></svg></div>
           <h3>Hardening and health</h3>
           <ul>
-            <li>A security baseline inspired by Microsoft and Intune, applied through local Group Policy, reversible, with the exceptions stated under Trust</li>
+            <li>A security baseline inspired by Microsoft and Intune, applied through local Group Policy, which can be undone from the app (checked rule by rule in a test VM, except controlled folder access; this is not the uninstall), with the exceptions stated under Trust</li>
             <li>A Defender rule counts as compliant only when Defender actually applies it; side effects (Remote Desktop, UAC prompts, guest shares) are stated before applying, and the full profile leaves Remote Desktop on when it is in use</li>
             <li>Health page: every collector, alert forwarding and the interface are monitored</li>
             <li>Syslog (RFC 5424) and a read-only HTTP API for your own SIEM</li>
@@ -455,8 +455,8 @@
           <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4A2 2 0 0 0 19 18l-5-9V3"/></svg></div>
           <h3>Experimental<span class="tag">in validation</span></h3>
           <ul>
-            <li>Local NDR: ARP spoofing, rogue DHCP, LLMNR/NBNS/mDNS poisoning · tested in the <a href="https://github.com/cryptobones-1337/deR4Tizer/tree/main/docs/validation" target="_blank" rel="noopener">Kali campaign</a>, except the rogue DHCP server (to be measured again after a fix)</li>
-            <li>IDS / IPS: a subset of the Suricata rule format, IPS off by default · only the built-in test rule exercised in the campaign so far</li>
+            <li>Local NDR: ARP spoofing, rogue DHCP, LLMNR/NBNS/mDNS poisoning · tested in the <a href="https://github.com/cryptobones-1337/deR4Tizer/tree/main/docs/validation" target="_blank" rel="noopener">Kali campaign</a>; rogue DHCP not confirmed yet</li>
+            <li>IDS / IPS: a subset of the Suricata rule format, IPS off by default · barely tested</li>
             <li>DPI: TLS names, JA3 fingerprints, cleartext HTTP, DNS tunnelling · not measured yet</li>
           </ul>
         </div>
@@ -586,7 +586,7 @@
             <p>deR4Tizer adds to Microsoft Defender and never weakens or excludes anything. In the test VM, with Defender fully active, the installed product is not detected. That is a signal, not proof on a real machine.</p>
           </div>
           <div class="guard">
-            <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v4h4"/></svg>Reversible</h3>
+            <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v4h4"/></svg>Mostly reversible</h3>
             <p>Uninstalling removes blocks, firewall rules and canaries, restores the original security settings and deletes the data. Not undone: files in quarantine and the locked data folder stay; v4.4 does not give back some Windows audit settings, the Security log size and some policy files.</p>
           </div>
           <div class="guard">
@@ -640,7 +640,7 @@
         </div>
         <div class="am-tac"><h3>Execution</h3>
           <details class="am-cell o"><summary><span class="id">T1059.001</span><span class="nm">PowerShell</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><div><dt>Detects:</dt> <dd>encoded and download-and-run commands.</dd></div><div><dt>Tested:</dt> <dd>in the lab, with Sysmon only.</dd></div><div><dt>Not yet:</dt> <dd>script content (only the command line is read), renamed copies without Sysmon.</dd></div></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1059.003</span><span class="nm">Command prompt</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><div><dt>Detects:</dt> <dd>a suspicious chain of programs that includes it.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>script content (only the command line is read), renamed copies without Sysmon.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1059.003</span><span class="nm">Command prompt</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><div><dt>Detects:</dt> <dd>a suspicious chain of programs that includes it.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a trial in the campaign.</dd></div></dl></details>
           <details class="am-cell o"><summary><span class="id">T1059.005 / .007</span><span class="nm">VBScript, JScript</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><div><dt>Detects:</dt> <dd>an Office document that starts a script.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>scripts started in another way.</dd></div></dl></details>
           <details class="am-cell o"><summary><span class="id">T1204.002</span><span class="nm">File launched by the user</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><div><dt>Detects:</dt> <dd>an Office document that starts an interpreter, a suspicious chain, a first Internet connection.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a trial in the campaign.</dd></div></dl></details>
           <details class="am-cell o"><summary><span class="id">T1047</span><span class="nm">WMI</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><div><dt>Detects:</dt> <dd>a process created with the wmic command.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a trial, and programs started by the WMI service.</dd></div></dl></details>
@@ -719,7 +719,7 @@
     <div class="wrap">
       <p class="eyebrow">Status</p>
       <h2>Where the project stands</h2>
-      <p class="section-lead">Proof of concept. Latest release: <a href="https://github.com/cryptobones-1337/deR4Tizer/releases/tag/v4.4" target="_blank" rel="noopener">v4.4</a>, signed, 29 November 2026. No independent review yet. Not flagged by Microsoft Defender in our test VM.</p>
+      <p class="section-lead">Proof of concept. Latest release: <a href="https://github.com/cryptobones-1337/deR4Tizer/releases/tag/v4.4" target="_blank" rel="noopener">v4.4</a>, signed, 29 November 2026. No independent review yet. Automated tests passed on the release commit. Not flagged by Microsoft Defender in our test VM.</p>
       <div class="board">
         <div class="col done">
           <h3><i></i>Works today (lab-tested)</h3>

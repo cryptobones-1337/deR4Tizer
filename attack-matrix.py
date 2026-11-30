@@ -34,7 +34,7 @@ TEXTES = {
     "T1078.003": ("85bb71cdf7", "a session opened after failed attempts, or from an Internet address", "in the lab, a few trials", "a logon without failures from the local network"),
     "T1091": ("3b1ecd9dae", "nothing; the security baseline blocks it", "", "a rule for programs run from a removable drive"),
     "T1059.001": ("f692248811", "encoded and download-and-run commands", "in the lab, with Sysmon only", "script content (only the command line is read), renamed copies without Sysmon"),
-    "T1059.003": ("5c354908e7", "a suspicious chain of programs that includes it", "", "script content (only the command line is read), renamed copies without Sysmon"),
+    "T1059.003": ("5c354908e7", "a suspicious chain of programs that includes it", "", "a trial in the campaign"),
     "T1059.005 / .007": ("952c8dcc0b", "an Office document that starts a script", "", "scripts started in another way"),
     "T1204.002": ("6266b84a0a", "an Office document that starts an interpreter, a suspicious chain, a first Internet connection", "", "a trial in the campaign"),
     "T1047": ("64c82fc44d", "a process created with the wmic command", "", "a trial, and programs started by the WMI service"),
