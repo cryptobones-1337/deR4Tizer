@@ -372,7 +372,7 @@ Privileged operations, audit of 2026-11-23: the local GPO is read fail-closed be
   larger before this limit), and a line that cannot be
   written is counted and reported by SAN-013; the Windows event log (Application), readable by every interactive account,
   receives only a running count (possibly behind) and the reason, never the text of a line, at most once per minute; unit tests added,
-  green in the build VM on 2026-11-30, nothing tried with a real service. An event in the Application log is never a proof (any account can write
+  green in the build VM on 2026-11-30, and tried once in a VM on 2026-11-30 with an installed unsigned build, locks set by an administrator, not by a reader account: 10 checks passed out of 10, signed v4.4 with the same script 4 (seven lines lost without a trace, four generations out of five gone). An event in the Application log is never a proof (any account can write
   one under the same source), and a loss under a lock that lasts until the service stops is not said afterwards. Such an account can still make the service lose the text of the
   lines written while it holds `journal.txt` (or beyond 4 MB while it holds a generation), make the threads that write a
   line wait with an oplock (present before this change, not covered, the counter of unwritten lines does not rise), and the Application log can be pushed out by noise. The SIEM (`siem\`, 30 days
