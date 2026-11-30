@@ -992,8 +992,10 @@ pub fn audit_par_auditpol(present: bool, de_nous: bool) -> bool {
     !present || de_nous
 }
 
-pub fn retrait_permis(de_nous: bool, _automatique: bool) -> bool {
-    de_nous
+/// Décision pure : le retrait d'audit.csv n'a lieu qu'à une opération demandée, jamais par l'application automatique du
+/// démarrage (accord du mainteneur du 2026-11-30)
+pub fn retrait_permis(de_nous: bool, automatique: bool) -> bool {
+    de_nous && !automatique
 }
 
 /// audit.csv absent de la copie d'origine de la GPO ; copie absente, illisible ou pas un dossier : faux (doute)
@@ -1299,7 +1301,7 @@ fn bureau_distance_actif() -> Option<bool> {
     v.trim().parse::<u32>().ok().map(|v| v == 0)
 }
 
-pub fn appliquer(regles_demandees: &[&Regle]) -> Result<String, String> {
+pub fn appliquer(regles_demandees: &[&Regle], automatique: bool) -> Result<String, String> {
     if let Some(g) = gestion_fraiche() {
         return Err(g);
     }
@@ -1326,11 +1328,12 @@ pub fn appliquer(regles_demandees: &[&Regle]) -> Result<String, String> {
     // tout, au lieu d'être lu vide puis réécrit sans les stratégies d'autres outils (audit du 2026-11-23, A-2-2)
     let GpoLue { mut audit, audit_octets, vide, .. } = lire_gpo_avant_ecriture(&sauvegarde)?;
     // audit.csv absent, ou le nôtre : auditpol seul (DL-3) ; décidé avec la sauvegarde d'avant cette application
-    let de_nous = audit_octets.is_some() && audit_de_nous(audit_absent_de_la_copie(&dossier_gpo_origine()), &audit, &sauvegarde.regles);
+    let ecrit = audit_octets.is_some() && audit_de_nous(audit_absent_de_la_copie(&dossier_gpo_origine()), &audit, &sauvegarde.regles);
+    let de_nous = retrait_permis(ecrit, automatique);
     let par_auditpol = audit_par_auditpol(audit_octets.is_some(), de_nous);
     let mut audit_poses: Vec<(String, &str, u32, &str)> = Vec::new();
     let deja: Vec<String> = sauvegarde.regles.keys().cloned().collect();
-    note.push_str(&sauvegarder_fichiers_gpo(de_nous.then_some("audit.csv")).map_err(|e| format!("{e} : rien n'a été modifié."))?);
+    note.push_str(&sauvegarder_fichiers_gpo(ecrit.then_some("audit.csv")).map_err(|e| format!("{e} : rien n'a été modifié."))?);
     let mut ajouts = Vec::new();
     let mut audit_modifie = false;
     let mut journaux: Vec<&str> = Vec::new();
