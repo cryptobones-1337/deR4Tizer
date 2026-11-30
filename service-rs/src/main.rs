@@ -335,7 +335,14 @@ fn main() {
         let toutes: Vec<&baseline::Regle> = baseline::REGLES.iter().collect();
         match baseline::annuler(&toutes) {
             Ok(m) => println!("Baseline : {m}"),
-            Err(e) => println!("Baseline : {e}"),
+            // L'action du MSI ignore code de retour et sortie, et le dossier de données (journal, sauvegarde) est effacé
+            // ensuite : l'échec est dit dans %SystemRoot%\Temp et au journal d'événements (suite de DL, F7)
+            Err(e) => {
+                let texte = format!("deR4Tizer : retour aux réglages d'origine incomplet ({e})");
+                println!("{texte}");
+                natif::journal_evenements(&texte, true);
+                natif::compte_rendu_systeme("deR4Tizer-desinstallation", &texte);
+            }
         }
         return;
     }
