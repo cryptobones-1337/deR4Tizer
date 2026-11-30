@@ -268,7 +268,8 @@ as the service on the channel.
 - Published blind spots (phase 3, state of the collections): `etat.json` is readable by reader accounts, including the account
   signed in at the console by default. A program running under this account reads there which collections are missing
   (`Collectes`, `ReglesSansCollecte`, `ReglesDegradees`: Sysmon absent, log unreadable, PRC rules degraded under
-  WMI) and can choose a technique that the service does not see. The "Source" field of the processes already showed it in
+  WMI) and can choose a technique that the service does not see. The reverse also exists: Sysmon read without event 1 and the
+  audit of creations off, the rules are published as covered although only WMI remains (up to v4.4, nothing remains). The "Source" field of the processes already showed it in
   part. Deliberate choice: the user must see what is not monitored; the published reasons carry no
   account name. Reserving these fields to administrators remains possible (maintainer's decision).
 
