@@ -258,7 +258,7 @@
   .am-cell .nm{font-size:13.5px; font-weight:600}
   .am-cell .st{font-size:12px; color:var(--txt)}
   .am-cell dl{margin:0; padding:8px 10px 10px; border-top:1px solid var(--line); font-size:12.5px; line-height:1.45; overflow-wrap:anywhere}
-  .am-cell dt{color:var(--txt); font-weight:600} .am-cell dd{margin:0 0 6px; color:var(--txt)}
+  .am-cell dt,.am-cell dd{display:inline; margin:0} .am-cell dt{color:var(--txt); font-weight:600} .am-cell dd{color:var(--txt)} .am-cell dl div+div{margin-top:3px}
   .am-note{color:var(--muted); font-size:13.5px; max-width:90ch; margin:14px 0 0}
   @media (max-width:980px){ .am{columns:2} }
   @media (max-width:520px){ .am{columns:1} }
@@ -282,6 +282,7 @@
     <a class="link" href="#coverage">Coverage</a>
     <a class="link" href="#response">Response</a>
     <a class="link" href="#trust">Trust</a>
+    <a class="link" href="#attack">Attack</a>
     <a class="link" href="#status">Status</a>
     <a class="gh" href="https://github.com/cryptobones-1337/deR4Tizer" target="_blank" rel="noopener">
       <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5A11.5 11.5 0 0 0 .5 12a11.5 11.5 0 0 0 7.86 10.92c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.2 1.77 1.2 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.7 0-1.26.45-2.29 1.2-3.1-.12-.3-.52-1.48.11-3.08 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.8 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.6.23 2.78.11 3.08.75.81 1.2 1.84 1.2 3.1 0 4.43-2.7 5.4-5.26 5.69.41.36.78 1.06.78 2.14v3.17c0 .31.2.67.8.56A11.5 11.5 0 0 0 23.5 12 11.5 11.5 0 0 0 12 .5Z"/></svg>
@@ -307,9 +308,10 @@
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5A11.5 11.5 0 0 0 .5 12a11.5 11.5 0 0 0 7.86 10.92c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.2 1.77 1.2 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.7 0-1.26.45-2.29 1.2-3.1-.12-.3-.52-1.48.11-3.08 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.8 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.6.23 2.78.11 3.08.75.81 1.2 1.84 1.2 3.1 0 4.43-2.7 5.4-5.26 5.69.41.36.78 1.06.78 2.14v3.17c0 .31.2.67.8.56A11.5 11.5 0 0 0 23.5 12 11.5 11.5 0 0 0 12 .5Z"/></svg>
           Read the code on GitHub
         </a>
+        <a class="btn" href="https://github.com/cryptobones-1337/deR4Tizer/releases/tag/v4.4" target="_blank" rel="noopener">Download v4.4</a>
         <a class="btn" href="#product">See the interface</a>
       </div>
-      <p class="fine">Windows 10 and 11. Latest signed release: <a href="https://github.com/cryptobones-1337/deR4Tizer/releases/tag/v4.4" target="_blank" rel="noopener">v4.4</a> (29 November 2026); first one: v4.3 (23 November 2026). <a href="#status">See where the project stands</a>.</p>
+      <p class="fine">Windows 10 and 11. Latest signed release: <a href="https://github.com/cryptobones-1337/deR4Tizer/releases/tag/v4.4" target="_blank" rel="noopener">v4.4</a> (29 November 2026). <a href="#status">See where the project stands</a>.</p>
 
       <div class="hero-shot">
         <button class="win" type="button" data-zoom="images/interface-en-vue-d-ensemble.png" aria-label="Enlarge the Overview screenshot">
@@ -334,7 +336,7 @@
     <div class="wrap">
       <p class="eyebrow">The interface</p>
       <h2>Written for the person who is not a security analyst</h2>
-      <p class="section-lead">Real screenshots of the current interface, taken on 2026-11-22 in the test VM (Windows 11, not activated, hence the watermark; Microsoft Defender on; only the logging profile of the security baseline, which the service applies by itself), after a harmless demo attack. Some texts that come from the service are still in French. Select one to enlarge it.</p>
+      <p class="section-lead">Real screenshots from a test VM. Some texts are still in French. Select one to enlarge it.</p>
 
       <div class="tour">
         <div class="row">
@@ -417,7 +419,7 @@
           <ul>
             <li>Process tree with a cumulative score per chain</li>
             <li>Obfuscated PowerShell, mapped to MITRE ATT&amp;CK techniques</li>
-            <li>Without Sysmon, process creations are read from the Windows audit log (event 4688) when process creation auditing is on (the service turns it on; otherwise it falls back to WMI, as the Health page says), so even short-lived programs are seen with their command line</li>
+            <li>Sees short-lived programs with their command line, without Sysmon.</li>
             <li>Run keys, services, scheduled tasks, WMI and Startup folders: any new or changed entry</li>
           </ul>
         </div>
@@ -443,7 +445,7 @@
           <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 4 6v6c0 5 3.5 8.5 8 10 4.5-1.5 8-5 8-10V6l-8-4Z"/><path d="m9 12 2 2 4-4"/></svg></div>
           <h3>Hardening and health</h3>
           <ul>
-            <li>A security baseline inspired by Microsoft and Intune, applied through local Group Policy, reversible: reverting restores the original values (checked rule by rule in a test VM)</li>
+            <li>A security baseline inspired by Microsoft and Intune, applied through local Group Policy, reversible, with the exceptions stated under Trust</li>
             <li>A Defender rule counts as compliant only when Defender actually applies it; side effects (Remote Desktop, UAC prompts, guest shares) are stated before applying, and the full profile leaves Remote Desktop on when it is in use</li>
             <li>Health page: every collector, alert forwarding and the interface are monitored</li>
             <li>Syslog (RFC 5424) and a read-only HTTP API for your own SIEM</li>
@@ -455,7 +457,7 @@
           <ul>
             <li>Local NDR: ARP spoofing, rogue DHCP, LLMNR/NBNS/mDNS poisoning · tested in the <a href="https://github.com/cryptobones-1337/deR4Tizer/tree/main/docs/validation" target="_blank" rel="noopener">Kali campaign</a>, except the rogue DHCP server (to be measured again after a fix)</li>
             <li>IDS / IPS: a subset of the Suricata rule format, IPS off by default · only the built-in test rule exercised in the campaign so far</li>
-            <li>DPI: TLS names, JA3 fingerprints, cleartext HTTP, DNS tunnelling · reopened for work, not yet measured in the campaign</li>
+            <li>DPI: TLS names, JA3 fingerprints, cleartext HTTP, DNS tunnelling · not measured yet</li>
           </ul>
         </div>
       </div>
@@ -508,7 +510,7 @@
         <dl class="kv">
           <div><dt>deR4TizerSvc.exe</dt><dd>Windows service written in Rust, SYSTEM account. Monitoring, response and export.</dd></div>
           <div><dt>deR4Tizer.exe</dt><dd>The interface, in English or French, on the .NET Framework that ships with Windows. No administrator rights.</dd></div>
-          <div><dt>Data folder</dt><dd>Readable by SYSTEM, administrators and the accounts you authorise. Owner and permissions are enforced at every start.</dd></div>
+          <div><dt>Data folder</dt><dd>Readable by SYSTEM, administrators and the accounts you authorise. Owner and permissions are checked at every start.</dd></div>
           <div><dt>Named pipe</dt><dd>Commands from the interface to the service, accepted from administrators on this computer only.</dd></div>
         </dl>
       </div>
@@ -585,7 +587,7 @@
           </div>
           <div class="guard">
             <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v4h4"/></svg>Reversible</h3>
-            <p>Uninstalling removes blocks, firewall rules and canaries, restores the original security settings and deletes the data, including files in quarantine.</p>
+            <p>Uninstalling removes blocks, firewall rules and canaries, restores the original security settings and deletes the data. Not undone: files in quarantine and the locked data folder stay; v4.4 does not give back some Windows audit settings, the Security log size and some policy files.</p>
           </div>
           <div class="guard">
             <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>Fails closed</h3>
@@ -604,8 +606,7 @@
             <li><b>Not an antivirus</b> and not a replacement for Microsoft Defender.</li>
             <li><b>Not an enterprise EDR.</b> An attacker with administrator rights can stop the service.</li>
             <li><b>Not independently reviewed.</b> The code reviews of November 2026 were done by Claude, the AI that helps write the code: useful, but not an independent review. No certification or human audit.</li>
-            <li><b>Known gaps being fixed.</b> An audit on 23 November 2026 found no way for a standard account to take over the computer on a default install, but listed weaknesses now declared in the README: canary files miss folders moved to OneDrive, some common PowerShell forms are not flagged, the event log keeps every account's command lines.</li>
-            <li><b>Not tested everywhere.</b> Restarting the interface in a Remote Desktop session or on fast user switching has not been exercised yet.</li>
+            <li><b>Known gaps being fixed.</b> Canary files miss folders moved to OneDrive, some common PowerShell forms are not flagged, the event log keeps every account's command lines, and short-lived programs can be missed when Windows process auditing is off.</li>
             <li><b>Not proven in the field.</b> It has been tested in a lab and a VM, never on real production machines.</li>
           </ul>
           <a class="more" href="https://github.com/cryptobones-1337/deR4Tizer#readme" target="_blank" rel="noopener">All known limits in the README →</a>
@@ -619,94 +620,95 @@
     <div class="wrap">
       <p class="eyebrow">Attack campaign</p>
       <h2>What was detected, technique by technique</h2>
-      <p class="section-lead">54 rows of MITRE ATT&amp;CK® chosen for ransomware and opportunistic intrusion on a small organisation’s Windows workstation, not the whole of ATT&amp;CK. Open a cell for the rule and what is missing.</p>
+      <p class="section-lead">54 rows of MITRE ATT&amp;CK® chosen for ransomware and opportunistic intrusion on a small organisation’s Windows workstation, not the whole of ATT&amp;CK. Open a cell for details.</p>
       <div class="am-bar" aria-hidden="true"><i class="g2" style="flex:3"></i><i class="g1" style="flex:11"></i><i class="o" style="flex:29"></i><i class="r" style="flex:7"></i><i class="n" style="flex:4"></i></div>
       <ul class="am-key">
-        <li class="g2"><span aria-hidden="true">✔✔</span><b>3</b> Detected, 10 trials out of 10</li>
-        <li class="g1"><span aria-hidden="true">✔</span><b>11</b> Detected, fewer than 10 trials or some variants only</li>
-        <li class="o"><span aria-hidden="true">◐</span><b>29</b> Seen in part, rule not tried in the campaign, or to retry</li>
+        <li class="g2"><span aria-hidden="true">✔✔</span><b>3</b> Proven (10/10)</li>
+        <li class="g1"><span aria-hidden="true">✔</span><b>11</b> Detected</li>
+        <li class="o"><span aria-hidden="true">◐</span><b>29</b> Partial</li>
         <li class="r"><span aria-hidden="true">✕</span><b>7</b> No rule</li>
-        <li class="n"><span aria-hidden="true">·</span><b>4</b> Out of reach, or only blocked by the baseline or Defender</li>
+        <li class="n"><span aria-hidden="true">·</span><b>4</b> Out of scope</li>
       </ul>
+      <p class="am-note" style="margin:-14px 0 26px">Detected: fewer than 10 trials, or some variants only. Partial: seen in part, or a rule not tried yet. Out of scope: not feasible without a driver, or only blocked by Windows settings.</p>
       <div class="am">
         <div class="am-tac"><h3>Initial access</h3>
-          <details class="am-cell o"><summary><span class="id">T1566.001</span><span class="nm">Malicious attachment</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><dt>Rule</dt><dd>PRC-001; Office ASR (baseline)</dd><dt>Status</dt><dd>Rule, not tested</dd><dt>Missing</dt><dd>Campaign scenario</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1566.002</span><span class="nm">Malicious link</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><dt>Rule</dt><dd>DNS-001, DNS filtering</dd><dt>Status</dt><dd>Partial: listed domain lab-tested (S-07, 2026-11-15)</dd><dt>Missing</dt><dd>Nothing for a non-listed domain</dd></dl></details>
-          <details class="am-cell g1"><summary><span class="id">T1133</span><span class="nm">Exposed remote services</span><span class="st"><span aria-hidden="true">✔</span> detected</span></summary><dl><dt>Rule</dt><dd>COR-R9, RES-005, RES-007, VIE-003, UPnP (EXP-NDR-001)</dd><dt>Status</dt><dd>Lab-tested (S-02, S-17, 2026-11-16; S-27, 2026-11-16)</dd><dt>Missing</dt><dd>10 trials</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1078.003</span><span class="nm">Valid local accounts</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><dt>Rule</dt><dd>COR-R2, COR-R9</dd><dt>Status</dt><dd>Partial (after failures, or from a public address; S-02, 2026-11-16)</dd><dt>Missing</dt><dd>Successful logon without failure from the local network</dd></dl></details>
-          <details class="am-cell n"><summary><span class="id">T1091</span><span class="nm">Removable media</span><span class="st"><span aria-hidden="true">·</span> blocked only</span></summary><dl><dt>Rule</dt><dd>Baseline (ASR, autorun)</dd><dt>Status</dt><dd>Prevention only</dd><dt>Missing</dt><dd>Rule on plugging in and running from a removable drive</dd></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1566.001</span><span class="nm">Malicious attachment</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><div><dt>Detects:</dt> <dd>an Office document that starts a script interpreter.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a trial in the campaign.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1566.002</span><span class="nm">Malicious link</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><div><dt>Detects:</dt> <dd>a lookup of a domain on a threat list.</dd></div><div><dt>Tested:</dt> <dd>in the lab, a few trials.</dd></div><div><dt>Not yet:</dt> <dd>domains that are not on a list.</dd></div></dl></details>
+          <details class="am-cell g1"><summary><span class="id">T1133</span><span class="nm">Exposed remote services</span><span class="st"><span aria-hidden="true">✔</span> detected</span></summary><dl><div><dt>Detects:</dt> <dd>Internet sessions and incoming connections, Remote Desktop turned on, a port opened on the router.</dd></div><div><dt>Tested:</dt> <dd>in the lab, a few trials.</dd></div><div><dt>Not yet:</dt> <dd>10 trials.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1078.003</span><span class="nm">Valid local accounts</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><div><dt>Detects:</dt> <dd>a session opened after failed attempts, or from an Internet address.</dd></div><div><dt>Tested:</dt> <dd>in the lab, a few trials.</dd></div><div><dt>Not yet:</dt> <dd>a logon without failures from the local network.</dd></div></dl></details>
+          <details class="am-cell n"><summary><span class="id">T1091</span><span class="nm">Removable media</span><span class="st"><span aria-hidden="true">·</span> blocked only</span></summary><dl><div><dt>Detects:</dt> <dd>nothing; the security baseline blocks it.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a rule for programs run from a removable drive.</dd></div></dl></details>
         </div>
         <div class="am-tac"><h3>Execution</h3>
-          <details class="am-cell o"><summary><span class="id">T1059.001</span><span class="nm">PowerShell</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><dt>Rule</dt><dd>PRC-002</dd><dt>Status</dt><dd>Partial: lab-tested with Sysmon only (S-10, 2026-11-16)</dd><dt>Missing</dt><dd>Measurement without Sysmon (reading of the 4688 done, structural defect 1 dealt with); common forms (<code>irm … | iex</code>, <code>-ec</code>, <code>/e</code>, <code>iwr -OutFile</code>, renamed copy seen by Sysmon) added after the audit of 2026-11-23 (A-7-1, lab-tested, to be tried in a VM); interpreter also recognised by the image of the process when the line does not name it (D-12, unit tests green in CI, PR #340, to be tried in a VM); renamed copy without Sysmon not seen; 4104 script blocks not read (A-7-4)</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1059.003</span><span class="nm">Command prompt</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><dt>Rule</dt><dd>CHA-001</dd><dt>Status</dt><dd>Partial</dd><dt>Missing</dt><dd>Same</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1059.005 / .007</span><span class="nm">VBScript, JScript</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><dt>Rule</dt><dd>PRC-001; baseline (WSH, ASR)</dd><dt>Status</dt><dd>Rule, not tested</dd><dt>Missing</dt><dd>wscript and cscript absent from PRC-003</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1204.002</span><span class="nm">File launched by the user</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><dt>Rule</dt><dd>PRC-001, CHA-001, RES-003</dd><dt>Status</dt><dd>Rule, not tested</dd><dt>Missing</dt><dd>Scenario</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1047</span><span class="nm">WMI</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><dt>Rule</dt><dd>PRC-003 (<code>wmic process call create</code>); ASR (hardened profile)</dd><dt>Status</dt><dd>Rule, not tested</dd><dt>Missing</dt><dd>Scenario; child processes of WmiPrvSE</dd></dl></details>
-          <details class="am-cell g2"><summary><span class="id">T1053.005</span><span class="nm">Scheduled task</span><span class="st"><span aria-hidden="true">✔✔</span> detected 10/10</span></summary><dl><dt>Rule</dt><dd>PER-001</dd><dt>Status</dt><dd>Lab-tested, consolidated: 10/10 in A, B and C (S-09, Kali campaign, lot 4, 2026-11-22)</dd><dt>Missing</dt><dd>Nothing in the list; other task forms outside the list</dd></dl></details>
-          <details class="am-cell g1"><summary><span class="id">T1569.002</span><span class="nm">Execution through a service</span><span class="st"><span aria-hidden="true">✔</span> detected, in part</span></summary><dl><dt>Rule</dt><dd>COR-R5</dd><dt>Status</dt><dd>Lab-tested, in part (S-13, 2026-11-15)</dd><dt>Missing</dt><dd>Service launched from a system folder</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1218</span><span class="nm">Hijacked system binaries</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><dt>Rule</dt><dd>PRC-003 (certutil, bitsadmin, mshta, regsvr32, rundll32, wmic; since A-7-7: rundll32 of a DLL from a writable folder T1218.011, msiexec from an address T1218.007, mshta and regsvr32 on a UNC path); PRC-001 (cmstp, odbcconf, regasm, regsvcs, msxsl launched by a document, A-7-8)</dd><dt>Status</dt><dd>Rule, lab-tested (audit of 2026-11-23, A-7-7)</dd><dt>Missing</dt><dd>Scenario; installutil absent from PRC-003</dd></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1059.001</span><span class="nm">PowerShell</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><div><dt>Detects:</dt> <dd>encoded and download-and-run commands.</dd></div><div><dt>Tested:</dt> <dd>in the lab, with Sysmon only.</dd></div><div><dt>Not yet:</dt> <dd>script content (only the command line is read), renamed copies without Sysmon.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1059.003</span><span class="nm">Command prompt</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><div><dt>Detects:</dt> <dd>a suspicious chain of programs that includes it.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>script content (only the command line is read), renamed copies without Sysmon.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1059.005 / .007</span><span class="nm">VBScript, JScript</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><div><dt>Detects:</dt> <dd>an Office document that starts a script.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>scripts started in another way.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1204.002</span><span class="nm">File launched by the user</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><div><dt>Detects:</dt> <dd>an Office document that starts an interpreter, a suspicious chain, a first Internet connection.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a trial in the campaign.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1047</span><span class="nm">WMI</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><div><dt>Detects:</dt> <dd>a process created with the wmic command.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a trial, and programs started by the WMI service.</dd></div></dl></details>
+          <details class="am-cell g2"><summary><span class="id">T1053.005</span><span class="nm">Scheduled task</span><span class="st"><span aria-hidden="true">✔✔</span> proven (10/10)</span></summary><dl><div><dt>Detects:</dt> <dd>a new scheduled task.</dd></div><div><dt>Tested:</dt> <dd>in the lab, 10 out of 10.</dd></div><div><dt>Not yet:</dt> <dd>other ways to write a task.</dd></div></dl></details>
+          <details class="am-cell g1"><summary><span class="id">T1569.002</span><span class="nm">Execution through a service</span><span class="st"><span aria-hidden="true">✔</span> detected, in part</span></summary><dl><div><dt>Detects:</dt> <dd>a service installed from a suspicious location.</dd></div><div><dt>Tested:</dt> <dd>in the lab, a few trials, in part.</dd></div><div><dt>Not yet:</dt> <dd>a service started from a system folder.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1218</span><span class="nm">Hijacked system binaries</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><div><dt>Detects:</dt> <dd>misuse of Windows tools such as certutil, mshta or rundll32.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a trial, and the installutil tool.</dd></div></dl></details>
         </div>
         <div class="am-tac"><h3>Persistence</h3>
-          <details class="am-cell g2"><summary><span class="id">T1547.001</span><span class="nm">Run keys, Startup folder</span><span class="st"><span aria-hidden="true">✔✔</span> detected 10/10</span></summary><dl><dt>Rule</dt><dd>PER-001, PER-002</dd><dt>Status</dt><dd>Lab-tested, consolidated, Run key: 10/10 in A, B and C (S-09, Kali campaign, lot 4, 2026-11-22)</dd><dt>Missing</dt><dd>Startup folder (outside the list)</dd></dl></details>
-          <details class="am-cell g1"><summary><span class="id">T1543.003</span><span class="nm">Windows service</span><span class="st"><span aria-hidden="true">✔</span> detected, in part</span></summary><dl><dt>Rule</dt><dd>PER-001, COR-R5</dd><dt>Status</dt><dd>Lab-tested, in part (S-13, 2026-11-15)</dd><dt>Missing</dt><dd>10 trials</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1546.003</span><span class="nm">WMI subscription</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><dt>Rule</dt><dd>PER-001; ASR</dd><dt>Status</dt><dd>Rule, not tested</dd><dt>Missing</dt><dd>Scenario</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1136.001</span><span class="nm">Local account created</span><span class="st"><span aria-hidden="true">◐</span> fixed, to retry</span></summary><dl><dt>Rule</dt><dd>COR-R3</dd><dt>Status</dt><dd>Defect fixed, lab-tested only (audit of 2026-11-23, B-5-02: matching by the SID, <code>cor_r3_bout_en_bout_par_sid</code>); S-13 gave COR-R3b before the fix</dd><dt>Missing</dt><dd>S-13 to be measured again in a VM</dd></dl></details>
-          <details class="am-cell g1"><summary><span class="id">T1098</span><span class="nm">Account added to the administrators</span><span class="st"><span aria-hidden="true">✔</span> detected</span></summary><dl><dt>Rule</dt><dd>COR-R3b</dd><dt>Status</dt><dd>Lab-tested (S-13, 2026-11-15)</dd><dt>Missing</dt><dd>10 trials</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1176.001</span><span class="nm">Browser extension</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><dt>Rule</dt><dd>EXT-001</dd><dt>Status</dt><dd>Rule, not tested</dd><dt>Missing</dt><dd>Scenario</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1197</span><span class="nm">BITS jobs</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><dt>Rule</dt><dd>PRC-003 (bitsadmin)</dd><dt>Status</dt><dd>Partial</dd><dt>Missing</dt><dd>Job created by PowerShell</dd></dl></details>
+          <details class="am-cell g2"><summary><span class="id">T1547.001</span><span class="nm">Run keys, Startup folder</span><span class="st"><span aria-hidden="true">✔✔</span> proven (10/10)</span></summary><dl><div><dt>Detects:</dt> <dd>a new program in the Run keys or the Startup folder.</dd></div><div><dt>Tested:</dt> <dd>in the lab, 10 out of 10 (Run key only).</dd></div><div><dt>Not yet:</dt> <dd>a trial of the Startup folder.</dd></div></dl></details>
+          <details class="am-cell g1"><summary><span class="id">T1543.003</span><span class="nm">Windows service</span><span class="st"><span aria-hidden="true">✔</span> detected, in part</span></summary><dl><div><dt>Detects:</dt> <dd>a new service, or one installed from a suspicious location.</dd></div><div><dt>Tested:</dt> <dd>in the lab, a few trials, in part.</dd></div><div><dt>Not yet:</dt> <dd>10 trials.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1546.003</span><span class="nm">WMI subscription</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><div><dt>Detects:</dt> <dd>a new WMI subscription.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a trial in the campaign.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1136.001</span><span class="nm">Local account created</span><span class="st"><span aria-hidden="true">◐</span> fixed, to retry</span></summary><dl><div><dt>Detects:</dt> <dd>a new administrator account.</dd></div><div><dt>Tested:</dt> <dd>in the lab before a fix, where another alert fired.</dd></div><div><dt>Not yet:</dt> <dd>a trial after the fix.</dd></div></dl></details>
+          <details class="am-cell g1"><summary><span class="id">T1098</span><span class="nm">Account added to the administrators</span><span class="st"><span aria-hidden="true">✔</span> detected</span></summary><dl><div><dt>Detects:</dt> <dd>an account added to the administrators.</dd></div><div><dt>Tested:</dt> <dd>in the lab, a few trials.</dd></div><div><dt>Not yet:</dt> <dd>10 trials.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1176.001</span><span class="nm">Browser extension</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><div><dt>Detects:</dt> <dd>a new browser extension.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a trial in the campaign.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1197</span><span class="nm">BITS jobs</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><div><dt>Detects:</dt> <dd>download jobs created with bitsadmin.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>jobs created from PowerShell.</dd></div></dl></details>
         </div>
         <div class="am-tac"><h3>Privilege escalation</h3>
-          <details class="am-cell n"><summary><span class="id">T1548.002</span><span class="nm">UAC bypass</span><span class="st"><span aria-hidden="true">·</span> blocked only</span></summary><dl><dt>Rule</dt><dd>Baseline (UAC "Always notify")</dd><dt>Status</dt><dd>Prevention only</dd><dt>Missing</dt><dd>Rule on the known bypasses</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1068</span><span class="nm">Vulnerable driver</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><dt>Rule</dt><dd>PIL-001, COR-R10; ASR</dd><dt>Status</dt><dd>Rule, not tested</dd><dt>Missing</dt><dd>Scenario (harmless sheet)</dd></dl></details>
-          <details class="am-cell n"><summary><span class="id">T1055</span><span class="nm">Process injection</span><span class="st"><span aria-hidden="true">·</span> out of reach</span></summary><dl><dt>Rule</dt><dd>none</dd><dt>Status</dt><dd>Out of reach</dd><dt>Missing</dt><dd>Stated as a limit</dd></dl></details>
+          <details class="am-cell n"><summary><span class="id">T1548.002</span><span class="nm">UAC bypass</span><span class="st"><span aria-hidden="true">·</span> blocked only</span></summary><dl><div><dt>Detects:</dt> <dd>nothing; the security baseline sets the strictest prompt.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a rule for the known bypasses.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1068</span><span class="nm">Vulnerable driver</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><div><dt>Detects:</dt> <dd>a known vulnerable driver, present or installed.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a trial in the campaign.</dd></div></dl></details>
+          <details class="am-cell n"><summary><span class="id">T1055</span><span class="nm">Process injection</span><span class="st"><span aria-hidden="true">·</span> out of reach</span></summary><dl><div><dt>Detects:</dt> <dd>nothing.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>not feasible without a driver or a sensor the project refuses.</dd></div></dl></details>
         </div>
         <div class="am-tac"><h3>Neutralisation of defences (Defense Impairment)</h3>
-          <details class="am-cell o"><summary><span class="id">T1685</span><span class="nm">Protections disabled (formerly T1562.001)</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><dt>Rule</dt><dd>DEF-003 to 006, 010 to 012, BAS-001</dd><dt>Status</dt><dd>Rule, not tested: Defender untouchable in a VM</dd><dt>Missing</dt><dd>Stays "lab-tested" at best, by project rule</dd></dl></details>
-          <details class="am-cell g1"><summary><span class="id">T1685.001</span><span class="nm">Logging cut off (formerly T1562.002)</span><span class="st"><span aria-hidden="true">✔</span> detected</span></summary><dl><dt>Rule</dt><dd>COR-R7</dd><dt>Status</dt><dd>Lab-tested (S-13, 2026-11-15)</dd><dt>Missing</dt><dd>10 trials</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1686.003</span><span class="nm">Host firewall modified (formerly T1562.004)</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><dt>Rule</dt><dd>SYS-002, SYS-003</dd><dt>Status</dt><dd>Rule, not tested</dd><dt>Missing</dt><dd>Scenario</dd></dl></details>
-          <details class="am-cell g1"><summary><span class="id">T1685.005</span><span class="nm">Logs cleared (formerly T1070.001)</span><span class="st"><span aria-hidden="true">✔</span> detected</span></summary><dl><dt>Rule</dt><dd>COR-R4</dd><dt>Status</dt><dd>Lab-tested (S-13, 2026-11-15)</dd><dt>Missing</dt><dd>10 trials</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1112</span><span class="nm">Registry modified</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><dt>Rule</dt><dd>BAS-001, PER-002</dd><dt>Status</dt><dd>Partial</dd><dt>Missing</dt><dd>Limited to the tracked settings</dd></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1685</span><span class="nm">Protections disabled (formerly T1562.001)</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><div><dt>Detects:</dt> <dd>Defender turned off, weakened or given an exclusion.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a trial: the project never weakens Defender, even in a VM.</dd></div></dl></details>
+          <details class="am-cell g1"><summary><span class="id">T1685.001</span><span class="nm">Logging cut off (formerly T1562.002)</span><span class="st"><span aria-hidden="true">✔</span> detected</span></summary><dl><div><dt>Detects:</dt> <dd>event logging weakened.</dd></div><div><dt>Tested:</dt> <dd>in the lab, a few trials.</dd></div><div><dt>Not yet:</dt> <dd>10 trials.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1686.003</span><span class="nm">Host firewall modified (formerly T1562.004)</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><div><dt>Detects:</dt> <dd>firewall rules added, changed or all deleted.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a trial in the campaign.</dd></div></dl></details>
+          <details class="am-cell g1"><summary><span class="id">T1685.005</span><span class="nm">Logs cleared (formerly T1070.001)</span><span class="st"><span aria-hidden="true">✔</span> detected</span></summary><dl><div><dt>Detects:</dt> <dd>a cleared event log.</dd></div><div><dt>Tested:</dt> <dd>in the lab, a few trials.</dd></div><div><dt>Not yet:</dt> <dd>10 trials.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1112</span><span class="nm">Registry modified</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><div><dt>Detects:</dt> <dd>changes to the security settings and startup entries it tracks.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>any other registry change.</dd></div></dl></details>
         </div>
         <div class="am-tac"><h3>Stealth</h3>
-          <details class="am-cell o"><summary><span class="id">T1027</span><span class="nm">Obfuscated code</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><dt>Rule</dt><dd>PRC-002</dd><dt>Status</dt><dd>Partial (Sysmon)</dd><dt>Missing</dt><dd>Obfuscation seen on the command line only; all the abbreviations of <code>-EncodedCommand</code> recognised since the audit of 2026-11-23 (A-7-1, lab-tested); 4104 script blocks not read (A-7-4)</dd></dl></details>
-          <details class="am-cell r"><summary><span class="id">T1036</span><span class="nm">Disguised program</span><span class="st"><span aria-hidden="true">✕</span> no rule</span></summary><dl><dt>Rule</dt><dd>"non signé" label only</dd><dt>Status</dt><dd>No rule</dd><dt>Missing</dt><dd>System tool copied or renamed (T1036.003)</dd></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1027</span><span class="nm">Obfuscated code</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><div><dt>Detects:</dt> <dd>encoded commands.</dd></div><div><dt>Tested:</dt> <dd>in the lab, with Sysmon only.</dd></div><div><dt>Not yet:</dt> <dd>script content (only the command line is read).</dd></div></dl></details>
+          <details class="am-cell r"><summary><span class="id">T1036</span><span class="nm">Disguised program</span><span class="st"><span aria-hidden="true">✕</span> no rule</span></summary><dl><div><dt>Detects:</dt> <dd>nothing; unsigned programs are only labelled.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>copied or renamed system tools.</dd></div></dl></details>
         </div>
         <div class="am-tac"><h3>Credential theft</h3>
-          <details class="am-cell g2"><summary><span class="id">T1110</span><span class="nm">Brute force</span><span class="st"><span aria-hidden="true">✔✔</span> detected 10/10</span></summary><dl><dt>Rule</dt><dd>COR-R1, COR-R2</dd><dt>Status</dt><dd>Lab-tested, consolidated: 10 out of 10 (S-01, 2026-11-15)</dd><dt>Missing</dt><dd>Nothing: only consolidated measurement</dd></dl></details>
-          <details class="am-cell g1"><summary><span class="id">T1555.003 / T1539</span><span class="nm">Browser secrets and cookies</span><span class="st"><span aria-hidden="true">✔</span> detected</span></summary><dl><dt>Rule</dt><dd>VOL-001, PRC-004 (Chrome, Edge, Brave; Vivaldi, Opera, Yandex, Arc since A-7-9)</dd><dt>Status</dt><dd>Lab-tested (S-14, 2026-11-15)</dd><dt>Missing</dt><dd>10 trials</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1003.001</span><span class="nm">LSASS memory</span><span class="st"><span aria-hidden="true">◐</span> seen, no alert</span></summary><dl><dt>Rule</dt><dd>ASR (baseline); PRC-003 (comsvcs.dll MiniDump, Critical, since the audit of 2026-11-23, A-7-7)</dd><dt>Status</dt><dd>Seen without alert (S-15, 2026-11-16, Sysmon); comsvcs form lab-tested, to be measured again</dd><dt>Missing</dt><dd>Rule; "Kernel Object" audit proposed</dd></dl></details>
-          <details class="am-cell r"><summary><span class="id">T1003.002</span><span class="nm">SAM database</span><span class="st"><span aria-hidden="true">✕</span> no rule</span></summary><dl><dt>Rule</dt><dd>none</dd><dt>Status</dt><dd>No rule</dd><dt>Missing</dt><dd><code>reg save</code> of the SAM and SYSTEM hives</dd></dl></details>
-          <details class="am-cell g1"><summary><span class="id">T1557.001</span><span class="nm">Name resolution poisoning</span><span class="st"><span aria-hidden="true">✔</span> detected</span></summary><dl><dt>Rule</dt><dd>EXP-NDR-001</dd><dt>Status</dt><dd>Lab-tested (S-22, S-23, S-25, S-26, 2026-11-16)</dd><dt>Missing</dt><dd>10 trials; passive NBNS never exercised</dd></dl></details>
-          <details class="am-cell g1"><summary><span class="id">T1557.002</span><span class="nm">ARP spoofing</span><span class="st"><span aria-hidden="true">✔</span> detected</span></summary><dl><dt>Rule</dt><dd>EXP-NDR-001</dd><dt>Status</dt><dd>Lab-tested (S-20, 2026-11-16)</dd><dt>Missing</dt><dd>10 trials</dd></dl></details>
+          <details class="am-cell g2"><summary><span class="id">T1110</span><span class="nm">Brute force</span><span class="st"><span aria-hidden="true">✔✔</span> proven (10/10)</span></summary><dl><div><dt>Detects:</dt> <dd>a series of failed passwords.</dd></div><div><dt>Tested:</dt> <dd>in the lab, 10 out of 10.</dd></div><div><dt>Not yet:</dt> <dd>nothing missing in this scenario.</dd></div></dl></details>
+          <details class="am-cell g1"><summary><span class="id">T1555.003 / T1539</span><span class="nm">Browser secrets and cookies</span><span class="st"><span aria-hidden="true">✔</span> detected</span></summary><dl><div><dt>Detects:</dt> <dd>another program reading browser secrets, a browser started in remote debugging.</dd></div><div><dt>Tested:</dt> <dd>in the lab, a few trials.</dd></div><div><dt>Not yet:</dt> <dd>10 trials.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1003.001</span><span class="nm">LSASS memory</span><span class="st"><span aria-hidden="true">◐</span> seen, no alert</span></summary><dl><div><dt>Detects:</dt> <dd>one dump command only; direct access raises no alert.</dd></div><div><dt>Tested:</dt> <dd>in the lab, direct access seen by Sysmon without alert.</dd></div><div><dt>Not yet:</dt> <dd>a rule for direct access, a trial of the dump command.</dd></div></dl></details>
+          <details class="am-cell r"><summary><span class="id">T1003.002</span><span class="nm">SAM database</span><span class="st"><span aria-hidden="true">✕</span> no rule</span></summary><dl><div><dt>Detects:</dt> <dd>nothing.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>copies of the password database.</dd></div></dl></details>
+          <details class="am-cell g1"><summary><span class="id">T1557.001</span><span class="nm">Name resolution poisoning</span><span class="st"><span aria-hidden="true">✔</span> detected</span></summary><dl><div><dt>Detects:</dt> <dd>spoofed name answers on the local network.</dd></div><div><dt>Tested:</dt> <dd>in the lab, a few trials.</dd></div><div><dt>Not yet:</dt> <dd>10 trials, and passive NetBIOS.</dd></div></dl></details>
+          <details class="am-cell g1"><summary><span class="id">T1557.002</span><span class="nm">ARP spoofing</span><span class="st"><span aria-hidden="true">✔</span> detected</span></summary><dl><div><dt>Detects:</dt> <dd>ARP spoofing on the local network.</dd></div><div><dt>Tested:</dt> <dd>in the lab, a few trials.</dd></div><div><dt>Not yet:</dt> <dd>10 trials.</dd></div></dl></details>
         </div>
         <div class="am-tac"><h3>Discovery</h3>
-          <details class="am-cell r"><summary><span class="id">T1046</span><span class="nm">Port scan</span><span class="st"><span aria-hidden="true">✕</span> no rule</span></summary><dl><dt>Rule</dt><dd>none</dd><dt>Status</dt><dd>No rule (S-08, 2026-11-16: not detected)</dd><dt>Missing</dt><dd>The firewall log is already read</dd></dl></details>
-          <details class="am-cell r"><summary><span class="id">T1087, T1018, T1135</span><span class="nm">Accounts, machines, shares</span><span class="st"><span aria-hidden="true">✕</span> no rule</span></summary><dl><dt>Rule</dt><dd>none</dd><dt>Status</dt><dd>No rule</dd><dt>Missing</dt><dd>To be counted in the chain score (net, nltest, whoami)</dd></dl></details>
+          <details class="am-cell r"><summary><span class="id">T1046</span><span class="nm">Port scan</span><span class="st"><span aria-hidden="true">✕</span> no rule</span></summary><dl><div><dt>Detects:</dt> <dd>nothing.</dd></div><div><dt>Tested:</dt> <dd>in the lab, not detected.</dd></div><div><dt>Not yet:</dt> <dd>a rule reading the firewall log.</dd></div></dl></details>
+          <details class="am-cell r"><summary><span class="id">T1087, T1018, T1135</span><span class="nm">Accounts, machines, shares</span><span class="st"><span aria-hidden="true">✕</span> no rule</span></summary><dl><div><dt>Detects:</dt> <dd>nothing.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a score for discovery commands.</dd></div></dl></details>
         </div>
         <div class="am-tac"><h3>Lateral movement</h3>
-          <details class="am-cell o"><summary><span class="id">T1021.001</span><span class="nm">Remote Desktop</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><dt>Rule</dt><dd>COR-R9, VIE-003</dd><dt>Status</dt><dd>Partial (public address only)</dd><dt>Missing</dt><dd>Session from the local network</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1021.002</span><span class="nm">Administrative shares</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><dt>Rule</dt><dd>COR-R9</dd><dt>Status</dt><dd>Partial (S-17, 2026-11-16); 5140 produced, not read</dd><dt>Missing</dt><dd>Reading of the 5140</dd></dl></details>
-          <details class="am-cell r"><summary><span class="id">T1570</span><span class="nm">Tool transfer</span><span class="st"><span aria-hidden="true">✕</span> no rule</span></summary><dl><dt>Rule</dt><dd>none</dd><dt>Status</dt><dd>No rule</dd><dt>Missing</dt><dd>Executable written to an administrative share</dd></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1021.001</span><span class="nm">Remote Desktop</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><div><dt>Detects:</dt> <dd>a session from an Internet address, Remote Desktop turned on.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a session from the local network.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1021.002</span><span class="nm">Administrative shares</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><div><dt>Detects:</dt> <dd>a session from an Internet address.</dd></div><div><dt>Tested:</dt> <dd>in the lab, a few trials.</dd></div><div><dt>Not yet:</dt> <dd>access to the shares themselves.</dd></div></dl></details>
+          <details class="am-cell r"><summary><span class="id">T1570</span><span class="nm">Tool transfer</span><span class="st"><span aria-hidden="true">✕</span> no rule</span></summary><dl><div><dt>Detects:</dt> <dd>nothing.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a program written to an administrative share.</dd></div></dl></details>
         </div>
         <div class="am-tac"><h3>Collection, command and control</h3>
-          <details class="am-cell r"><summary><span class="id">T1560.001</span><span class="nm">Archiving before exfiltration</span><span class="st"><span aria-hidden="true">✕</span> no rule</span></summary><dl><dt>Rule</dt><dd>none</dd><dt>Status</dt><dd>No rule</dd><dt>Missing</dt><dd>7z, rar on the command line on user folders</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1123, T1125</span><span class="nm">Microphone, camera</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><dt>Rule</dt><dd>VIE-001</dd><dt>Status</dt><dd>Rule, not tested</dd><dt>Missing</dt><dd>Scenario</dd></dl></details>
-          <details class="am-cell n"><summary><span class="id">T1056.001</span><span class="nm">Keylogger</span><span class="st"><span aria-hidden="true">·</span> out of reach</span></summary><dl><dt>Rule</dt><dd>none</dd><dt>Status</dt><dd>Out of reach</dd><dt>Missing</dt><dd>Stated as a limit</dd></dl></details>
-          <details class="am-cell g1"><summary><span class="id">T1071.001</span><span class="nm">Web protocol</span><span class="st"><span aria-hidden="true">✔</span> detected</span></summary><dl><dt>Rule</dt><dd>RES-001, RES-002, RES-003, beacon</dd><dt>Status</dt><dd>Lab-tested (S-11, 2026-11-16)</dd><dt>Missing</dt><dd>Beacon never tested; 10 trials</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1071.004</span><span class="nm">DNS</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><dt>Rule</dt><dd>DNS-001, EXP-DPI-001</dd><dt>Status</dt><dd>Partial (listed domain)</dd><dt>Missing</dt><dd>DNS tunnel never tested</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1105</span><span class="nm">Tool download</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><dt>Rule</dt><dd>RES-002, PRC-003</dd><dt>Status</dt><dd>Partial (connection seen, content not; S-11, 2026-11-16)</dd><dt>Missing</dt><dd>Scenario with certutil, bitsadmin</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1219</span><span class="nm">Remote access tools</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><dt>Rule</dt><dd>VIE-002</dd><dt>Status</dt><dd>Rule, not tested</dd><dt>Missing</dt><dd>Scenario</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1572, T1090</span><span class="nm">Tunnel, proxy</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><dt>Rule</dt><dd>VIE-002 (ngrok, by the process name)</dd><dt>Status</dt><dd>Partial: ngrok only, rule not tested</dd><dt>Missing</dt><dd>chisel, plink; a renamed tunnel</dd></dl></details>
+          <details class="am-cell r"><summary><span class="id">T1560.001</span><span class="nm">Archiving before exfiltration</span><span class="st"><span aria-hidden="true">✕</span> no rule</span></summary><dl><div><dt>Detects:</dt> <dd>nothing.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>archiving of user folders from the command line.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1123, T1125</span><span class="nm">Microphone, camera</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><div><dt>Detects:</dt> <dd>a program using the camera or microphone for the first time.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a trial in the campaign.</dd></div></dl></details>
+          <details class="am-cell n"><summary><span class="id">T1056.001</span><span class="nm">Keylogger</span><span class="st"><span aria-hidden="true">·</span> out of reach</span></summary><dl><div><dt>Detects:</dt> <dd>nothing.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>not feasible without a driver or a sensor the project refuses.</dd></div></dl></details>
+          <details class="am-cell g1"><summary><span class="id">T1071.001</span><span class="nm">Web protocol</span><span class="st"><span aria-hidden="true">✔</span> detected</span></summary><dl><div><dt>Detects:</dt> <dd>listed addresses, suspicious or first connections of a program, regular beacons.</dd></div><div><dt>Tested:</dt> <dd>in the lab, a few trials.</dd></div><div><dt>Not yet:</dt> <dd>10 trials, and a first trial of beacons.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1071.004</span><span class="nm">DNS</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><div><dt>Detects:</dt> <dd>a lookup of a domain on a threat list, DNS tunnelling (experimental).</dd></div><div><dt>Tested:</dt> <dd>in the lab, a few trials (listed domain only).</dd></div><div><dt>Not yet:</dt> <dd>a trial of DNS tunnelling.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1105</span><span class="nm">Tool download</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><div><dt>Detects:</dt> <dd>the connection, and downloads by misused Windows tools.</dd></div><div><dt>Tested:</dt> <dd>in the lab, a few trials (connection only).</dd></div><div><dt>Not yet:</dt> <dd>the content, and a trial with Windows tools.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1219</span><span class="nm">Remote access tools</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><div><dt>Detects:</dt> <dd>a remote control tool running.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a trial in the campaign.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1572, T1090</span><span class="nm">Tunnel, proxy</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><div><dt>Detects:</dt> <dd>the ngrok tunnel, by its program name.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>other tunnels, a renamed one, a trial.</dd></div></dl></details>
         </div>
         <div class="am-tac"><h3>Exfiltration and impact</h3>
-          <details class="am-cell o"><summary><span class="id">T1041</span><span class="nm">Exfiltration over the control channel</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><dt>Rule</dt><dd>RES-002</dd><dt>Status</dt><dd>Partial (connection, not the volume, S-12, 2026-11-16)</dd><dt>Missing</dt><dd>Volume per program (the <code>trafic.rs</code> module has it)</dd></dl></details>
-          <details class="am-cell r"><summary><span class="id">T1567.002</span><span class="nm">To online storage</span><span class="st"><span aria-hidden="true">✕</span> no rule</span></summary><dl><dt>Rule</dt><dd>none</dd><dt>Status</dt><dd>No rule</dd><dt>Missing</dt><dd>rclone, MEGA; unusual outbound volume</dd></dl></details>
-          <details class="am-cell g1"><summary><span class="id">T1486</span><span class="nm">Data encryption</span><span class="st"><span aria-hidden="true">✔</span> detected</span></summary><dl><dt>Rule</dt><dd>LEU-001, LEU-002, suspension</dd><dt>Status</dt><dd>Lab-tested (S-16, 2026-11-16)</dd><dt>Missing</dt><dd>10 trials</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1490</span><span class="nm">Backups deleted</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><dt>Rule</dt><dd>PRC-005 (PowerShell forms, <code>resize shadowstorage</code>, <code>wbadmin delete backup</code>, <code>bootstatuspolicy</code>, <code>diskshadow</code> added after the audit of 2026-11-23, A-7-3; common forms of the PowerShell aliases and of <code>% Delete</code>, D-16, unit tests green in CI, PR #340, to be tried in a VM)</dd><dt>Status</dt><dd>Rule, lab-tested</dd><dt>Missing</dt><dd>Scenario (command carried without being executed)</dd></dl></details>
-          <details class="am-cell o"><summary><span class="id">T1489</span><span class="nm">Services stopped</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><dt>Rule</dt><dd>COR-R7</dd><dt>Status</dt><dd>Partial (security services)</dd><dt>Missing</dt><dd>Stopping services in series</dd></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1041</span><span class="nm">Exfiltration over the control channel</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><div><dt>Detects:</dt> <dd>a suspicious connection, not the volume sent.</dd></div><div><dt>Tested:</dt> <dd>in the lab, a few trials.</dd></div><div><dt>Not yet:</dt> <dd>the volume sent by each program.</dd></div></dl></details>
+          <details class="am-cell r"><summary><span class="id">T1567.002</span><span class="nm">To online storage</span><span class="st"><span aria-hidden="true">✕</span> no rule</span></summary><dl><div><dt>Detects:</dt> <dd>nothing.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>cloud copy tools and unusual uploads.</dd></div></dl></details>
+          <details class="am-cell g1"><summary><span class="id">T1486</span><span class="nm">Data encryption</span><span class="st"><span aria-hidden="true">✔</span> detected</span></summary><dl><div><dt>Detects:</dt> <dd>a program touching a canary file, then suspended.</dd></div><div><dt>Tested:</dt> <dd>in the lab, a few trials.</dd></div><div><dt>Not yet:</dt> <dd>10 trials.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1490</span><span class="nm">Backups deleted</span><span class="st"><span aria-hidden="true">◐</span> rule, not tried</span></summary><dl><div><dt>Detects:</dt> <dd>commands that delete backups.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>a trial in the campaign.</dd></div></dl></details>
+          <details class="am-cell o"><summary><span class="id">T1489</span><span class="nm">Services stopped</span><span class="st"><span aria-hidden="true">◐</span> seen in part</span></summary><dl><div><dt>Detects:</dt> <dd>security services stopped.</dd></div><div><dt>Tested:</dt> <dd>not tested yet.</dd></div><div><dt>Not yet:</dt> <dd>several services stopped in a row.</dd></div></dl></details>
         </div>
       </div>
-      <p class="am-note">Read from the <a href="https://github.com/cryptobones-1337/deR4Tizer/blob/main/docs/validation/carte-attack.md" target="_blank" rel="noopener">map in the repository</a> as of 29 November 2026; evidence in the <a href="https://github.com/cryptobones-1337/deR4Tizer/tree/main/docs/validation" target="_blank" rel="noopener">campaign reports</a>. This is neither a coverage nor a validation: the trials were carried out by an AI agent, in a closed lab, from a Kali VM against a test VM, neither human nor independent. The campaign trials date from 15 to 22 November 2026, before v4.4. T1133, T1557.001 and T1557.002 depend on trials executed before they were entered in the approved list.</p>
+      <p class="am-note">Neither a coverage nor a validation. The trials were carried out by an AI agent in a closed lab, neither human nor independent, on versions before v4.4. <a href="https://github.com/cryptobones-1337/deR4Tizer/tree/main/docs/validation" target="_blank" rel="noopener">Evidence</a>, map of 29 November 2026.</p>
       <p class="am-note">Identifiers and names: ATT&amp;CK Enterprise v20.1, sometimes shortened or grouped. © The MITRE Corporation. This work is reproduced and distributed with the permission of The MITRE Corporation. ATT&amp;CK® is a registered trademark of The MITRE Corporation; deR4Tizer is not affiliated with MITRE.</p>
     </div>
   </section>
@@ -717,44 +719,39 @@
     <div class="wrap">
       <p class="eyebrow">Status</p>
       <h2>Where the project stands</h2>
-      <p class="section-lead">“Built” means delivered in the code and tested in the lab, not validated for production. The latest signed release, v4.4, can be downloaded from GitHub.</p>
+      <p class="section-lead">Proof of concept. Latest release: <a href="https://github.com/cryptobones-1337/deR4Tizer/releases/tag/v4.4" target="_blank" rel="noopener">v4.4</a>, signed, 29 November 2026. No independent review yet. Not flagged by Microsoft Defender in our test VM.</p>
       <div class="board">
         <div class="col done">
-          <h3><i></i>Built</h3>
-          <p>In the code, lab-tested.</p>
+          <h3><i></i>Works today (lab-tested)</h3>
           <ul>
-            <li><b>Monitoring and mini-SIEM</b>Event history, search, timeline, correlation.</li>
-            <li><b>Detection rules and incidents</b>Documented rules, incident tracking, collector health.</li>
-            <li><b>Bounded response</b>Re-checked identity, loop guard, deadlines.</li>
-            <li><b>New interface</b>Redesigned pages and a first-run setup.</li>
+            <li>Monitoring and 30-day history</li>
+            <li>Detection rules and incidents</li>
+            <li>Bounded response</li>
+            <li>The new interface</li>
           </ul>
         </div>
         <div class="col now">
           <h3><i></i>In progress</h3>
-          <p>Being built and reviewed now.</p>
           <ul>
-            <li><b>Domain-name filtering</b>Ads and tracking blocked by DNS, off by default, restored on uninstall.</li>
-            <li><b>Accessibility</b>Keyboard and high contrast are in; screen-reader checks remain.</li>
-            <li><b>Attack campaign</b>Running since 15 November: ATT&amp;CK scenarios from a Kali VM against a test VM in a closed lab, network detection included. <a href="#attack">Results by technique</a>.</li>
+            <li>Domain-name filtering</li>
+            <li>Screen-reader support</li>
+            <li>Attack campaign</li>
           </ul>
         </div>
         <div class="col gate">
-          <h3><i></i>Latest release: v4.4</h3>
-          <p>Published on 29 November 2026 (first signed release: v4.3, 23 November).</p>
+          <h3><i></i>Not done yet</h3>
           <ul>
-            <li><b>Signed binaries</b>Executables and installer signed with a Certum code-signing certificate.</li>
-            <li><b>Independent review: not done</b>The November 2026 reviews were done by Claude. v4.3 and v4.4 were published without it, by the maintainer's decision.</li>
-            <li><b>Green CI on the release</b>Full integration suite on the tagged commit.</li>
-            <li><b>Defender check</b>Passed in the test VM on the signed v4.3 and v4.4 installers, no detection (v4.4 after its release, 29 November 2026).</li>
-            <li><b>Still to do</b>Interface restart in Remote Desktop and fast user switching; revocation check once the certificate has expired. Published before these trials.</li>
+            <li>Independent security review</li>
+            <li>Tests on real machines</li>
+            <li>Remote Desktop and fast user switching</li>
+            <li>Certificate revocation check</li>
           </ul>
         </div>
         <div class="col">
           <h3><i></i>Planned</h3>
-          <p>After the items above.</p>
           <ul>
-            <li><b>Standard and advanced views</b>The mode changes what the interface shows, never the protection.</li>
-            <li><b>Breach monitoring</b>Optional check of your e-mail addresses through a free third-party service, named in the interface.</li>
+            <li>Standard and advanced views</li>
+            <li>Breach monitoring</li>
           </ul>
         </div>
       </div>
@@ -782,7 +779,7 @@
     <div class="foot">
       <div>
         <h4>deR4Tizer</h4>
-        <p>A local, complementary defence layer for Windows, for small organisations without a SOC. Open source under the EUPL-1.2. Proof of concept, not independently reviewed.</p>
+        <p>A local, complementary defence layer for Windows, for small organisations without a SOC. Open source under the EUPL-1.2. Proof of concept.</p>
       </div>
       <div class="links">
         <h4>Project</h4>
