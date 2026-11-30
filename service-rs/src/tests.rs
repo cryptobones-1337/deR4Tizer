@@ -1661,6 +1661,8 @@ fn audit_n_2_valeur_partagee_retiree_si_posee_par_une_des_regles() {
             assert_eq!(fusionner_pol(vec![tiers.clone()], &[], &retraits), (vec![tiers.clone()], vec![tiers.clone()]), "changée par un tiers : gardée");
         }
     }
+    // Deux entrées pour la même valeur dans le fichier : les deux retirées
+    assert_eq!(fusionner_pol(vec![v(2), v(1)], &[], &[v(2), v(1)]), (vec![], vec![]));
     // Témoin : une seule règle annulée, la valeur de l'autre n'est pas la sienne
     assert_eq!(fusionner_pol(vec![v(1)], &[], &[v(2)]), (vec![v(1)], vec![v(1)]));
 }
