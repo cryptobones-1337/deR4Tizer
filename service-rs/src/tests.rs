@@ -1876,7 +1876,7 @@ fn audit_a_2_2_cablage_lecture_avant_ecriture() {
     let d = b.find("pub fn appliquer(").unwrap();
     let corps = &b[d..d + b[d..].find("\npub fn ").unwrap()];
     let lecture = corps.find("lire_gpo_avant_ecriture(&sauvegarde)?").expect("lecture vérifiée dans appliquer");
-    assert!(lecture < corps.find("sauvegarder_fichiers_gpo()").unwrap() && lecture < corps.find("let mut etapes").unwrap());
+    assert!(lecture < corps.find("sauvegarder_fichiers_gpo(").unwrap() && lecture < corps.find("let mut etapes").unwrap());
     let d = b.find("pub fn annuler(").unwrap();
     let corps = &b[d..d + b[d..].find("\npub fn ").unwrap()];
     assert!(corps.find("lire_gpo_avant_ecriture(&sauvegarde)?").expect("lecture vérifiée dans annuler") < corps.find("set_value").unwrap(), "avant toute écriture du registre");

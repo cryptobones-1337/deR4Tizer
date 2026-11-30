@@ -531,8 +531,27 @@ pub fn serialiser_audit(a: &AuditCsv) -> String {
     t
 }
 
-pub fn retirer_si_identique(_chemin: &Path, _attendu: &[u8]) -> Result<(), String> {
-    Err("pas encore".into())
+/// Retire un fichier par son handle si c'est un fichier ordinaire, sans autre lien, dont le contenu est encore celui lu
+/// (DL-1) ; sinon rien n'est retiré. Aucun autre programme ne peut l'écrire entre la comparaison et le retrait
+pub fn retirer_si_identique(chemin: &Path, attendu: &[u8]) -> Result<(), String> {
+    use std::io::Read;
+    let nom = nom_court(chemin);
+    // GENERIC_READ | DELETE, partage de lecture seul
+    let f = crate::natif::ouvrir_sans_lien(chemin, 0x8001_0000, 0x1, false).map_err(|e| format!("{nom} non ouvert ({e}) : fichier inchangé"))?;
+    if !f.metadata().map(|m| m.is_file()).unwrap_or(false) || crate::natif::nombre_de_liens(&f) != Some(1) {
+        return Err(format!("{nom} : pas un fichier ordinaire à un seul lien : fichier inchangé"));
+    }
+    let mut lu = Vec::new();
+    (&f).take(attendu.len() as u64 + 1).read_to_end(&mut lu).map_err(|e| format!("{nom} illisible ({e}) : fichier inchangé"))?;
+    if lu != attendu {
+        return Err(format!("{nom} changé depuis sa lecture : fichier inchangé"));
+    }
+    crate::natif::supprimer_par_handle(&f).map_err(|e| format!("{nom} non retiré ({e})"))?;
+    drop(f);
+    match lire_ou_absent(chemin) {
+        Ok(None) => Ok(()),
+        _ => Err(format!("{nom} encore là après son retrait")),
+    }
 }
 
 pub fn ecrire_audit(a: &AuditCsv) -> Result<(), String> {
