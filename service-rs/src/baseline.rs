@@ -1048,6 +1048,14 @@ pub fn fichier_a_nous_reste(sauvegarde: &Sauvegarde) -> bool {
     matches!(sauvegarde.audit_csv, ProvenanceAudit::Notre(_)) && !sauvegarde.regles.values().flatten().any(|(m, _)| m.starts_with("audit|"))
 }
 
+pub fn clore_provenance(provenance: &ProvenanceAudit, _octets: Option<&[u8]>, _reste: bool) -> ProvenanceAudit {
+    provenance.clone()
+}
+
+pub fn message_audit_seul(_provenance: &ProvenanceAudit, _present: bool) -> String {
+    "audit.csv écrit par deR4Tizer retiré.".into()
+}
+
 /// Issue du retrait d'audit.csv (DLS-12) : absent (retiré), changé depuis sa lecture, ou encore celui lu mais pas retirable
 #[derive(Debug, PartialEq)]
 pub enum Retrait {

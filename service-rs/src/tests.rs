@@ -2470,6 +2470,23 @@ fn dls_13_dls_15_fichier_d_un_tiers_intact_et_notre_fichier_retire() {
     use crate::baseline::{fichier_a_nous_reste, Sauvegarde};
     let s = |p, m: &str| Sauvegarde { audit_csv: p, regles: std::collections::HashMap::from([("r".to_string(), vec![(m.to_string(), Some("0".to_string()))])]), ..Default::default() };
     assert!(fichier_a_nous_reste(&s(Notre("x".into()), "reg|A|B")));
+    // DLS-23 : provenance close quand plus aucune règle d'audit n'est appliquée ; « retiré » dit seulement s'il l'a été
+    use crate::baseline::{clore_provenance, message_audit_seul};
+    let o: &[u8] = b"contenu";
+    let notre = crate::baseline::fixer_provenance(&crate::baseline::ProvenanceAudit::Inconnue, Some(o), true, true);
+    assert!(matches!(notre, Notre(_)));
+    assert_eq!(clore_provenance(&notre, None, false), JamaisEcrit, "absent");
+    assert_eq!(clore_provenance(&notre, Some(b"autre"), false), Tiers, "changé");
+    assert_eq!(clore_provenance(&notre, Some(o), false), notre, "encore le nôtre : le retrait décide");
+    assert_eq!(clore_provenance(&notre, None, true), notre, "règle d'audit encore appliquée");
+    assert_eq!(clore_provenance(&Tiers, None, false), Tiers);
+    assert_eq!(message_audit_seul(&JamaisEcrit, true), "audit.csv écrit par deR4Tizer retiré.");
+    assert!(!message_audit_seul(&JamaisEcrit, false).contains("retiré") && message_audit_seul(&JamaisEcrit, false).contains("absent"));
+    assert!(!message_audit_seul(&Tiers, true).contains("retiré") && message_audit_seul(&Tiers, true).contains("laissé"));
+    assert!(!message_audit_seul(&notre, true).contains("retiré"), "repli : encore en place");
+    assert!(n.contains("clore_provenance(") && n.contains("message_audit_seul("));
+    // DLS-24 : aucune promesse sur le contenu d'un fichier changé pendant l'annulation
+    assert!(n.contains("s'il contient encore des réglages de deR4Tizer"));
     assert!(!fichier_a_nous_reste(&s(Notre("x".into()), "audit|{G}|N")) && !fichier_a_nous_reste(&s(Tiers, "reg|A|B")) && !fichier_a_nous_reste(&s(JamaisEcrit, "reg|A|B")));
 }
 
