@@ -526,6 +526,18 @@ pub(crate) fn meme_processus(nom_entree: &str, parent_entree: u32, naissance_ent
     }
 }
 
+/// Retard admis entre la création d'un processus et l'heure de son 4688
+const RETARD_4688: u64 = 10 * FT_SECONDE;
+/// Avance admise (20 ms) : les deux heures peuvent venir d'horloges de résolutions différentes (tic du système, 15,6 ms)
+const AVANCE_4688: u64 = FT_SECONDE / 50;
+
+/// Décision pure (S13-01) : le processus qui porte le PID, créé à `creation`, est-il celui de l'entrée datée par son 4688
+/// (`naissance`, TimeCreated) ? Le 4688 est écrit juste après la création, jamais avant : les deux heures ne sont pas
+/// égales. Créé après l'entrée (à `AVANCE_4688` près), ou lecture impossible : non, le PID est repris
+fn meme_porteur(naissance: u64, creation: Option<u64>) -> bool {
+    creation.is_some_and(|c| c <= naissance.saturating_add(AVANCE_4688) && naissance.saturating_sub(c) <= RETARD_4688)
+}
+
 struct Signal {
     score: i32,
     raison: String,
@@ -535,6 +547,13 @@ struct Signal {
     code: String,
     vu: Instant,
     heure: String,
+}
+
+impl Signal {
+    /// Heure à laquelle le signal a été posé (FILETIME), `maintenant` étant l'heure présente
+    fn pose(&self, maintenant: u64) -> u64 {
+        maintenant.saturating_sub((self.vu.elapsed().as_nanos() / 100) as u64)
+    }
 }
 
 #[derive(Default)]
@@ -609,9 +628,12 @@ impl Arbre {
     /// Le PID est repris (D-13) : son ancien porteur quitte la clé du PID, avec ses signaux. Il est gardé, terminé, sous
     /// une clé à lui si une entrée suivie est son enfant (il vivait à sa création, avant celle du repreneur) ; ses enfants
     /// désignent cette clé, jamais le repreneur. Sans enfant, il est oublié avec ses signaux (T-1). `naissance` : celle du
-    /// repreneur, une entrée née en même temps ou après elle n'est jamais un enfant de l'ancien porteur
+    /// repreneur, une entrée née en même temps ou après elle n'est jamais un enfant de l'ancien porteur. Ses signaux sont
+    /// ceux posés avant elle : les autres (Sysmon, lu avant le 4688 du repreneur) sont effacés, jamais gardés pour lui (D1)
     fn archiver(&mut self, pid: u32, naissance: u64) {
-        let signaux = self.signaux.remove(&cle(pid));
+        let f = commun::filetime(SystemTime::now());
+        let mut signaux = self.signaux.remove(&cle(pid)).unwrap_or_default();
+        signaux.retain(|x| x.pose(f) < naissance);
         let Some(mut p) = self.processus.remove(&cle(pid)) else { return };
         // Le service et les PID du système ne changent pas de porteur pendant que le service tourne
         if pid <= 4 || pid == self.pid_service() || !self.parents.contains(&pid) {
@@ -642,8 +664,8 @@ impl Arbre {
         }
         self.processus.insert(ancienne, p);
         self.anciens.push(ancienne);
-        if let Some(s) = signaux {
-            self.signaux.insert(ancienne, s);
+        if !signaux.is_empty() {
+            self.signaux.insert(ancienne, signaux);
         }
     }
 
@@ -683,16 +705,19 @@ impl Arbre {
 
     /// Met à jour la liste des processus ; garde 1 h les processus terminés pour reconstituer les chaînes
     pub fn maj(&mut self, liste: &HashMap<u32, InfoListe>) {
-        self.maj_avec(liste, &crate::natif::chemin_processus, &|_| None);
+        self.maj_avec(liste, &crate::natif::chemin_processus, &crate::natif::creation_processus);
     }
 
     /// `maj`, avec la lecture du chemin d'un programme vivant (`natif::chemin_processus` ; synthétique dans les tests) :
     /// le chemin d'un candidat racine (nom de RACINES) est lu tant qu'il manque, car c'est lui seul qui en fait une
     /// racine (audit du 2026-11-23, A-7-5). Un PID de la liste dont l'entrée a été vue terminée, ou dont le parent ou le
-    /// nom diffère, est un autre processus : nouvelle entrée, sans les signaux de l'ancien (T-1 ; `archiver`). Liste vide :
+    /// nom diffère, est un autre processus : nouvelle entrée, sans les signaux de l'ancien (T-1 ; `archiver`). Sauf si
+    /// l'entrée vient d'un 4688 daté et que la création du porteur présent, lue par `creation_de`, dit que c'est lui
+    /// (`meme_porteur`, S13-01) : le 4688 et la liste peuvent donner un autre parent (programme élevé, parent choisi) ou un
+    /// autre nom (nom court) du même processus ; l'entrée prend ceux de la liste. Liste vide :
     /// elle n'a pas pu être lue (le service s'y voit toujours ; `natif::processus_lu` en erreur) : seuls les délais d'une
     /// heure passent, aucune fin n'est posée (D-14)
-    pub fn maj_avec(&mut self, liste: &HashMap<u32, InfoListe>, chemin_de: &dyn Fn(u32) -> String, _creation_de: &dyn Fn(u32) -> Option<u64>) {
+    pub fn maj_avec(&mut self, liste: &HashMap<u32, InfoListe>, chemin_de: &dyn Fn(u32) -> String, creation_de: &dyn Fn(u32) -> Option<u64>) {
         if liste.is_empty() {
             self.purger();
             return;
@@ -706,8 +731,12 @@ impl Arbre {
                 nom: p.nom.clone(), parent: p.parent, chemin: String::new(), ligne: String::new(), vu: maintenant, vivant: true,
                 naissance: heure, exacte: false, par_4688: false, fin: None, du_service: false, ancien_parent: None, alertee: None,
             };
-            let autre = self.processus.get(&cle(pid))
-                .is_some_and(|e| !e.nom.eq_ignore_ascii_case(&p.nom) || e.fin.is_some() || (e.parent != 0 && e.parent != p.parent));
+            let (mut autre, mut corriger) = (false, false);
+            if let Some(e) = self.processus.get(&cle(pid)) {
+                let differe = !e.nom.eq_ignore_ascii_case(&p.nom) || (e.parent != 0 && e.parent != p.parent);
+                corriger = differe && e.fin.is_none() && e.exacte && meme_porteur(e.naissance, creation_de(pid));
+                autre = !corriger && (differe || e.fin.is_some());
+            }
             if autre {
                 // Identifiant réutilisé par un autre programme, ou par le même programme relancé
                 self.archiver(pid, heure);
@@ -718,6 +747,16 @@ impl Arbre {
             let e = self.processus.entry(cle(pid)).or_insert_with(neuf);
             if e.parent == 0 {
                 e.parent = p.parent;
+            }
+            if corriger {
+                e.nom = p.nom.clone();
+                if e.parent != p.parent {
+                    e.parent = p.parent;
+                    e.ancien_parent = None;
+                    self.parents.insert(p.parent);
+                    // Ascendance relue : elle dit si c'est un enfant du service
+                    nouveaux.push(pid);
+                }
             }
             e.vu = maintenant;
             // Chemin lu pour un candidat racine, et pour un enfant du service (c'est lui qui le fait sortir des chaînes)
@@ -773,7 +812,8 @@ impl Arbre {
         if pid <= 4 {
             return;
         }
-        let nom = std::path::Path::new(chemin).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let fichier = std::path::Path::new(chemin).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let nom = crate::natif::sans_exe(&fichier).to_string();
         let maintenant = Instant::now();
         let t = match heure {
             Some(h) => h,
@@ -797,14 +837,16 @@ impl Arbre {
             // Création plus ancienne que l'entrée (4688 en retard) ; sans heure, entrée vivante (S244-01)
             Some(e) if heure.map_or(e.vivant, |h| h < e.naissance) => {}
             _ => {
-                // Processus encore inconnu de l'arbre : les signaux posés depuis sa création (Sysmon, lu avant le 4688) sont
-                // les siens ; ceux d'avant, ceux d'un ancien processus de ce PID. PID encore dans l'arbre : ses signaux suivent
-                // l'ancien porteur ou sont effacés (limite : le signal du nouveau processus aussi)
+                // PID absent de l'arbre : les signaux posés depuis cette création (Sysmon, lu avant le 4688) sont ceux du
+                // nouveau processus ; ceux d'avant, d'un ancien processus de ce PID, sont effacés.
+                // PID encore dans l'arbre : ceux posés avant cette création restent à l'ancien porteur s'il est le parent d'un
+                // processus suivi (`archiver`) ; ceux posés après ne sont gardés pour personne, car un signal tardif de
+                // l'ancien porteur ne s'y distingue pas de celui du nouveau (limite : ce dernier est perdu)
                 match heure.filter(|_| inconnu) {
                     Some(h) => {
                         let f = commun::filetime(SystemTime::now());
                         if let Some(s) = self.signaux.get_mut(&cle(pid)) {
-                            s.retain(|x| f.saturating_sub((x.vu.elapsed().as_nanos() / 100) as u64) >= h);
+                            s.retain(|x| x.pose(f) >= h);
                         }
                     }
                     None => self.archiver(pid, t),

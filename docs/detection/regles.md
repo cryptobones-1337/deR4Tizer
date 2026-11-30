@@ -746,19 +746,40 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   forgotten one hour after it was last seen, or when no followed process descends from it any more; 4,096 previous
   holders at most (`ANCIENS_MAX`; beyond, the oldest one without a signal is removed, counter
   `chaines.anciens_retires` of `mesures.json`). An alert whose last signal is on such a process gives no PID (it now
-  designates another program). Tests: `d13_ancetre_termine_garde_ses_signaux_pid_repris`,
+  designates another program). Only the signals attached before the creation of the new holder stay with the previous
+  one; those attached after it (Sysmon, read before the 4688 of the new holder) are erased, as before D-13
+  (`d13_signal_du_repreneur_avant_son_4688`). A living process is not archived because its 4688 and the process list
+  name it or its parent differently: the same name rule for both (`natif::sans_exe`: ".exe" removed whatever its case,
+  nothing else, so `x.scr` is published as `x.scr` from the 4688 too), and for a remaining difference (elevated program,
+  chosen parent, short name) the creation time of the present holder of the PID is read: not after the 4688 of the
+  entry (20 ms allowed, clock resolution), and at most 10 s before it, it is the same process and the entry takes the name and parent of the list
+  (`chaines::meme_porteur`; `s13_01_meme_nom_dans_le_4688_et_la_liste`, `s13_01_porteur_vivant_jamais_archive`). Tests: `d13_ancetre_termine_garde_ses_signaux_pid_repris`,
   `d13_maillon_sans_signal_repris_deux_fois`, `d13_alerte_sans_pid_repris`, `d13_anciens_porteurs_bornes`,
   `d13_temoins_t1_repreneur_sans_heritage` (the new holder and its children inherit nothing; an ended process without a
   child still loses its signals) and `d13_interface_refuse_un_processus_termine` (source check: the interface refuses to
   kill or suspend a chain process whose end is published).
 - **Known false negatives** (D-13, remaining: it is closed for ancestors only): an ended process that has no followed
   child (a leaf, for example an earlier step launched by the same parent) loses its signals when its PID is taken over
-  (T-1 rule), and the chain its share of the score; a child learned by the service only after the takeover of the PID of
+  (T-1 rule), and the chain its share of the score; while the PID is still in the tree, a signal attached after the
+  creation of the new holder and before its 4688 is lost for both (a late signal of the previous holder cannot be told
+  from one of the new holder); without a 4688, or if it is lost, the takeover is seen only by the process list: the
+  creation of the new holder is then the first list that shows it, a signal of the new holder attached before that list
+  stays with the previous one, and a new holder of the same name and parent that arrives between two lists is taken for
+  the previous one (S13-06); the time of a signal comes from the elapsed time and the system clock: a clock change in
+  between moves it; a signal with the same reason as an earlier one of the same PID is merged with it and keeps the time
+  of the first; a living process with an approximate time (no dated 4688), whose creation time cannot be read, or whose
+  4688 is dated more than 10 s after its creation or before it (clock change), is still archived when its name or parent
+  differs (S13-01, remaining); an entry corrected to the parent of the list takes the parent that Windows
+  inherited, which the creator can choose (T1134.004), and loses its link to a previous holder of that PID; a chain
+  without the path of its head is now `chaine:x.scr#…` from the 4688 too, while the SIEM events name the program without
+  its extension, so the timeline of its incident does not join them by name; a child learned by the service only after the takeover of the PID of
   its parent is not linked to the previous holder; with the process list alone, a takeover and a child that appear in the
   same list cannot be ordered; more than 4,096 previous holders in one hour (processes created in a loop, by a standard
   account) remove the oldest ones without a signal: the chain is cut at a removed intermediate link, and the signals of
   the ancestors above it are lost to the rest of the chain (they are forgotten if no other followed process descends
-  from them); when every previous holder has a signal, the oldest is removed with its signals.
+  from them); when every previous holder has a signal, the oldest is removed with its signals. Cost (S13-04, not
+  measured): each takeover of a PID named as parent walks the whole tree (processes of the last hour), and each difference
+  of name or parent on a dated entry opens the process once.
 - **Known false negatives** (PID taken over, found by the review of the batch of 2026-11-29): signals are attached by PID; when
   process X ends and its PID is taken over by Y within the same 3 s cycle, a signal of X that arrives after Y is known
   to the tree is attached to Y: it is missing from the chain of X and counts in that of Y (possible false positive).

@@ -274,10 +274,13 @@ pub struct InfoListe {
     pub parent: u32,
 }
 
-/// Nom d'un programme sans « .exe ». Couture du test : casse exacte, comme avant
-#[cfg_attr(not(test), allow(dead_code))]
+/// Nom d'un programme sans « .exe », casse ignorée ; toute autre extension est gardée. Même règle pour la liste des processus
+/// et pour les 4688 : deux règles faisaient deux noms d'un même processus (S13-01)
 pub(crate) fn sans_exe(nom: &str) -> &str {
-    nom.strip_suffix(".exe").or_else(|| nom.strip_suffix(".EXE")).unwrap_or(nom)
+    match nom.len().checked_sub(4).and_then(|i| Some((nom.get(..i)?, nom.get(i..)?))) {
+        Some((base, fin)) if fin.eq_ignore_ascii_case(".exe") => base,
+        _ => nom,
+    }
 }
 
 /// Liste de tous les processus : pid -> nom (sans .exe) et pid du parent
@@ -295,7 +298,7 @@ pub fn processus_lu() -> Result<HashMap<u32, InfoListe>, String> {
         if premier {
             loop {
                 let nom = texte(&e.szExeFile);
-                let nom = nom.strip_suffix(".exe").or_else(|| nom.strip_suffix(".EXE")).unwrap_or(&nom).to_string();
+                let nom = sans_exe(&nom).to_string();
                 carte.insert(e.th32ProcessID, InfoListe { nom, parent: e.th32ParentProcessID });
                 if Process32NextW(h, &mut e).is_err() {
                     break;
