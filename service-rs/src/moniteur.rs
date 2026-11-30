@@ -257,7 +257,7 @@ impl Moniteur {
                 "démarrage v{} (Rust ; journal DNS {}, processus : {}, {} IP et {} domaines malveillants connus)",
                 commun::VERSION,
                 if journal_dns_actif { "actif" } else { "inactif" },
-                m.processus.source.lock().unwrap(),
+                m.processus.source_publiee(),
                 infos.total_ip,
                 infos.total_domaines
             ));
