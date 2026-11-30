@@ -1111,14 +1111,16 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
 |---|---|---|---|---|
 | INT-001 | Failure of the protection of the data folder (fail closed) | `protection.rs` | Critical | aucune (none) |
 | INT-002 | Command pipe already taken by another process (squatting) | `canal.rs` | Critical | aucune (none) |
-| INT-003 | Installation folder modifiable by another account (audit of 2026-11-23, A-4-1) | `protection.rs` | Critical | aucune (none) |
+| INT-003 | Installation folder modifiable by another account (audit of 2026-11-23, A-4-1), or containing an element that is not part of the package (audit of 2026-11-29, D-4) | `protection.rs` | Critical | aucune (none) |
 
 - **Rationale**: a badly protected data folder or a squatted pipe would give control over the service; an installation
   folder modifiable by another account would let a program or a DLL be run there as SYSTEM.
 - **Telemetry**: none external (checks by the service itself).
-- **Expected false positives**: none known.
+- **Expected false positives**: INT-003: a file added by an administrator in the installation folder (log, copy of a
+  program, temporary file left by an interrupted installation). INT-001, INT-002: none known.
 - **Tests**: existing: `lot1_alerte_critique_locale_en_echec` (INT-001), `lot5_canal_squat_pid_et_alerte_critique`
-  (INT-002), `audit_a_4_1_dossier_installation_protege` (INT-003, decision and wiring); 3a (first startup in
+  (INT-002), `audit_a_4_1_dossier_installation_protege` and
+  `audit_d_4_contenu_du_dossier_d_installation` (INT-003, decision and wiring); 3a (first startup in
   fail closed) for INT-001. INT-003 on a real redirected installation: to be measured in a VM.
 
 ## SAN: deR4Tizer health (phase 4)

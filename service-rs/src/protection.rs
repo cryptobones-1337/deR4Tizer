@@ -138,17 +138,35 @@ fn securite_par_handle(p: &Path, dossier: bool) -> Result<crate::natif::Securite
     crate::natif::lire_securite_handle(&f).ok_or_else(|| format!("droits de {} illisibles", p.display()))
 }
 
-/// Contenu du dossier d'installation (D-4) : propriétaire et droits de l'interface, lus par `lire` (par handle dans le
-/// service, fournie par les tests)
+/// Fichiers que le paquet pose dans le dossier d'installation (installeur\deR4Tizer.wxs)
+const FICHIERS_DU_PAQUET: [&str; 2] = ["deR4TizerSvc.exe", "deR4Tizer.exe"];
+
+/// Dossier de travail de la mise à jour, créé par le service à côté des exécutables (maj::dossier_travail)
+const DOSSIER_DE_MISE_A_JOUR: &str = "maj";
+
+/// Contenu du dossier d'installation (audit du 2026-11-29, D-4) : le paquet pose les droits du dossier, mais ne retire
+/// que ses propres fichiers. Constat après coup, sur le propriétaire et les droits : un handle pris avant l'installation
+/// n'est pas vu. Seuls y sont admis les fichiers du paquet et le dossier de mise à jour, chacun avec un propriétaire et des
+/// droits conformes ; tout autre élément, une énumération ou une lecture refusée : Err (échec fermé). Un lien n'est jamais
+/// un dossier pour `file_type`, et `lire` (par handle dans le service, fournie par les tests) n'en suit pas. Le contenu du
+/// dossier de mise à jour n'est pas relu ici : maj.rs le contrôle avant tout usage
 pub fn verifier_contenu(dossier: &Path, lire: &dyn Fn(&Path, bool) -> Result<crate::natif::Securite, String>) -> Result<(), String> {
-    let interface = dossier.join("deR4Tizer.exe");
-    if interface.exists() {
-        installation_conforme(&lire(&interface, false)?).map_err(|e| format!("{} : {e}", interface.display()))?;
+    let illisible = |e: std::io::Error| format!("contenu de {} illisible ({e})", dossier.display());
+    for element in fs::read_dir(dossier).map_err(illisible)? {
+        let element = element.map_err(illisible)?;
+        let est_dossier = element.file_type().map_err(illisible)?.is_dir();
+        let nom = element.file_name();
+        let admis: &[&str] = if est_dossier { &[DOSSIER_DE_MISE_A_JOUR] } else { &FICHIERS_DU_PAQUET };
+        if !admis.iter().any(|a| nom.eq_ignore_ascii_case(a)) {
+            return Err(format!("{} : élément hors du paquet de deR4Tizer ({nom:?})", dossier.display()));
+        }
+        let p = element.path();
+        installation_conforme(&lire(&p, est_dossier)?).map_err(|e| format!("{} : {e}", p.display()))?;
     }
     Ok(())
 }
 
-/// Relit propriétaire et droits du dossier de l'exécutable du service, de ses deux programmes et de chaque dossier
+/// Relit propriétaire et droits du dossier de l'exécutable du service, de son contenu (verifier_contenu) et de chaque dossier
 /// parent jusqu'à la racine du volume ; Err au premier écart ou droit illisible (échec fermé : la mise à jour
 /// automatique est alors refusée)
 pub fn verifier_installation() -> Result<(), String> {
@@ -169,7 +187,8 @@ pub fn verifier_installation() -> Result<(), String> {
     Ok(())
 }
 
-/// INT-003 : dossier d'installation modifiable par un autre compte, alerte critique locale au démarrage (A-4-1)
+/// INT-003 : dossier d'installation modifiable par un autre compte (A-4-1) ou contenu non conforme (D-4), alerte critique
+/// locale au démarrage
 pub fn alerte_installation(raison: &str) -> commun::Alerte {
     commun::Alerte {
         regle: crate::regles::INT_003.into(),
@@ -180,9 +199,10 @@ pub fn alerte_installation(raison: &str) -> commun::Alerte {
         processus: "deR4Tizer".into(),
         chemin: std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.display().to_string())).unwrap_or_default(),
         destination: "dossier d'installation".into(),
-        raisons: format!("DOSSIER D'INSTALLATION DE DER4TIZER MODIFIABLE PAR UN AUTRE COMPTE : {raison}. Un programme ou une DLL posé là \
-            serait exécuté en SYSTEM ; la mise à jour automatique est refusée. Que faire : réinstaller deR4Tizer dans son dossier par \
-            défaut (Program Files), dont le paquet pose les droits."),
+        raisons: format!("DOSSIER D'INSTALLATION DE DER4TIZER NON CONFORME (modifiable par un autre compte, ou contenu inattendu) : {raison}. \
+            Un programme ou une DLL posé là pourrait être exécuté en SYSTEM ou avec les droits d'un administrateur ; la mise à jour \
+            automatique est refusée. Que faire : désinstaller deR4Tizer, examiner puis retirer ce qui reste dans ce dossier, et \
+            réinstaller dans le dossier par défaut (Program Files), dont le paquet pose les droits."),
         ..Default::default()
     }
 }
@@ -953,7 +973,8 @@ pub fn autoriser(sid: &str) -> Result<String, String> {
 
 pub fn demarrer(alertes: std::sync::Arc<std::sync::Mutex<Vec<commun::Alerte>>>) {
     std::thread::Builder::new().name("protection".into()).spawn(move || {
-        // Dossier d'installation (A-4-1) : relu une fois au démarrage, alerte critique locale s'il est modifiable par un autre compte
+        // Dossier d'installation (A-4-1) : relu une fois au démarrage, alerte critique locale s'il est modifiable par un autre compte ou
+        // contient un élément étranger au paquet (D-4)
         if let Err(e) = verifier_installation() {
             commun::journal(&format!("dossier d'installation non conforme : {e} ; mise à jour automatique refusée"));
             alertes.lock().unwrap().push(alerte_installation(&e));

@@ -2,5 +2,13 @@
 # VCRUNTIME140.dll ni des api-ms-win-crt-*.dll de l'Universal CRT absente des Windows anciens. Sans cela, sur un
 # Windows sans « Visual C++ Redistributable » (installation neuve, Windows Sandbox), le service ne démarre pas et
 # l'installation du MSI échoue (erreur 1920 puis 1603), alors que les runners GitHub, qui l'ont, ne le voient pas.
+#
+# /DEPENDENTLOADFLAG:0x800 (LOAD_LIBRARY_SEARCH_SYSTEM32, audit du 2026-11-29, D-4) : les DLL importées par
+# l'exécutable ne sont cherchées que dans System32 ; ne vaut que pour les imports de ce module, pas pour ceux des DLL
+# qu'il charge. Option de l'éditeur de liens MSVC, d'où cette section : la chaîne GNU ne la reçoit pas. Une variable
+# RUSTFLAGS remplacerait toute cette liste ; le test audit_d_4_dll_importees_cherchees_dans_system32 relit l'option dans
+# l'exécutable du test.
+# Suivi (A3-5) : rien ne relit encore ces options dans le binaire livré (der4tizer-svc.exe, qui devient deR4TizerSvc.exe) ;
+# contrôle à ajouter à la CI et à la publication, à côté de celui de la CRT, dans une PR qui les modifie.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]
