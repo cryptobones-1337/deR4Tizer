@@ -374,10 +374,27 @@ fn appliquer(lecteurs: &[Lecteur]) -> Result<(), String> {
 /// Droits de la racine pour les comptes autorisés (mal formés : aucun) ; pas lus (None, D-8) : rien n'est posé, les droits
 /// en place sont relus (C-1 : la racine reste vérifiée à chaque passage)
 fn poser_lecteurs(lecteurs: Option<&[Lecteur]>) -> Result<(), String> {
-    match lecteurs {
+    let pose = match lecteurs {
         Some(l) => appliquer(l),
         None => relire_racine(),
+    };
+    let comptes = lecteurs.map_or(0, |l| sids_lecteurs(l).len());
+    if let Some(d) = lecture_rendue(&FERMEE_DEPUIS, comptes, pose.is_ok()) {
+        commun::journal(&format!("protection des données : lecture rendue à {comptes} compte(s) autorisé(s) {} ms après le début de la pose des droits au démarrage", d.as_millis()));
     }
+    pose
+}
+
+/// Racine fermée aux comptes autorisés depuis cet instant (prendre_racine), None une fois leur lecture rendue : mesure
+/// seulement, écrite au journal, aucun effet sur les droits
+static FERMEE_DEPUIS: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Durée sans lecture à dire, une fois par démarrage : droits posés pour au moins un compte (testé)
+pub fn lecture_rendue(fermee: &std::sync::Mutex<Option<std::time::Instant>>, comptes: usize, posee: bool) -> Option<Duration> {
+    if comptes == 0 || !posee {
+        return None;
+    }
+    fermee.lock().unwrap_or_else(|e| e.into_inner()).take().map(|d| d.elapsed())
 }
 
 /// icacls : avec /C (continuer sur erreur), le code de retour vaut 0 même quand un élément a échoué ;
@@ -641,6 +658,7 @@ fn prendre_racine(racine: &Path, messages: &mut Vec<String>) -> Result<(), Strin
         return Err(format!("impossible de créer {} avec ses droits", racine.display()));
     }
     // Par le handle : propriétaire puis droits, plus personne d'autre ne peut y créer quoi que ce soit
+    *FERMEE_DEPUIS.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
     appliquer(&[])
 }
 

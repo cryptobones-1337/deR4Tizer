@@ -3705,7 +3705,7 @@ fn lot_a_fichier_non_charge_jamais_reecrit() {
 }
 
 /// D-3 : alertes.json présent mais impossible à lire (verrou) : nouvel essai borné, puis rien n'est réécrit avant une mise
-/// de côté réussie ; absent, refusé ou lu : comme avant
+/// de côté réussie ; absent ou lu : comme avant
 #[test]
 fn d3_lecture_impossible_retient_la_reecriture() {
     use crate::commun::{ecriture_alertes_permise_de, lire_alertes_de, Lecture, MiseDeCoteEnAttente, ESSAIS_LECTURE};
@@ -3724,7 +3724,7 @@ fn d3_lecture_impossible_retient_la_reecriture() {
     assert!(attente.lock().unwrap().is_some());
     // Témoin : fichier disparu entre-temps, rien à perdre
     assert!(ecriture_alertes_permise_de(&f, &mut rien, &mut || Lecture::Absent, &attente) && rien.is_empty() && attente.lock().unwrap().is_none(), "absent : écriture permise");
-    // Témoins : verrou passager, absent, refusé
+    // Témoins : verrou passager, absent
     let attente = MiseDeCoteEnAttente::default();
     let mut n = 0;
     let lues = lire_alertes_de(&f, &mut || { n += 1; if n < ESSAIS_LECTURE { Lecture::Erreur("verrou".into()) } else { une() } }, &attente);
@@ -4236,6 +4236,22 @@ fn d8_lecteurs_mal_formes_dits_et_fermes() {
     assert!(corps("pub fn demarrer(").contains("if commun::mal_forme(LECTEURS) {"));
     let m = include_str!("moniteur.rs").replace("\r\n", "\n");
     assert!(m.contains("if let Some(a) = sante.observer_lecteurs(commun::mal_forme(\"lecteurs.json\"), t) {\n                        natif::journal_evenements(crate::sante::LECTEURS_MAL_FORMES, true);"));
+}
+
+/// Mesure du démarrage (lot A2) : durée sans lecture des comptes autorisés dite une fois, seulement quand un compte la
+/// retrouve. Câblage : départ juste avant la pose de prendre_racine, rien d'autre ne dépend de la mesure
+#[test]
+fn d8_duree_sans_lecture_mesuree_au_demarrage() {
+    use crate::protection::lecture_rendue;
+    let fermee = std::sync::Mutex::new(Some(std::time::Instant::now()));
+    assert!(lecture_rendue(&fermee, 0, true).is_none() && lecture_rendue(&fermee, 2, false).is_none(), "pas encore rendue");
+    assert!(lecture_rendue(&fermee, 2, true).is_some(), "rendue");
+    assert!(lecture_rendue(&fermee, 2, true).is_none(), "dite une fois");
+    assert!(lecture_rendue(&Default::default(), 1, true).is_none(), "commande hors démarrage : rien à dire");
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let c = &p[p.find("fn prendre_racine(").unwrap()..];
+    assert!(c[..c.find("\n}\n").unwrap()].ends_with("= Some(std::time::Instant::now());\n    appliquer(&[])"));
+    assert_eq!(p.matches("FERMEE_DEPUIS").count(), 3);
 }
 
 /// R-3 (essai VM du 2026-11-30) : des droits sans la lecture d'un compte autorisé ne sont pas conformes, sinon un
