@@ -3807,8 +3807,9 @@ fn d3_historique_mis_de_cote_dit() {
     assert!(s.observer_historique(&[]).is_none());
     let un = ["alertes-non-lu-20261201000000.json".to_string()];
     let a = s.observer_historique(&un).expect("dit dès qu'il est vu");
-    assert_eq!(sante_regles(&[a.clone()]), [("SAN-013".to_string(), "Alerte".to_string(), "historique des alertes".to_string())]);
+    assert_eq!(sante_regles(&[a.clone()]), [("SAN-013".to_string(), "Alerte".to_string(), "historique mis de côté".to_string())]);
     assert!(a.raisons.contains(&un[0]) && a.raisons.contains("ne sont plus dans la liste") && a.raisons.contains("pas rechargé"), "{}", a.raisons);
+    assert!(a.raisons.contains("refuse") && a.raisons.contains("incidents") && !a.raisons.contains("illisible en entier"), "{}", a.raisons);
     assert!(s.observer_historique(&un).is_none(), "une fois par fichier");
     let deux = [un[0].clone(), "alertes-partiel-20261201000001.json".to_string()];
     let a = s.observer_historique(&deux).expect("fichier de plus");
@@ -3844,6 +3845,7 @@ fn d3_alertes_refusees_jamais_ecrasees() {
         let cote: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()).filter(|p| *p != f).collect();
         assert_eq!(cote.len(), usize::from(!repris), "{cas} : {cote:?}");
         assert!(cote.iter().all(|c| std::fs::read(c).unwrap() == origine), "{cas} : fichier refusé intact");
+        assert!(cote.iter().all(|c| c.file_name().unwrap().to_string_lossy().starts_with("alertes-refuse-")), "{cas} : raison du nom");
         let _ = std::fs::remove_dir_all(&d);
     }
     // Lien à la place du fichier : le lien seul est déplacé, sa cible n'est ni lue ni écrite
@@ -3856,7 +3858,9 @@ fn d3_alertes_refusees_jamais_ecrasees() {
     let mut alertes = vec![Alerte { id: "n".into(), ..Default::default() }];
     assert!(ecrire_alertes_de(&f, &mut alertes, &mut || Lecture::Refusee("lien"), &attente));
     assert!(std::fs::symlink_metadata(&f).unwrap().is_file() && std::fs::read_dir(&cible).unwrap().next().is_none());
-    for e in std::fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("alertes-")) {
+    let liens: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("alertes-")).collect();
+    assert_eq!(liens.len(), 1, "lien gardé de côté");
+    for e in liens {
         std::fs::remove_dir(e.path()).unwrap();
     }
     let _ = std::fs::remove_dir_all(&d);
@@ -4290,14 +4294,21 @@ fn d8_lecteurs_non_charges_jamais_reecrits() {
 #[test]
 fn d8_lecteurs_mal_formes_dits_et_fermes() {
     let mut s = crate::sante::Sante::default();
-    assert!(s.observer_lecteurs(false, 0).is_none());
-    let a = s.observer_lecteurs(true, 10).expect("constat dès l'état vu");
+    assert!(s.observer_lecteurs(false, false, 0).is_none());
+    let a = s.observer_lecteurs(true, false, 10).expect("constat dès l'état vu");
     assert_eq!(sante_regles(&[a.clone()]), [("SAN-014".to_string(), "Critique".to_string(), "comptes autorisés".to_string())]);
     assert!(a.raisons.contains("lecteurs.json") && a.raisons.contains("aucun compte") && a.raisons.contains("administrateur"), "{}", a.raisons);
-    assert!(s.observer_lecteurs(true, 100).is_none(), "pas avant 24 h");
-    assert!(s.observer_lecteurs(true, 10 + crate::sante::RAPPEL_S).is_some(), "rappel après 24 h");
-    assert!(s.observer_lecteurs(false, 200_000).is_none());
-    assert!(s.observer_lecteurs(true, 200_010).is_some(), "nouvel épisode aussitôt");
+    assert!(s.observer_lecteurs(true, false, 100).is_none(), "pas avant 24 h");
+    assert!(s.observer_lecteurs(true, false, 10 + crate::sante::RAPPEL_S).is_some(), "rappel après 24 h");
+    // A-3 : mal formé, tenu, mal formé, en boucle : une seule alerte (un compte qui garde un handle ne peut pas inonder)
+    for i in 0..1000 {
+        let t = 20 + crate::sante::RAPPEL_S + i;
+        assert!(s.observer_lecteurs(i % 2 == 0, i % 2 == 1, t).is_none(), "tenu entre deux : pas un nouvel épisode");
+    }
+    assert!(s.observer_lecteurs(false, true, 10 + 2 * crate::sante::RAPPEL_S).is_none(), "tenu : pas de constat");
+    assert!(s.observer_lecteurs(true, false, 10 + 2 * crate::sante::RAPPEL_S).is_some(), "rappel après 24 h");
+    assert!(s.observer_lecteurs(false, false, 200_000).is_none());
+    assert!(s.observer_lecteurs(true, false, 200_010).is_some(), "chargé ou absent entre deux : nouvel épisode aussitôt");
     // Indépendant du constat sur config.json
     assert!(s.observer_config(true, 200_010).is_some());
     let p = include_str!("protection.rs").replace("\r\n", "\n");
@@ -4311,7 +4322,78 @@ fn d8_lecteurs_mal_formes_dits_et_fermes() {
     // Liste lue mal formée entre deux passages horaires (fil « chronologies », chaque minute) : passage sans attendre l'heure
     assert!(corps("pub fn demarrer(").contains("if commun::mal_forme(LECTEURS) {"));
     let m = include_str!("moniteur.rs").replace("\r\n", "\n");
-    assert!(m.contains("if let Some(a) = sante.observer_lecteurs(commun::mal_forme(\"lecteurs.json\"), t) {\n                        natif::journal_evenements(crate::sante::LECTEURS_MAL_FORMES, true);"));
+    assert!(m.contains("let (mal_formes, non_lus) = commun::etat_lecture(\"lecteurs.json\");\n                    if let Some(a) = sante.observer_lecteurs(mal_formes, non_lus, t) {\n                        natif::journal_evenements(crate::sante::LECTEURS_MAL_FORMES, true);"));
+}
+
+/// A-8 : contenu mal formé confirmé par une seconde lecture (édition en place lue au mauvais instant) : la seconde décide,
+/// une seule fois ; chargé, absent ou pas lu : pas de seconde lecture. Câblage : jamais dans la commande (verrou du moniteur)
+#[test]
+fn d8_mal_forme_confirme_par_une_seconde_lecture() {
+    use crate::commun::{confirmer_mal_forme, lire_etat_de, lu_de, mal_forme, Lecture, Lu};
+    let lu = |t: &'static [u8]| lu_de::<Vec<u32>>(&mut || Lecture::Octets(t.to_vec()));
+    let mut n = 0;
+    assert_eq!(confirmer_mal_forme(lu(b"["), &mut || { n += 1; lu(b"[1]") }), Lu::Valeur(vec![1]), "complet à la seconde lecture");
+    assert!(matches!(confirmer_mal_forme(lu(b"["), &mut || { n += 1; lu(b"[2") }), Lu::NonCharge(r) if crate::commun::raison_mal_forme(&r)), "confirmé");
+    assert!(matches!(confirmer_mal_forme(lu(b"["), &mut || { n += 1; Lu::NonCharge("lecture impossible : verrou".into()) }), Lu::NonCharge(r) if !crate::commun::raison_mal_forme(&r)),
+        "tenu à la seconde lecture : pas confirmé");
+    assert_eq!(n, 3, "une seule seconde lecture");
+    let mut n = 0;
+    for premiere in [lu(b"[1]"), Lu::Absent, Lu::NonCharge("lecture impossible : verrou".into()), Lu::NonCharge("lecture refusée : x".into())] {
+        let _ = confirmer_mal_forme(premiere, &mut || { n += 1; Lu::Absent });
+    }
+    assert_eq!(n, 0);
+    // Non confirmé (commande, autres fichiers) : jamais noté mal formé
+    let d = dossier_test("a8-non-confirme");
+    std::fs::write(d.join("a8.json"), b"{").unwrap();
+    assert!(matches!(lire_etat_de::<Vec<u32>>("a8.json", &d.join("a8.json")), Lu::NonCharge(_)) && !mal_forme("a8.json"));
+    let _ = std::fs::remove_dir_all(&d);
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let corps = |debut: &str| {
+        let c = &p[p.find(debut).unwrap_or_else(|| panic!("{debut}"))..];
+        c[..c.find("\n}\n").unwrap()].to_string()
+    };
+    assert!(corps("pub fn autoriser_dans(").contains("lecteurs_de(nom_fichier, chemin, false)"), "commande sous le verrou du moniteur : une seule lecture");
+    assert!(corps("pub fn passage_lecteurs(").contains("lecteurs_de(nom, chemin, true)") && corps("fn lecteurs()").contains("true)"));
+}
+
+/// A-4 : alertes ou suivi écartés par le tri du démarrage (autre propriétaire, lien) : dits par SAN-013, pas seulement au journal
+#[test]
+fn a4_historique_ecarte_au_demarrage_dit() {
+    use crate::protection::historique_ecarte;
+    for e in ["alertes.json", "Alertes.json", "alertes-refuse-20261201000000.json", "suivi-incidents.json", "suivi-incidents-refuse-1.json", "alertes.json (lien supprimé)"] {
+        assert!(historique_ecarte(e).is_some_and(|n| n.contains(e)), "{e}");
+    }
+    assert!(historique_ecarte("alertes.json").unwrap().contains("ecartes"));
+    for e in ["config.json", r"x\alertes.json", "alertes.json.tmp", "etat.json", "alertes", "alertes.json (IMPOSSIBLE À ÉCARTER : x)"] {
+        assert!(historique_ecarte(e).is_none(), "{e}");
+    }
+    let p = include_str!("protection.rs");
+    assert!(p.contains("ecartes.iter().filter_map(|e| historique_ecarte(e)).for_each(commun::noter_historique_mis_de_cote);"));
+}
+
+/// A-9 : copie de côté ratée (source absente, ou région verrouillée) : aucun fichier vide ou tronqué ne reste ; une destination
+/// déjà prise n'est jamais touchée
+#[test]
+fn a9_copie_ratee_ne_laisse_rien() {
+    use crate::commun::copier_neuf;
+    let d = dossier_test("a9-copie");
+    let (f, dest) = (d.join("a.json"), d.join("copie.json"));
+    assert!(copier_neuf(&f, &dest).is_err() && !dest.exists(), "source absente");
+    std::fs::write(&f, b"contenu").unwrap();
+    {
+        let tenu = std::fs::OpenOptions::new().read(true).write(true).open(&f).unwrap();
+        tenu.lock().unwrap();
+        assert!(copier_neuf(&f, &dest).is_err(), "source verrouillée");
+        assert!(!dest.exists(), "rien ne reste");
+    }
+    copier_neuf(&f, &dest).unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"contenu");
+    std::fs::write(&dest, b"autre").unwrap();
+    assert!(copier_neuf(&f, &dest).is_err());
+    assert_eq!(std::fs::read(&dest).unwrap(), b"autre", "destination déjà prise : intacte");
+    let _ = std::fs::remove_dir_all(&d);
+    let r = crate::regles::REGLES.iter().find(|r| r.id == "SAN-014").unwrap();
+    assert!(r.titre.contains("comptes autorisés"), "intitulé");
 }
 
 /// Mesure du démarrage (lot A2) : durée sans lecture des comptes autorisés dite une fois, seulement quand un compte la

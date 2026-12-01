@@ -302,7 +302,7 @@ impl Sante {
 
     /// SAN-014 pour lecteurs.json mal formé (pure, testée ; décision du mainteneur du 2026-11-30) : plus aucun compte n'a la
     /// lecture, le fichier n'est pas réparé. Même rythme que `observer_config`
-    pub fn observer_lecteurs(&mut self, mal_formes: bool, t: i64) -> Option<Alerte> {
+    pub fn observer_lecteurs(&mut self, mal_formes: bool, _non_lus: bool, t: i64) -> Option<Alerte> {
         if !mal_formes {
             self.san014_lecteurs = None;
             return None;

@@ -960,8 +960,7 @@ fn mettre_alertes_de_cote(f: &Path, raison: &str, copie: bool) -> bool {
     };
     // Copie : destination créée neuve (create_new), jamais un fichier ou un lien posé entre-temps (relecture de #72, R4)
     let r = if copie {
-        ouvrir_pour_ecrire(fs::OpenOptions::new().write(true).create_new(true), &dest)
-            .and_then(|mut d| fs::File::open(f).and_then(|mut s| std::io::copy(&mut s, &mut d)).map(|_| ()))
+        copier_neuf(f, &dest)
     } else {
         fs::rename(f, &dest)
     };
@@ -1292,6 +1291,17 @@ const MAL_FORME: &str = "contenu mal formé";
 /// Décision pure : raison de `lu_de` pour un fichier lu (ni verrou, ni refus) dont le contenu est mal formé
 pub fn raison_mal_forme(raison: &str) -> bool {
     raison.starts_with(MAL_FORME)
+}
+
+/// Contenu mal formé à confirmer par une seconde lecture
+pub fn confirmer_mal_forme<T>(lu: Lu<T>, _relire: &mut dyn FnMut() -> Lu<T>) -> Lu<T> {
+    lu
+}
+
+/// Copie `f` vers `dest`, créé neuf (jamais un fichier ou un lien posé à ce nom)
+pub fn copier_neuf(f: &Path, dest: &Path) -> std::io::Result<()> {
+    ouvrir_pour_ecrire(fs::OpenOptions::new().write(true).create_new(true), dest)
+        .and_then(|mut d| fs::File::open(f).and_then(|mut s| std::io::copy(&mut s, &mut d)).map(|_| ()))
 }
 
 /// Fichiers présents mais non chargés à leur dernière lecture par `lire_etat` (C-3), en minuscules, vrai si le contenu a été

@@ -565,6 +565,11 @@ pub fn trier_avec(dossier: &Path, racine: &Path, quarantaine: &Path, ecartes: &m
     }
 }
 
+/// Fichier d'historique parmi les éléments écartés par le tri du démarrage
+pub fn historique_ecarte(_element: &str) -> Option<String> {
+    None
+}
+
 /// Dossier « ecartes » : lui-même soumis à la règle (un compte standard pourrait l'avoir créé d'avance, ou en
 /// avoir fait un lien). S'il n'est pas sûr, il est mis de côté sous un autre nom, jamais supprimé ; s'il ne
 /// peut pas l'être, échec fermé. Il est ensuite (re)créé avec ses droits au premier élément à écarter.
