@@ -227,20 +227,43 @@ fn nom_de(sid: &str) -> String {
 
 const LECTEURS: &str = "lecteurs.json";
 
-/// Comptes autorisés. Lu avec le seul contrôle du propriétaire (pas le verrou d'échec de la protection),
-/// pour que la reprise après un échec retrouve les lecteurs. Absent : liste vide. None : présent mais non chargé (lecture
-/// refusée ou impossible, contenu mal formé ; dit au journal), la liste est inconnue : rien n'est réécrit, les droits en
-/// place sont gardés (audit du 2026-11-29, D-8 ; avant, illisible valait vide et la liste de l'administrateur était perdue)
-fn lecteurs() -> Option<Vec<Lecteur>> {
+/// Comptes autorisés lus. Un fichier non chargé n'est jamais réécrit (audit du 2026-11-29, D-8 ; avant, illisible valait
+/// vide et la liste de l'administrateur était perdue)
+enum Lecteurs {
+    /// Chargés (fichier absent : liste vide)
+    Lus(Vec<Lecteur>),
+    /// Présents, lecture refusée ou impossible (verrou) : liste inconnue, droits en place gardés (un compte lecteur peut
+    /// tenir le fichier ouvert : il ne doit pas pouvoir retirer la lecture aux autres)
+    NonLus,
+    /// Présents, lus, contenu mal formé (écrit par un administrateur, ou abîmé) : échec fermé, aucun lecteur, SAN-014
+    /// (décision du mainteneur du 2026-11-30)
+    MalFormes,
+}
+
+impl Lecteurs {
+    /// Comptes à qui donner la lecture ; None : inconnus, les droits en place sont gardés
+    fn a_servir(&self) -> Option<&[Lecteur]> {
+        match self {
+            Lecteurs::Lus(l) => Some(l),
+            Lecteurs::NonLus => None,
+            Lecteurs::MalFormes => Some(&[]),
+        }
+    }
+}
+
+/// Comptes autorisés. Lus avec le seul contrôle du propriétaire (pas le verrou d'échec de la protection), pour que la
+/// reprise après un échec retrouve les lecteurs
+fn lecteurs() -> Lecteurs {
     lecteurs_de(LECTEURS, &commun::dossier().join(LECTEURS))
 }
 
 /// `lecteurs` du fichier `chemin`, suivi sous le nom `nom` (tests : dossier de travail)
-fn lecteurs_de(nom: &str, chemin: &Path) -> Option<Vec<Lecteur>> {
+fn lecteurs_de(nom: &str, chemin: &Path) -> Lecteurs {
     match commun::lire_etat_proprietaire_de(nom, chemin) {
-        commun::Lu::Valeur(l) => Some(l),
-        commun::Lu::Absent => Some(Vec::new()),
-        commun::Lu::NonCharge(_) => None,
+        commun::Lu::Valeur(l) => Lecteurs::Lus(l),
+        commun::Lu::Absent => Lecteurs::Lus(Vec::new()),
+        commun::Lu::NonCharge(raison) if commun::raison_mal_forme(&raison) => Lecteurs::MalFormes,
+        commun::Lu::NonCharge(_) => Lecteurs::NonLus,
     }
 }
 
@@ -254,10 +277,10 @@ pub type Conforme = Box<dyn Fn(&crate::natif::Securite) -> Result<(), String>>;
 /// Droits d'un sous-dossier de données que l'interface lit (chronologies, PR 4.3) : ceux du dossier de données, et la
 /// règle des droits relus
 pub fn droits_lecture() -> (String, Conforme) {
-    droits_lecture_de(lecteurs().as_deref())
+    droits_lecture_de(lecteurs().a_servir())
 }
 
-/// Décision pure de `droits_lecture`. Comptes non chargés (None) : les droits en place sont gardés tant que personne
+/// Décision pure de `droits_lecture`. Comptes pas lus (None) : les droits en place sont gardés tant que personne
 /// d'autre que SYSTEM et les administrateurs ne peut écrire (D-8) ; un dossier créé ou à reprendre l'est sans lecteur
 pub fn droits_lecture_de(lecteurs: Option<&[Lecteur]>) -> (String, Conforme) {
     let Some(l) = lecteurs else { return (sddl_racine(&[]), Box::new(racine_conforme)) };
@@ -273,8 +296,9 @@ pub fn droits_lecture_de(lecteurs: Option<&[Lecteur]>) -> (String, Conforme) {
     }))
 }
 
-/// Comptes non chargés au démarrage (audit du lot A2, S-01) : un sous-dossier à droits propres est ramené, comme la racine, à
-/// SYSTEM et aux administrateurs ; sinon un compte retiré de la liste y gardait la lecture après le redémarrage. Les lecteurs
+/// Comptes non chargés (pas lus, ou mal formés) au démarrage (audit du lot A2, S-01) : un sous-dossier à droits propres est
+/// ramené, comme la racine, à SYSTEM et aux administrateurs ; sinon un compte retiré de la liste y gardait la lecture après
+/// le redémarrage. En marche, une liste mal formée le ferme aussi (droits_lecture, chaque minute). Les lecteurs
 /// y reviennent une fois la liste lue : leur absence rend les droits non conformes (droits_lecture_de, R-3), et
 /// incidents.rs les repose chaque minute
 fn retirer_lecteurs(racine: &Path, id: &str) -> Result<(), String> {
@@ -347,8 +371,8 @@ fn appliquer(lecteurs: &[Lecteur]) -> Result<(), String> {
     droits_conformes(&s, &[SID_SYSTEME, SID_ADMINISTRATEURS], &sids_lecteurs(lecteurs)).map_err(|e| format!("{} : {e}", commun::dossier().display()))
 }
 
-/// Droits de la racine pour les comptes autorisés lus ; non chargés (None, D-8) : rien n'est posé, les droits en place sont
-/// relus (C-1 : la racine reste vérifiée à chaque passage)
+/// Droits de la racine pour les comptes autorisés (mal formés : aucun) ; pas lus (None, D-8) : rien n'est posé, les droits
+/// en place sont relus (C-1 : la racine reste vérifiée à chaque passage)
 fn poser_lecteurs(lecteurs: Option<&[Lecteur]>) -> Result<(), String> {
     match lecteurs {
         Some(l) => appliquer(l),
@@ -752,10 +776,10 @@ fn imposer(racine: &Path, messages: &mut Vec<String>) -> Result<(), String> {
     crate::notifications::preparer_dossier()?;
     crate::api::proteger_jeton()?;
     let lecteurs = lecteurs();
-    if lecteurs.is_none() {
+    if !matches!(lecteurs, Lecteurs::Lus(_)) {
         retirer_lecteurs(racine, crate::incidents::DOSSIER_CHRONOLOGIES)?;
     }
-    poser_lecteurs(lecteurs.as_deref())
+    poser_lecteurs(lecteurs.a_servir())
 }
 
 /// Désinstallation sans GARDER_DONNEES (lot A, point 4 accordé le 2026-11-23) : le contenu du dossier de données est
@@ -1007,8 +1031,11 @@ pub fn autoriser(sid: &str) -> Result<String, String> {
 pub fn autoriser_dans(nom_fichier: &str, chemin: &Path, sid: &str, nom_de: &dyn Fn(&str) -> String,
                       poser: &dyn Fn(Option<&[Lecteur]>) -> Result<(), String>) -> Result<String, String> {
     // Non chargée (D-8) : la compléter écraserait la liste posée par l'administrateur
-    let Some(mut l) = lecteurs_de(nom_fichier, chemin) else {
-        return Err(format!("{nom_fichier} présent mais illisible : liste des comptes autorisés et droits inchangés (voir journal.txt)"));
+    let mut l = match lecteurs_de(nom_fichier, chemin) {
+        Lecteurs::Lus(l) => l,
+        Lecteurs::NonLus => return Err(format!("{nom_fichier} présent mais illisible : liste des comptes autorisés et droits inchangés (voir journal.txt)")),
+        Lecteurs::MalFormes => return Err(format!("{nom_fichier} présent mais mal formé : liste inchangée, aucun compte autorisé n'a la lecture ; corriger ou \
+            supprimer ce fichier en administrateur (voir journal.txt)")),
     };
     let nom = nom_de(sid);
     if !l.iter().any(|x| x.sid == sid) {
@@ -1023,10 +1050,14 @@ pub fn autoriser_dans(nom_fichier: &str, chemin: &Path, sid: &str, nom_de: &dyn 
 
 /// Un passage de la boucle sur le fichier `chemin`, suivi sous le nom `nom` : comptes autorisés, le compte de la console
 /// s'il n'y en a aucun, puis pose des droits ; console et pose fournies (tests : dossier de travail). Comptes non chargés
-/// (D-8) : rien n'est réécrit ni posé, liste rendue vide (nouvel essai dans une minute)
+/// (D-8) : rien n'est réécrit, liste rendue vide (nouvel essai dans une minute) ; pas lus : rien n'est posé, mal formés :
+/// droits posés sans lecteur
 pub fn passage_lecteurs(nom: &str, chemin: &Path, console: &dyn Fn() -> Option<Lecteur>,
                         poser: &dyn Fn(Option<&[Lecteur]>) -> Result<(), String>) -> (Vec<Lecteur>, Result<(), String>) {
-    let Some(mut l) = lecteurs_de(nom, chemin) else { return (Vec::new(), poser(None)) };
+    let mut l = match lecteurs_de(nom, chemin) {
+        Lecteurs::Lus(l) => l,
+        non_charges => return (Vec::new(), poser(non_charges.a_servir())),
+    };
     if l.is_empty() {
         if let Some(u) = console() {
             l.push(u);
@@ -1061,8 +1092,14 @@ pub fn demarrer(alertes: std::sync::Arc<std::sync::Mutex<Vec<commun::Alerte>>>) 
                 alertes.lock().unwrap().push(alerte_echec(e));
             }
             en_echec = echec.is_some();
-            // Personne n'est encore connecté (démarrage du PC), ou liste non chargée (D-8) : on réessaie bientôt
-            std::thread::sleep(Duration::from_secs(if l.is_empty() { 60 } else { 3600 }));
+            // Personne n'est encore connecté (démarrage du PC), ou liste non chargée (D-8) : on réessaie bientôt. Liste lue
+            // mal formée entre-temps (fil « chronologies ») : lecture retirée sans attendre l'heure
+            for _ in 0..if l.is_empty() { 1 } else { 60 } {
+                std::thread::sleep(Duration::from_secs(60));
+                if commun::mal_forme(LECTEURS) {
+                    break;
+                }
+            }
         }
     }).unwrap();
 }

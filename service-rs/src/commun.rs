@@ -1243,16 +1243,25 @@ pub fn lu_de<T: DeserializeOwned>(lire: &mut dyn FnMut() -> Lecture) -> Lu<T> {
         Lecture::Octets(o) => match std::str::from_utf8(&o).map_err(|e| e.to_string())
             .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())) {
             Ok(v) => Lu::Valeur(v),
-            Err(e) => Lu::NonCharge(format!("contenu mal formé : {e}")),
+            Err(e) => Lu::NonCharge(format!("{MAL_FORME} : {e}")),
         },
         Lecture::Erreur(e) => Lu::NonCharge(format!("lecture impossible : {e}")),
     }
 }
 
-/// Fichiers présents mais non chargés à leur dernière lecture par `lire_etat` (C-3), en minuscules : jamais réécrits par
-/// `ecrire` tant qu'une lecture ne les a pas chargés ou vus absents. Avant : illisible valait absent, et la première
-/// écriture remplaçait le fichier légitime par les valeurs par défaut (configuration, blocages, bases « connues »)
-static NON_CHARGES: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// Début de la raison d'un fichier lu dont le contenu n'est pas celui attendu (`lu_de`)
+const MAL_FORME: &str = "contenu mal formé";
+
+/// Décision pure : raison de `lu_de` pour un fichier lu (ni verrou, ni refus) dont le contenu est mal formé
+pub fn raison_mal_forme(raison: &str) -> bool {
+    raison.starts_with(MAL_FORME)
+}
+
+/// Fichiers présents mais non chargés à leur dernière lecture par `lire_etat` (C-3), en minuscules, vrai si le contenu a été
+/// lu mais est mal formé : jamais réécrits par `ecrire` tant qu'une lecture ne les a pas chargés ou vus absents. Avant :
+/// illisible valait absent, et la première écriture remplaçait le fichier légitime par les valeurs par défaut
+/// (configuration, blocages, bases « connues »)
+static NON_CHARGES: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
 
 fn cle_fichier(nom: &str) -> String {
     nom.replace('/', "\\").to_lowercase()
@@ -1260,22 +1269,22 @@ fn cle_fichier(nom: &str) -> String {
 
 /// Le fichier `nom` (relatif au dossier de données) était-il présent mais non chargé à sa dernière lecture ?
 pub fn non_charge(nom: &str) -> bool {
-    NON_CHARGES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains(&cle_fichier(nom)))
+    NON_CHARGES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains_key(&cle_fichier(nom)))
 }
 
 /// Le fichier `nom` a-t-il été lu avec un contenu mal formé à sa dernière lecture ? (pas un verrou, pas un refus)
-pub fn mal_forme(_nom: &str) -> bool {
-    false
+pub fn mal_forme(nom: &str) -> bool {
+    NON_CHARGES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.get(&cle_fichier(nom)) == Some(&true))
 }
 
-fn noter_lecture(nom: &str, charge_ou_absent: bool) {
+/// `non_charge` : None si le fichier a été chargé ou vu absent, sinon la raison de `lu_de`
+fn noter_lecture(nom: &str, non_charge: Option<&str>) {
     let mut g = NON_CHARGES.lock().unwrap_or_else(|e| e.into_inner());
-    let s = g.get_or_insert_with(HashSet::new);
-    if charge_ou_absent {
-        s.remove(&cle_fichier(nom));
-    } else {
-        s.insert(cle_fichier(nom));
-    }
+    let s = g.get_or_insert_with(HashMap::new);
+    match non_charge {
+        None => s.remove(&cle_fichier(nom)),
+        Some(raison) => s.insert(cle_fichier(nom), raison_mal_forme(raison)),
+    };
 }
 
 /// Lecture d'un fichier JSON du dossier de données qui distingue « absent » de « présent mais non chargé » (C-3) ; un
@@ -1302,9 +1311,9 @@ fn lire_etat_avec<T: DeserializeOwned>(nom: &str, chemin: &Path, avec_verrou: bo
             if !non_charge(nom) {
                 journal(&format!("{nom} présent mais non chargé ({raison}) : il n'est pas réécrit tant qu'il n'a pas été relu"));
             }
-            noter_lecture(nom, false);
+            noter_lecture(nom, Some(raison));
         }
-        _ => noter_lecture(nom, true),
+        _ => noter_lecture(nom, None),
     }
     lu
 }

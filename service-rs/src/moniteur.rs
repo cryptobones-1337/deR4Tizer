@@ -634,6 +634,11 @@ impl Moniteur {
                     constats.extend(sante.observer_journal(commun::lignes_non_ecrites(), t));
                     // SAN-014 : configuration présente mais non chargée (audit du 2026-11-23, C-3)
                     constats.extend(sante.observer_config(configuration_non_chargee(), t));
+                    // SAN-014 : comptes autorisés mal formés, plus aucun lecteur (lot A2) ; dit aussi hors du dossier de données
+                    if let Some(a) = sante.observer_lecteurs(commun::mal_forme("lecteurs.json"), t) {
+                        natif::journal_evenements(crate::sante::LECTEURS_MAL_FORMES, true);
+                        constats.push(a);
+                    }
                     // SAN-016 : sous-catégories d'audit coupées par une version précédente (DL-3)
                     constats.extend(sante.observer_audit(&baseline::sous_categories_notees()));
                     crate::notifications::publier_compteurs(crate::sante::compteurs(&etats, non_clos));

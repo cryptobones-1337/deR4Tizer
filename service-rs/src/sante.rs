@@ -70,9 +70,18 @@ pub struct Sante {
     san013_journal: Option<i64>,
     /// SAN-014 : heure du dernier constat de la configuration non chargée
     san014: Option<i64>,
+    /// SAN-014 : heure du dernier constat de lecteurs.json mal formé
+    san014_lecteurs: Option<i64>,
     /// SAN-016 : sous-catégories déjà signalées depuis le démarrage
     san016: Vec<&'static str>,
 }
+
+/// Texte de SAN-014 pour lecteurs.json mal formé, écrit aussi au journal Application de Windows : sans lecteur, la liste des
+/// alertes n'est lisible qu'en administrateur
+pub const LECTEURS_MAL_FORMES: &str = "deR4Tizer : lecteurs.json (comptes autorisés à lire les données) est présent mais mal formé : aucun compte autorisé \
+    n'a la lecture du dossier de données (retirée en quelques minutes) et l'interface d'un compte standard n'affiche plus rien de neuf ; le fichier n'est \
+    jamais réparé. Que faire, en administrateur : corriger lecteurs.json, ou le supprimer (le compte connecté à la console est \
+    alors ajouté)";
 
 /// Remontée en échec depuis plus d'une heure : constat SAN-004
 pub const DELAI_REMONTEE_S: i64 = 3600;
@@ -274,9 +283,18 @@ impl Sante {
              (réglages, remontée, filtrage) et ne réécrit pas le fichier ; les réglages sont refusés. Voir le journal, corriger ou retirer config.json, puis redémarrer le service".into()))
     }
 
-    /// SAN-014 pour lecteurs.json mal formé (pure, testée)
-    pub fn observer_lecteurs(&mut self, _mal_formes: bool, _t: i64) -> Option<Alerte> {
-        None
+    /// SAN-014 pour lecteurs.json mal formé (pure, testée ; décision du mainteneur du 2026-11-30) : plus aucun compte n'a la
+    /// lecture, le fichier n'est pas réparé. Même rythme que `observer_config`
+    pub fn observer_lecteurs(&mut self, mal_formes: bool, t: i64) -> Option<Alerte> {
+        if !mal_formes {
+            self.san014_lecteurs = None;
+            return None;
+        }
+        if self.san014_lecteurs.is_some_and(|x| t - x < RAPPEL_S) {
+            return None;
+        }
+        self.san014_lecteurs = Some(t);
+        Some(constat(regles::SAN_014, "Critique", "comptes autorisés", LECTEURS_MAL_FORMES.into()))
     }
 
     /// SAN-016 (pure, testée ; DL-3) : sous-catégories d'audit par défaut de Windows mises à 0 par l'audit.csv d'une version
