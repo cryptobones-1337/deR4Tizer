@@ -115,8 +115,12 @@ the original servers recorded in the file). Laptop limit: the fallback servers a
 where filtering was turned on; on another network, if they do not answer, filtering is suspended (cards restored) and
 resumes when the upstream answers again. To follow a new network, turn filtering off and on again.
 
-Repair (`msiexec /fa`) is restricted to administrators and hidden from "Apps": it stops and restarts the service
-(the refusal for a standard account is checked by the integration scenario: same service process before and after).
+Repair (`msiexec /fa`) stops and restarts the service; it is hidden from "Apps". A silent repair by a standard account is
+refused by Windows itself (elevation of the installer actions; error 1730 observed in a VM); the integration scenario checks
+the refusal (same service process before and after), not its cause. The launch condition of the package that names administrators refuses nothing:
+for a repair of this installed per-machine package, Windows Installer sets `AdminUser` whoever asks (seen for a standard
+account and an administrator, finding N-1). A Windows without that
+protection of repairs is not covered, and a repair with an elevation prompt was not tried.
 
 Development: `.\construire-msi.ps1` builds the package (WiX 3.14, MS-RL licence, royalty-free); `.\mettre-a-jour.ps1`
 replaces the executables of an existing installation.

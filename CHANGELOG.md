@@ -41,6 +41,8 @@
   and never gives them back; `audit.csv` and `Registry.pol`, absent before, stay after the uninstall; the effective
   size of the Security log stays at 1 GB after the cancelling. Not tried: a crash or a write failure during a
   rewrite, the refusals at the cancelling and at the uninstall (other limits: `docs/testing/baseline.md`). (#345)
+- Documentation: a repair by a standard account is refused by Windows, not by the launch condition of the package, which
+  refuses nothing (finding N-1). No change of behaviour. (#355)
 - Service log and mini-SIEM: a rotation of `journal.txt` refused because a file is held open replaces no generation by
   a newer one, and the file stops at 4 MB, the lines after that being lost until it is released (D-7); a line that cannot be written is counted, said by the next line, by
   SAN-013 and by the Windows Application log (count and reason, never the text) (D-22); an event whose file of the day
