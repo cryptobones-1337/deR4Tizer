@@ -5583,6 +5583,31 @@ fn donnees_s04_racine_relue_est_celle_prise_au_demarrage() {
     let _ = std::fs::remove_dir_all(&e.base);
 }
 
+/// S-05 (option C du mainteneur, 2026-12-01) : désinstallation, racine sans preuve de création. Rien n'est annulé ni vidé, sauf
+/// si la racine a le propriétaire et les droits exacts qu'une 4.4 laisse ; contrôle et action sur le même objet, tenu
+#[test]
+fn donnees_s05_desinstallation_sans_preuve_cablage() {
+    let m = include_str!("main.rs").replace("\r\n", "\n");
+    let bloc = |debut: &str| {
+        let c = &m[m.find(debut).unwrap()..];
+        c[..c.find("return;").unwrap()].to_string()
+    };
+    let a = bloc("if args.iter().any(|a| a == \"--annuler-baseline\")");
+    let tenue = a.find("protection::tenir_racine_desinstallation()").expect("racine contrôlée avant l'annulation");
+    let annuler = a.find("baseline::annuler(&toutes)").unwrap();
+    assert!(tenue < annuler && annuler < a.find("drop(tenue);").expect("tenue jusqu'à la fin de l'annulation"));
+    let s = bloc("if args.iter().any(|a| a == \"--supprimer-donnees\")");
+    assert!(s[s.find("Err(e) =>").unwrap()..].contains("natif::journal_evenements(&texte, true);"), "refus dit au journal d'événements aussi");
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let v = &p[p.find("pub fn vider_racine()").unwrap()..];
+    let v = &v[..v.find("\n}\n").unwrap()];
+    let tenue = v.find("tenir_racine(racine, &preuve, ").expect("racine contrôlée avant de vider");
+    assert!(tenue < v.find("supprimer_lien(racine)").unwrap(), "un lien à la racine n'est pas retiré avant le contrôle");
+    let vider = v.find("vider_contenu(racine").unwrap();
+    assert!(tenue < v.find("poser_droits_handle(").unwrap() && vider < v.find("drop(tenue);").expect("tenue jusqu'à la fin"), "aucun handle relâché entre les deux");
+    assert!(v.find("preuve.refus").expect("annulation refusée juste avant : rien n'est vidé") < vider);
+}
+
 /// Câblage de la reprise : lecture qui distingue absent et illisible, examen qui échoue au lieu de remplacer, reprise dite à
 /// son début, essais espacés, dossier maj recréé
 #[test]
