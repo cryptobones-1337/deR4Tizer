@@ -65,7 +65,8 @@ drawn from 4663 events, is recorded as `Leurres`; a PRC alert coming from a 4688
 - **Reading old files**: absent fields take their default value (`Modele` 0, empty texts).
 - **Tolerant reading** (PR 3.1, `commun::lire_alertes`, decision `decision_alertes`). Order of the checks:
   - reading refused (owner, links): nothing is read, even if the file is too large; set aside before the first write
-    (`alertes-non-lu-…`; before, overwritten), unless it is accepted when read again at that moment;
+    (`alertes-refuse-…`; before, overwritten), unless it is accepted when read again at that moment. At startup the sorting
+    of the data folder already moves such a file to `ecartes` (a link is deleted): SAN-013 says so too;
   - more than 16 MB: set aside (`alertes-trop-grand-<horodatage>.json`, in the data folder);
   - content that is not UTF-8, or that is not a JSON array: set aside (`alertes-illisible-…`);
   - otherwise, each element is read separately; an unreadable element is discarded and counted (one line in the log), the others
@@ -236,16 +237,17 @@ as `alertes.json` and after each transition. `incidents.json` (SIEM correlations
 - **Reading** (`incidents::decision_suivi`): owner checked, element by element (an unreadable element is
   discarded and counted, the others are kept and capped to the same bounds as at creation).
   - Read in part: an original copy is set aside (`suivi-incidents-partiel-<horodatage>.json`) before allowing
-    the rewrite; if the copy fails, the tracking file is not rewritten (review of #95, D1).
+    the rewrite; if the copy fails, the tracking file is not rewritten (review of #95, D1), and it is tried again.
   - More than 64 MB: set aside (`suivi-incidents-trop-grand-<horodatage>.json`), tracking restarted empty (audit of #95,
     S95-01). The bounds guarantee that a full tracking file (500 incidents at worst) stays under this size.
   - Present but impossible to read (held open, after 3 attempts): nothing is concluded; no write, no timeline deleted,
-    `incident` command refused; read again before each write, at each `incident` command and at the service stop, then
+    `incident` command refused; read again before a write (every 30 s at most), at each `incident` command and at the service stop, then
     completed with the incidents opened meanwhile (same cap; one that does not fit is counted, SAN-012). Two open incidents
     of the same entity may remain. Unit tests `d3_suivi_*`, not run yet; not tried in a VM.
-  - Refused (owner, links) or malformed (not a JSON array): empty tracking, **never rewritten**, no timeline deleted, `incident` command refused **until a
-    manual intervention** (moving the file). This is more cautious than for `alertes.json`, and it will be reported by
-    health (PR 4.4b).
+  - Malformed (not a JSON array): set aside intact (`suivi-incidents-illisible-…`), tracking restarted empty. Refused (owner,
+    links): read again, then set aside the same way (`suivi-incidents-refuse-…`) if it is still refused; refused because the
+    protection of the folder fails: only read again. A setting aside that fails is tried again, nothing is written until
+    then. Each one is named by SAN-013. Unit test `d3_suivi_illisible_jamais_pris_pour_absent`, not run yet.
 - **Rollback** to a version without tracking: the file is ignored, then picked up as is at the next
   upgrade.
 
@@ -254,7 +256,9 @@ as `alertes.json` and after each transition. `incidents.json` (SIEM correlations
 `chronologies\<id>.json` (data folder): for each tracked incident, a dated and ordered list, recomputed by
 the service **outside the monitor lock** ("chronologies" thread, every minute) when the incident changes (new
 attached alert, new transition), 50 incidents at most per round. The interface reads it without asking for anything; the
-files of incidents that are no longer tracked are deleted.
+file of an incident is deleted only when this run of the service had it in the tracking and removed it (closed, beyond the
+cap), never because it is merely absent from the tracking (moved, set aside, read in part): such files stay, as does the one
+of an incident removed just before a service stop. Unit test `d3_chronologies_jamais_effacees_par_simple_absence`, not run yet.
 
 - **Folder**: prepared like `restaurations`: nothing is written or deleted when the data folder protection
   fails; the folder is created with the permissions of the data folder (SYSTEM and administrators, readers with read access),
