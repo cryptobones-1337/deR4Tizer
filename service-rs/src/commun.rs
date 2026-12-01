@@ -808,8 +808,8 @@ pub(crate) fn lecture_fichier_autorisee(chemin: &Path) -> bool {
 /// premier ajout. Éléments écartés : copie du fichier d'origine gardée (alertes-partiel-<horodatage>.json). Présent mais
 /// impossible à lire (tenu ouvert par un autre programme) après `ESSAIS_LECTURE` essais : historique repris à vide, mais le
 /// fichier n'est jamais réécrit avant d'avoir été relu, ou mis de côté (alertes-non-lu-<horodatage>.json) ; avant, le premier
-/// ajout le remplaçait (audit du 2026-11-29, D-3). Limites : un historique mis de côté n'est pas rechargé ; les fichiers mis
-/// de côté ne sont jamais purgés
+/// ajout le remplaçait (audit du 2026-11-29, D-3). Limites : un historique mis de côté n'est pas rechargé, il est dit dans la
+/// liste des alertes (SAN-013, avec le nom du fichier gardé) ; les fichiers mis de côté ne sont jamais purgés
 pub fn lire_alertes() -> Vec<Alerte> {
     let f = dossier().join("alertes.json");
     // Contrôles et contenu par un seul handle (C-8)
@@ -919,9 +919,12 @@ pub fn ecrire_alertes_de(f: &Path, alertes: &mut Vec<Alerte>, lire: &mut dyn FnM
     permise && ecrire_suivi("alertes.json", f, alertes).is_ok()
 }
 
-/// Fichiers d'historique des alertes mis de côté depuis le démarrage
+/// Fichiers d'historique des alertes mis de côté depuis le démarrage (noms seulement), dits à l'utilisateur par le fil
+/// « sante » (SAN-013)
+static HISTORIQUES_MIS_DE_COTE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 pub fn historiques_mis_de_cote() -> Vec<String> {
-    Vec::new()
+    HISTORIQUES_MIS_DE_COTE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// Lecture d'alertes.json sans aucun effet (API) : lecture contrôlée et tolérante, rien n'est déplacé
@@ -955,6 +958,9 @@ fn mettre_alertes_de_cote(f: &Path, raison: &str, copie: bool) -> bool {
     match r {
         Ok(()) => {
             journal(&format!("alertes.json {raison} : {} ({})", if copie { "copie gardée" } else { "mis de côté, historique repris à vide" }, dest.display()));
+            if let Some(n) = dest.file_name() {
+                HISTORIQUES_MIS_DE_COTE.lock().unwrap_or_else(|e| e.into_inner()).push(n.to_string_lossy().to_string());
+            }
             ECHEC_SIGNALE.store(false, std::sync::atomic::Ordering::Relaxed);
             true
         }

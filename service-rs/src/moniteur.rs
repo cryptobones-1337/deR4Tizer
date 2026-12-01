@@ -632,6 +632,8 @@ impl Moniteur {
                     constats.extend(sante.observer_siem(crate::siem::compteurs(), t));
                     // SAN-013 : journal du service incomplet (audit du 2026-11-29, D-22)
                     constats.extend(sante.observer_journal(commun::lignes_non_ecrites(), t));
+                    // SAN-013 : historique des alertes mis de côté (lot A2)
+                    constats.extend(sante.observer_historique(&commun::historiques_mis_de_cote()));
                     // SAN-014 : configuration présente mais non chargée (audit du 2026-11-23, C-3)
                     constats.extend(sante.observer_config(configuration_non_chargee(), t));
                     // SAN-014 : comptes autorisés mal formés, plus aucun lecteur (lot A2) ; dit aussi hors du dossier de données

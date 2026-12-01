@@ -68,6 +68,8 @@ pub struct Sante {
     /// SAN-013, journal du service : lignes non écrites déjà signalées, et heure du dernier constat (D-22)
     journal_signale: u64,
     san013_journal: Option<i64>,
+    /// SAN-013, historique des alertes : fichiers mis de côté déjà signalés
+    historiques_signales: usize,
     /// SAN-014 : heure du dernier constat de la configuration non chargée
     san014: Option<i64>,
     /// SAN-014 : heure du dernier constat de lecteurs.json mal formé
@@ -266,9 +268,17 @@ impl Sante {
 }
 
 impl Sante {
-    /// SAN-013 pour l'historique des alertes (pure, testée)
-    pub fn observer_historique(&mut self, _mis_de_cote: &[String]) -> Option<Alerte> {
-        None
+    /// SAN-013 pour l'historique des alertes (pure, testée ; décision du mainteneur du 2026-11-30) : fichiers mis de côté
+    /// depuis le démarrage, jamais rechargés (une relecture de plus, en SYSTEM et sous le verrou du moniteur, d'un fichier
+    /// qu'un autre programme tient peut-être) ; une fois par fichier
+    pub fn observer_historique(&mut self, mis_de_cote: &[String]) -> Option<Alerte> {
+        let nouveaux = mis_de_cote.get(self.historiques_signales..).filter(|n| !n.is_empty())?;
+        self.historiques_signales = mis_de_cote.len();
+        let noms = nouveaux.iter().take(5).map(String::as_str).collect::<Vec<_>>().join(", ");
+        Some(constat(regles::SAN_013, "Alerte", "historique des alertes",
+            format!("historique des alertes (alertes.json) illisible en entier : mis de côté et pas rechargé, {} fichier(s) : {noms}{}. Des alertes d'avant ne sont \
+                plus dans la liste, elles restent dans ces fichiers du dossier de données (une copie « partiel » : les alertes lisibles restent dans la liste). \
+                Un programme a pu tenir le fichier ouvert ou l'abîmer", nouveaux.len(), if nouveaux.len() > 5 { "…" } else { "" })))
     }
 }
 
