@@ -56,7 +56,7 @@ new tactic, "Defense Impairment" (TA0112), groups the neutralisation of protecti
 
 | Technique | Rule | Status | What is missing |
 |---|---|---|---|
-| T1059.001 PowerShell | PRC-002 | Partial: lab-tested with Sysmon only (S-10, 2026-11-16) | Measurement without Sysmon (reading of the 4688 done, structural defect 1 dealt with); common forms (`irm … \| iex`, `-ec`, `/e`, `iwr -OutFile`, renamed copy seen by Sysmon) added after the audit of 2026-11-23 (A-7-1, lab-tested, to be tried in a VM); interpreter also recognised by the image of the process when the line does not name it (D-12, unit tests green in CI, PR #340, to be tried in a VM); renamed copy without Sysmon not seen; 4104 script blocks not read (A-7-4) |
+| T1059.001 PowerShell | PRC-002 | Partial: lab-tested with Sysmon only (S-10, 2026-11-16) | Measurement without Sysmon (reading of the 4688 done, structural defect 1 dealt with); common forms (`irm … \| iex`, `-ec`, `/e`, `iwr -OutFile`, renamed copy seen by Sysmon) added after the audit of 2026-11-23 (A-7-1, lab-tested, to be tried in a VM); interpreter also recognised by the image of the process when the line does not name it (D-12, unit tests green in CI, PR #340, to be tried in a VM); some line breaks in the command line (PR #356, unit tests green in a VM); renamed copy without Sysmon not seen; 4104 script blocks not read (A-7-4) |
 | T1059.003 Command prompt | CHA-001 | Partial | Same |
 | T1059.005 / .007 VBScript, JScript | PRC-001; baseline (WSH, ASR) | Rule, not tested | wscript and cscript absent from PRC-003 |
 | T1204.002 File launched by the user | PRC-001, CHA-001, RES-003 | Rule, not tested | Scenario |
