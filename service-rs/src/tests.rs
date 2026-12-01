@@ -4508,6 +4508,82 @@ fn donnees_acces_des_lecteurs_apres_la_mise_en_place() {
     let _ = std::fs::remove_dir_all(&e.base);
 }
 
+/// Fenêtre où la racine n'existe pas (entre la mise à l'écart et la mise en place) : le dossier neuf est ouvert et vérifié
+/// AVANT la mise à l'écart ; s'il ne peut pas l'être, l'ancien dossier reste en place
+#[test]
+fn donnees_neuf_tenu_avant_la_mise_a_l_ecart() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let e = EssaiPrise::nouveau("prise-neuf-tenu");
+    e.ancienne();
+    std::fs::write(e.racine.join("config.json"), b"{}").unwrap();
+    let avant = e.identite();
+    {
+        // Fichier ouvert en partage total : copie faite, renommage de l'ancien dossier refusé ; le neuf est prêt
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0x7).open(e.racine.join("config.json")).unwrap();
+        assert!(e.prendre(true, &|| {}).0.is_err());
+    }
+    let neuf = e.voisins("deR4Tizer.neuf-").pop().expect("témoin : copie prête");
+    {
+        // Dossier neuf tenu sans partage de suppression : il ne peut pas être renommé
+        let _tenu = std::fs::OpenOptions::new().access_mode(0x1).share_mode(0x3).custom_flags(0x0200_0000).open(&neuf).unwrap();
+        assert!(e.prendre(true, &|| {}).0.is_err());
+        assert_eq!(e.identite(), avant, "ancien dossier écarté alors que le neuf ne pouvait pas prendre sa place");
+        assert!(e.voisins("deR4Tizer.ecarte-").is_empty());
+    }
+    assert!(e.prendre(true, &|| {}).0.is_ok());
+    assert_eq!(std::fs::read(e.racine.join("config.json")).unwrap(), b"{}");
+    let _ = std::fs::remove_dir_all(&e.base);
+    // Câblage : rien d'autre que les deux renommages entre l'un et l'autre, et nouveaux essais immédiats en service
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let corps = |debut: &str| {
+        let f = &p[p.find(debut).unwrap_or_else(|| panic!("{debut}"))..];
+        f[..f.find("\n}\n").unwrap()].to_string()
+    };
+    let a = corps("pub fn prendre_racine_avec(");
+    let fin = &a[a.find("ecarter_racine(racine, &nom)").unwrap()..];
+    let entre = &fin[..fin.find("mettre_en_place(").unwrap()];
+    assert!(!entre.contains("messages.push") && !entre.contains("registre") && !entre.contains("ouvrir_"), "{entre}");
+    assert!(corps("fn prendre_racine(").contains("prendre_racine_essais("), "nouveaux essais immédiats");
+}
+
+/// Racine écartée sans reprise : ce qui n'est pas repris est nommé, et l'absence de la sauvegarde de la baseline n'est plus
+/// prise pour « jamais appliquée »
+#[test]
+fn donnees_ecart_sans_reprise_dit_et_baseline_refusee() {
+    let e = EssaiPrise::nouveau("prise-ecart-dit");
+    e.ancienne();
+    let (r, messages) = e.prendre(false, &|| {});
+    assert!(r.is_ok(), "{r:?}");
+    let m = messages.join(" ");
+    for f in ["baseline-sauvegarde.json", "quarantaine", "filtrage-origine.json", "reponses.json"] {
+        assert!(m.contains(f), "{f} : {m}");
+    }
+    let _ = std::fs::remove_dir_all(&e.base);
+    let b = include_str!("baseline.rs").replace("\r\n", "\n");
+    let c = &b[b.find("fn lire_sauvegarde()").unwrap()..];
+    let c = &c[..c.find("\n}\n").unwrap()];
+    let refus = c.find("racine_ecartee()").expect("indicateur lu");
+    assert!(refus < c.find("decider_sauvegarde(").unwrap(), "avant de prendre une sauvegarde absente pour vide");
+}
+
+/// Désinstallation : le compte rendu de l'annulation ne dit la sauvegarde supprimée que si elle l'est, et le refus de vider
+/// dit qu'elle reste
+#[test]
+fn donnees_desinstallation_textes_exacts() {
+    let x = crate::baseline::compte_rendu_desinstallation("détail");
+    let (tete, _) = x.split_once("Détail : ").unwrap();
+    assert!(tete.contains("refusée ou incomplète") && tete.contains("compte rendu suivant"), "{tete}");
+    assert!(tete.contains("deR4Tizer.ecarte-") && tete.contains("ni supprimée ni relue"), "{tete}");
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let v = &p[p.find("pub fn vider_racine()").unwrap()..];
+    let v = &v[..v.find("\n}\n").unwrap()];
+    assert_eq!(v.matches("sauvegarde de la baseline comprise").count(), 2, "refus de vider");
+    assert!(v.contains("texte_ecartes("), "dossiers écartés restants nommés");
+    let m = include_str!("main.rs");
+    let i = m.find("suppression des données incomplète").unwrap();
+    assert!(m[i..i + m[i..].find(';').unwrap()].contains("texte_ecartes("));
+}
+
 /// Câblage de la reprise : lecture qui distingue absent et illisible, examen qui échoue au lieu de remplacer, reprise dite à
 /// son début, essais espacés, dossier maj recréé
 #[test]
