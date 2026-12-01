@@ -68,6 +68,15 @@ $sddlProgrammes = 'O:BAG:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9
 $composantProgrammes = [regex]::Match($sansCommentaires, '<DirectoryRef Id="INSTALLFOLDER">.*?</DirectoryRef>', 'Singleline').Value
 Cas 'Dossier des programmes (A-4-1) : PermissionEx protégé sur INSTALLFOLDER (SYSTEM et administrateurs contrôle total, Utilisateurs lecture et exécution, propriétaire Administrateurs), composant installé' ($composantProgrammes -match ('<Component Id="DossierProgrammes"[^>]*>\s*<CreateFolder>\s*<PermissionEx Sddl="' + [regex]::Escape($sddlProgrammes) + '" />\s*</CreateFolder>') -and $sansCommentaires.Contains('<ComponentRef Id="DossierProgrammes" />'))
 
+# Audit du 2026-11-29 (D-4, suite) : les deux programmes sont toujours réécrits, avec leur propriétaire et leurs droits
+$sddlFichiers = 'O:BAG:SYD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)'
+Cas 'Programmes (D-4, suite) : fichiers du paquet toujours réécrits (REINSTALLMODE=amus)' ($sansCommentaires.Contains('<Property Id="REINSTALLMODE" Value="amus" />'))
+foreach ($id in 'ServiceExe', 'InterfaceExe') {
+    Cas "Programmes (D-4, suite) : PermissionEx protégé sur $id (propriétaire Administrateurs, Utilisateurs lecture et exécution)" ($composantProgrammes -match ('<File Id="' + $id + '"[^>]*[^/>]>\s*<PermissionEx Sddl="' + [regex]::Escape($sddlFichiers) + '" />'))
+}
+$fichiersDuPaquet = @([regex]::Matches($sansCommentaires, '<File Id="([^"]+)"') | ForEach-Object { $_.Groups[1].Value } | Sort-Object)
+Cas 'Programmes (D-4, suite) : aucun autre fichier dans le paquet, donc aucun sans droits propres' (($fichiersDuPaquet -join ',') -eq 'InterfaceExe,ServiceExe') ($fichiersDuPaquet -join ',')
+
 # ---------------- niveau 2 : paquet construit
 if ($Msi) {
     $wi = New-Object -ComObject WindowsInstaller.Installer
@@ -98,6 +107,9 @@ if ($Msi) {
     Cas 'Paquet : aucune action personnalisée ne vise l''interface (deR4Tizer.exe)' ($vise.Count -eq 0) ($vise -join ' ; ')
     $verrous = @(& $lignes $db 'SELECT `LockObject`,`Table`,`SDDLText` FROM `MsiLockPermissionsEx`' 3)
     Cas 'Paquet (A-4-1) : MsiLockPermissionsEx porte les droits de INSTALLFOLDER' ($verrous -contains "INSTALLFOLDER`tCreateFolder`t$sddlProgrammes") ($verrous -join ' ; ')
+    Cas 'Paquet (D-4, suite) : MsiLockPermissionsEx porte les droits des deux programmes' ($verrous -contains "ServiceExe`tFile`t$sddlFichiers" -and $verrous -contains "InterfaceExe`tFile`t$sddlFichiers") ($verrous -join ' ; ')
+    $proprietes = @(& $lignes $db 'SELECT `Property`,`Value` FROM `Property`' 2)
+    Cas 'Paquet (D-4, suite) : REINSTALLMODE vaut amus' ($proprietes -contains "REINSTALLMODE`tamus")
     if ($Reference) {
         $ref = & $ouvrir (Resolve-Path $Reference).Path
         $ecartsTables = New-Object Collections.Generic.List[string]
@@ -118,6 +130,11 @@ if ($Msi) {
             if (-not ($tNouv -contains $nom)) { continue }
             $a = @(& $lignes $db $requetes[$nom][0] $requetes[$nom][1]); $b = @(& $lignes $ref $requetes[$nom][0] $requetes[$nom][1])
             if ($nom -eq 'CustomAction') { $a = @($a | Where-Object { $nouvelles -notcontains $_.Split("`t")[0] }) }
+            # Droits des deux programmes (D-4, suite) : contrôlés plus haut, absents d'un MSI de référence plus ancien
+            if ($nom -eq 'MsiLockPermissionsEx') {
+                $droitsProgrammes = { $p = $_.Split("`t"); -not ($p[1] -in 'ServiceExe', 'InterfaceExe' -and $p[2] -eq 'File' -and $p[3] -eq $sddlFichiers) }
+                $a = @($a | Where-Object $droitsProgrammes); $b = @($b | Where-Object $droitsProgrammes)
+            }
             $diff = @(Compare-Object ($a | Sort-Object) ($b | Sort-Object) -CaseSensitive)
             if ($diff.Count) { $ecartsTables.Add("$nom : $(($diff | Select-Object -First 3 | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join ' / ')") }
         }

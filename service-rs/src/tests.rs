@@ -10164,6 +10164,56 @@ fn relance_relue_une_seule_action() {
     assert!(c(&x.replace("<Enabled>true</Enabled>", ""), i), "valeurs par défaut omises");
 }
 
+/// Sortie de `schtasks /Query /XML` relevée en VM le 2026-12-01 (Windows 26300.9974), blancs refaits : ordre changé,
+/// `<RunLevel>` et `<Enabled>` omis, réglages ajoutés
+#[test]
+fn relance_relue_sortie_reelle_de_schtasks() {
+    let x = r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <SecurityDescriptor>D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;AU)</SecurityDescriptor>
+    <Author>deR4Tizer</Author>
+    <Description>Relance l'interface de deR4Tizer si elle ne tourne plus dans la session.</Description>
+    <URI>\deR4Tizer Relance interface</URI>
+  </RegistrationInfo>
+  <Principals>
+    <Principal id="Utilisateurs">
+      <GroupId>S-1-5-32-545</GroupId>
+    </Principal>
+  </Principals>
+  <Settings>
+    <AllowStartOnDemand>false</AllowStartOnDemand>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>
+    <IdleSettings>
+      <StopOnIdleEnd>true</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>
+  </Settings>
+  <Triggers>
+    <LogonTrigger />
+    <TimeTrigger>
+      <StartBoundary>2026-01-01T00:00:00</StartBoundary>
+      <Repetition>
+        <Interval>PT5M</Interval>
+      </Repetition>
+    </TimeTrigger>
+  </Triggers>
+  <Actions Context="Utilisateurs">
+    <Exec>
+      <Command>C:\Program Files\deR4Tizer\deR4Tizer.exe</Command>
+      <Arguments>--cache --relance</Arguments>
+    </Exec>
+  </Actions>
+</Task>"#;
+    let c = |x: &str| crate::relance::definition_conforme(x, r"C:\Program Files\deR4Tizer\deR4Tizer.exe");
+    assert!(c(x));
+    assert!(!c(&x.replace("</Actions>", "<Exec><Command>C:\\autre.exe</Command></Exec></Actions>")), "témoin négatif");
+}
+
 /// La définition ne passe plus par le dossier d'installation (D-4, suite) ; test de structure, `poser` exige SYSTEM
 #[test]
 fn relance_definition_hors_du_dossier_d_installation() {
