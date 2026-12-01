@@ -111,9 +111,10 @@ pub fn essai_alertes_du(modifiees: bool, a_ecrire: bool, depuis_essai: Duration)
     modifiees || (a_ecrire && depuis_essai >= CADENCE_ALERTES)
 }
 
-/// Décision pure (B-3) : reprise ou écriture du suivi des incidents à tenter à ce cycle ?
-pub fn essai_suivi_du(_permise: bool, _modifie: bool, _depuis_essai: Duration) -> bool {
-    false
+/// Décision pure (B-3) : reprise (suivi pas encore lu ou mis de côté) ou écriture (précédente en échec) du suivi des incidents
+/// à tenter à ce cycle, sans alerte neuve, pas plus souvent que CADENCE_ALERTES ?
+pub fn essai_suivi_du(permise: bool, modifie: bool, depuis_essai: Duration) -> bool {
+    (!permise || modifie) && depuis_essai >= CADENCE_ALERTES
 }
 
 pub struct Moniteur {
@@ -1117,6 +1118,10 @@ impl Moniteur {
         let t = mesure::noter("cycle.chaines", t);
         if essai_alertes_du(alertes_modifiees, self.alertes_a_ecrire, self.dernier_essai_alertes.elapsed()) {
             self.ecrire_alertes();
+        }
+        if essai_suivi_du(self.suivi_ecriture_permise, self.suivi_modifie, self.dernier_essai_suivi.elapsed()) {
+            self.ecrire_suivi();
+            self.dernier_essai_suivi = Instant::now();
         }
         if exes_modifies {
             let _ = commun::ecrire("executables.json", &self.executables_vus.iter().collect::<Vec<_>>());

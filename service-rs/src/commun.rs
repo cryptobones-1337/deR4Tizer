@@ -931,16 +931,22 @@ pub fn ecrire_alertes_de(f: &Path, alertes: &mut Vec<Alerte>, lire: &mut dyn FnM
 /// « sante » (SAN-013)
 static HISTORIQUES_MIS_DE_COTE: Mutex<HistoriquesMisDeCote> = Mutex::new(HistoriquesMisDeCote { total: 0, noms: Vec::new() });
 
+/// Nombre total, et premiers noms (MAX_HISTORIQUES) : un dossier posé d'avance par un autre compte peut en faire écarter un
+/// très grand nombre, aux noms choisis par lui (B-5)
 #[derive(Clone, Default)]
 pub struct HistoriquesMisDeCote {
     pub total: usize,
     pub noms: Vec<String>,
 }
 
+const MAX_HISTORIQUES: usize = 100;
+
 impl HistoriquesMisDeCote {
     pub fn noter(&mut self, nom: &str) {
         self.total += 1;
-        self.noms.push(nom.to_string());
+        if self.noms.len() < MAX_HISTORIQUES {
+            self.noms.push(crate::siem::texte_sur(nom, 120));
+        }
     }
 }
 

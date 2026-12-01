@@ -237,17 +237,18 @@ as `alertes.json` and after each transition. `incidents.json` (SIEM correlations
 - **Reading** (`incidents::decision_suivi`): owner checked, element by element (an unreadable element is
   discarded and counted, the others are kept and capped to the same bounds as at creation).
   - Read in part: an original copy is set aside (`suivi-incidents-partiel-<horodatage>.json`) before allowing
-    the rewrite; if the copy fails, the tracking file is not rewritten (review of #95, D1), and it is tried again.
+    the rewrite; if the copy fails, the tracking file is not rewritten (review of #95, D1), and it is tried again; the
+    incidents already in memory then win over a correction made in the file meanwhile.
   - More than 64 MB: set aside (`suivi-incidents-trop-grand-<horodatage>.json`), tracking restarted empty (audit of #95,
     S95-01). The bounds guarantee that a full tracking file (500 incidents at worst) stays under this size.
   - Present but impossible to read (held open, after 3 attempts): nothing is concluded; no write, no timeline deleted,
-    `incident` command refused; read again before a write (every 30 s at most), at each `incident` command and at the service stop, then
+    `incident` command refused; read again every 30 s without waiting for a new alert, at each `incident` command and at the service stop, then
     completed with the incidents opened meanwhile (same cap; one that does not fit is counted, SAN-012). Two open incidents
     of the same entity may remain. Unit tests `d3_suivi_*`, not run yet; not tried in a VM.
   - Malformed (not a JSON array): set aside intact (`suivi-incidents-illisible-…`), tracking restarted empty. Refused (owner,
     links): read again, then set aside the same way (`suivi-incidents-refuse-…`) if it is still refused; refused because the
     protection of the folder fails: only read again. A setting aside that fails is tried again, nothing is written until
-    then. Each one is named by SAN-013. Unit test `d3_suivi_illisible_jamais_pris_pour_absent`, not run yet.
+    then. Each one is named by SAN-013 (first 100 since the start; counted beyond). Unit test `d3_suivi_illisible_jamais_pris_pour_absent`, not run yet.
 - **Rollback** to a version without tracking: the file is ignored, then picked up as is at the next
   upgrade.
 

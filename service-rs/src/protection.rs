@@ -1068,8 +1068,8 @@ pub fn autoriser_dans(nom_fichier: &str, chemin: &Path, sid: &str, nom_de: &dyn 
     let mut l = match lecteurs_de(nom_fichier, chemin, false) {
         Lecteurs::Lus(l) => l,
         Lecteurs::NonLus => return Err(format!("{nom_fichier} présent mais illisible : liste des comptes autorisés et droits inchangés (voir journal.txt)")),
-        Lecteurs::MalFormes => return Err(format!("{nom_fichier} présent mais mal formé : liste inchangée, aucun compte autorisé n'a la lecture ; corriger ou \
-            supprimer ce fichier en administrateur (voir journal.txt)")),
+        Lecteurs::MalFormes => return Err(format!("{nom_fichier} lu mal formé (une seule lecture) : liste et droits inchangés par cette commande ; si cela dure, \
+            la lecture est retirée à tous les comptes : corriger ou supprimer ce fichier en administrateur (voir journal.txt)")),
     };
     let nom = nom_de(sid);
     if !l.iter().any(|x| x.sid == sid) {

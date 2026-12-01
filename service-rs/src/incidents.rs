@@ -469,7 +469,8 @@ pub fn lire_suivi_de(f: &std::path::Path, lu: commun::Lecture, relecture: bool) 
 }
 
 /// Suivi relu `lus`, puis incidents ouverts en mémoire entre-temps ; un identifiant déjà lu (suivi lu en partie d'abord) garde
-/// sa place, avec sa version en mémoire, complétée depuis. Au plafond, un clos part d'abord, sinon l'incident n'est pas
+/// sa place, avec sa version en mémoire, complétée depuis : elle l'emporte aussi sur une correction que l'administrateur aurait
+/// faite dans le fichier entre-temps (B-7). Au plafond, un clos part d'abord, sinon l'incident n'est pas
 /// gardé : (suivi, incidents non gardés) (pure, testée). Deux incidents ouverts de la même entité peuvent rester (l'un lu,
 /// l'autre ouvert entre-temps) : `rattacher` prend le premier encore actif
 pub fn fusionner_suivi(lus: Vec<IncidentSuivi>, memoire: Vec<IncidentSuivi>) -> (Vec<IncidentSuivi>, u64) {
@@ -807,9 +808,7 @@ pub fn calculer_chronologies(a_faire: &[IncidentSuivi], suivis_ids: &std::collec
     }
     // Ménage : chronologies d'incidents purgés par ce processus, jamais tant que le suivi n'est pas réécrit
     calcules.retain(|id, _| suivis_ids.contains(id));
-    if suivi_charge {
-        menage_chronologies(&dossier, connus, suivis_ids, suivi_charge);
-    }
+    menage_chronologies(&dossier, connus, suivis_ids, suivi_charge);
 }
 
 /// Ménage du dossier des chronologies (audit du lot A2, A-1) : n'efface que celle d'un incident vu dans le suivi de ce
@@ -817,8 +816,12 @@ pub fn calculer_chronologies(a_faire: &[IncidentSuivi], suivis_ids: &std::collec
 /// par simple absence du suivi : suivi déplacé, mis de côté ou lu en partie, la chronologie reste. Effacement impossible :
 /// repris au tour suivant. Limite : purgé entre deux tours, ou juste avant un arrêt, l'incident laisse sa chronologie
 pub fn menage_chronologies(dossier: &std::path::Path, connus: &mut std::collections::HashSet<String>, suivis_ids: &std::collections::HashSet<String>,
-                           _suivi_charge: bool) {
+                           suivi_charge: bool) {
+    // Complété même quand le suivi n'est pas chargé (B-4), mais rien n'est alors effacé
     connus.extend(suivis_ids.iter().cloned());
+    if !suivi_charge {
+        return;
+    }
     connus.retain(|id| {
         if suivis_ids.contains(id) {
             return true;

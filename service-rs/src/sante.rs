@@ -68,12 +68,13 @@ pub struct Sante {
     /// SAN-013, journal du service : lignes non écrites déjà signalées, et heure du dernier constat (D-22)
     journal_signale: u64,
     san013_journal: Option<i64>,
-    /// SAN-013, historique des alertes : fichiers mis de côté déjà signalés
+    /// SAN-013, historique mis de côté : nombre de fichiers déjà signalés
     historiques_signales: usize,
     /// SAN-014 : heure du dernier constat de la configuration non chargée
     san014: Option<i64>,
     /// SAN-014 : heure du dernier constat de lecteurs.json mal formé
     san014_lecteurs: Option<i64>,
+    constats_lecteurs: u64,
     /// SAN-016 : sous-catégories déjà signalées depuis le démarrage
     san016: Vec<&'static str>,
 }
@@ -272,14 +273,21 @@ impl Sante {
     /// depuis le démarrage, jamais rechargés (une relecture de plus, en SYSTEM et sous le verrou du moniteur, d'un fichier
     /// qu'un autre programme tient peut-être) ; une fois par fichier
     pub fn observer_historique(&mut self, mis_de_cote: &commun::HistoriquesMisDeCote) -> Option<Alerte> {
-        let nouveaux = mis_de_cote.noms.get(self.historiques_signales..).filter(|n| !n.is_empty())?;
-        self.historiques_signales = mis_de_cote.noms.len();
-        let noms = nouveaux.iter().take(5).map(String::as_str).collect::<Vec<_>>().join(", ");
+        let nouveaux = mis_de_cote.total.saturating_sub(self.historiques_signales);
+        if nouveaux == 0 {
+            return None;
+        }
+        // Noms gardés jusqu'à une borne : au-delà, seul le compte est dit
+        let noms = mis_de_cote.noms.get(self.historiques_signales..).unwrap_or_default().iter().take(5).map(String::as_str).collect::<Vec<_>>();
+        let suite = if nouveaux > noms.len() { "…" } else { "" };
+        let noms = noms.join(", ");
+        self.historiques_signales = mis_de_cote.total;
         Some(constat(regles::SAN_013, "Alerte", "historique mis de côté",
-            format!("historique des alertes ou suivi des incidents mis de côté et pas rechargé, {} fichier(s) : {noms}{}. Raison dans le nom : non-lu (tenu ouvert), \
-                refuse (propriétaire ou lien), illisible, trop-grand, partiel (copie : le reste est dans la liste). Des alertes ou des incidents d'avant ne sont plus \
-                dans la liste, ils restent dans ces fichiers du dossier de données. Un programme a pu tenir le fichier ouvert ou l'abîmer",
-                nouveaux.len(), if nouveaux.len() > 5 { "…" } else { "" })))
+            // Numéro en tête : deux mises de côté du même jour n'ont pas la même clé de dédoublonnage (moniteur::cle_alerte, B-2)
+            format!("mise de côté n° {} : {nouveaux} fichier(s) d'historique des alertes ou de suivi des incidents, pas rechargé(s) : {noms}{suite}. Raison dans le \
+                nom : non-lu (tenu ouvert), refuse (propriétaire ou lien), illisible, trop-grand, partiel (copie : le reste est dans la liste). Des alertes ou des \
+                incidents d'avant ne sont plus dans la liste, ils restent dans ces fichiers du dossier de données (rien n'est gardé d'un lien supprimé). Un programme \
+                a pu tenir le fichier ouvert ou l'abîmer", mis_de_cote.total)))
     }
 }
 
@@ -317,7 +325,9 @@ impl Sante {
             return None;
         }
         self.san014_lecteurs = Some(t);
-        Some(constat(regles::SAN_014, "Critique", "comptes autorisés", LECTEURS_MAL_FORMES.into()))
+        // Numéro en tête : un nouvel épisode ou un rappel n'est pas avalé par le dédoublonnage de 24 h (moniteur::cle_alerte, B-2)
+        self.constats_lecteurs += 1;
+        Some(constat(regles::SAN_014, "Critique", "comptes autorisés", format!("constat n° {} : {LECTEURS_MAL_FORMES}", self.constats_lecteurs)))
     }
 
     /// SAN-016 (pure, testée ; DL-3) : sous-catégories d'audit par défaut de Windows mises à 0 par l'audit.csv d'une version

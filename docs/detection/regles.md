@@ -1132,7 +1132,7 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
 | SAN-010 | Interface absent from an active session for more than 15 min (after a grace period of 5 min at session opening or at service startup), despite the restart task | `sante.rs`, `natif.rs` | Critical (maintainer's decision, 2026-10-31: without an interface, a local finding is seen by no one) | aucune (none) |
 | SAN-011 | Interface repeatedly stopped: 3 disappearances within one hour in the same session | `sante.rs`, `natif.rs` | Alert | aucune (none) |
 | SAN-012 | Alerts not followed for lack of room: more than 500 unclosed incidents (the alert stays in `alertes.json`) | `sante.rs` | Critical | aucune (none) |
-| SAN-013 | Mini-SIEM history incomplete: events lost (queue of 20,000 full), events not written (file of the day at the cap of 1 GB / 30, about 34 MB, or impossible to open or to write, or event with an unreadable time), or file of a previous day deleted because of the total size (1 GB); or service log incomplete (lines not written to `journal.txt`); or history of alerts or incident tracking set aside (once per file) | `sante.rs`, `siem.rs`, `commun.rs` | Alert | aucune (none) |
+| SAN-013 | Mini-SIEM history incomplete: events lost (queue of 20,000 full), events not written (file of the day at the cap of 1 GB / 30, about 34 MB, or impossible to open or to write, or event with an unreadable time), or file of a previous day deleted because of the total size (1 GB); or service log incomplete (lines not written to `journal.txt`); or history of alerts or incident tracking set aside (each one said, numbered since the start; several files seen together in one finding) | `sante.rs`, `siem.rs`, `commun.rs` | Alert | aucune (none) |
 | SAN-014 | Configuration present but not loaded: `config.json` unreadable, refused (owner, hard links) or malformed after three attempts; the service runs with the default configuration and does not rewrite the file. Also `lecteurs.json` read but malformed: no account keeps the read access | `sante.rs`, `moniteur.rs`, `commun.rs`, `protection.rs` | Critical | aucune (none) |
 | SAN-016 | Default audit subcategories of Windows 11 read at 0 on a machine where an earlier version of deR4Tizer wrote `audit.csv`, which set to 0 every subcategory absent from the file | `baseline.rs`, `sante.rs` | Alert | aucune (none) |
 
@@ -1225,7 +1225,7 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   never rewritten until the next startup, the commands that would write it are refused with the reason, the Health page
   says so ("Configuration" line) and SAN-014 is raised immediately, then once per 24 h at most as long as the state lasts. No
   finding when the protection of the folder fails (INT-001 already says so). Also raised, once per episode then once per
-  24 h, when `lecteurs.json` is read but malformed (no reader, file never repaired); the same text goes to the Windows event
+  24 h, when `lecteurs.json` is read but malformed (no reader, file never repaired; numbered, so a new episode of the same day is not dropped as a repeat); the same text goes to the Windows event
   log (Application), since a standard account can then no longer read the list of alerts; tests
   `d8_lecteurs_non_charges_jamais_reecrits`, `d8_lecteurs_mal_formes_dits_et_fermes`, not run yet. SAN-013, history of alerts
   set aside: test `d3_historique_mis_de_cote_dit`, not run yet. The rule of `config.json` applies to any file read by
