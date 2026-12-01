@@ -3798,26 +3798,50 @@ fn d3_historique_mis_de_cote_dit() {
         std::fs::write(&f, contenu).unwrap();
         lire_alertes_de(&f, &mut || Lecture::Octets(contenu.to_vec()), &MiseDeCoteEnAttente::default());
         let cote = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).find(|n| n != "alertes.json").expect("mis de côté");
-        assert!(cote.contains(cas) && historiques_mis_de_cote().contains(&cote), "{cas} : {cote}");
+        assert!(cote.contains(cas) && historiques_mis_de_cote().noms.contains(&cote), "{cas} : {cote}");
         assert_eq!(std::fs::read(d.join(&cote)).unwrap(), contenu, "{cas} : gardé tel quel");
         let _ = std::fs::remove_dir_all(&d);
     }
     // Constat
+    let notes = |noms: &[String]| {
+        let mut h = crate::commun::HistoriquesMisDeCote::default();
+        noms.iter().for_each(|n| h.noter(n));
+        h
+    };
     let mut s = crate::sante::Sante::default();
-    assert!(s.observer_historique(&[]).is_none());
+    assert!(s.observer_historique(&notes(&[])).is_none());
     let un = ["alertes-non-lu-20261201000000.json".to_string()];
-    let a = s.observer_historique(&un).expect("dit dès qu'il est vu");
+    let a = s.observer_historique(&notes(&un)).expect("dit dès qu'il est vu");
+    let premiere = crate::moniteur::cle_alerte(&a);
     assert_eq!(sante_regles(&[a.clone()]), [("SAN-013".to_string(), "Alerte".to_string(), "historique mis de côté".to_string())]);
     assert!(a.raisons.contains(&un[0]) && a.raisons.contains("ne sont plus dans la liste") && a.raisons.contains("pas rechargé"), "{}", a.raisons);
     assert!(a.raisons.contains("refuse") && a.raisons.contains("incidents") && !a.raisons.contains("illisible en entier"), "{}", a.raisons);
-    assert!(s.observer_historique(&un).is_none(), "une fois par fichier");
-    let deux = [un[0].clone(), "alertes-partiel-20261201000001.json".to_string()];
-    let a = s.observer_historique(&deux).expect("fichier de plus");
-    assert!(a.raisons.contains(&deux[1]) && !a.raisons.contains(&deux[0]), "{}", a.raisons);
-    // Liste longue : texte borné, le compte reste exact
-    let beaucoup: Vec<String> = (0..40).map(|i| format!("alertes-illisible-{i}.json")).collect();
-    let a = crate::sante::Sante::default().observer_historique(&beaucoup).unwrap();
-    assert!(a.raisons.contains("40 fichier(s)") && a.raisons.chars().count() < 1000, "{}", a.raisons);
+    assert!(s.observer_historique(&notes(&un)).is_none(), "une fois par fichier");
+    // B-2 : seconde mise de côté le même jour : clé de dédoublonnage (24 h) différente, sinon la seconde serait avalée, même
+    // sous le même nom (élément écarté au démarrage)
+    for second in ["alertes-partiel-20261201000001.json", "alertes-non-lu-20261201000000.json"] {
+        let mut s = crate::sante::Sante::default();
+        s.observer_historique(&notes(&un)).unwrap();
+        let deux = [un[0].clone(), second.to_string()];
+        let a = s.observer_historique(&notes(&deux)).expect("fichier de plus");
+        assert!(a.raisons.contains(second) && (second == un[0] || !a.raisons.contains(&un[0])), "{}", a.raisons);
+        assert_ne!(crate::moniteur::cle_alerte(&a), premiere, "{}", a.raisons);
+    }
+    // Liste longue : texte borné, le compte reste exact, noms gardés bornés (B-5)
+    let beaucoup: Vec<String> = (0..250).map(|i| format!("alertes-illisible-{i}.json")).collect();
+    let h = notes(&beaucoup);
+    assert_eq!((h.total, h.noms.len()), (250, 100));
+    let mut s = crate::sante::Sante::default();
+    let a = s.observer_historique(&h).unwrap();
+    assert!(a.raisons.contains("250 fichier(s)") && a.raisons.chars().count() < 1000, "{}", a.raisons);
+    assert!(s.observer_historique(&h).is_none());
+    let mut un_de_plus = h.clone();
+    un_de_plus.noter("alertes-non-lu-9.json");
+    let b = s.observer_historique(&un_de_plus).expect("au-delà des noms gardés, le compte le dit encore");
+    assert!(b.raisons.contains("1 fichier(s)") && crate::moniteur::cle_alerte(&b) != crate::moniteur::cle_alerte(&a), "{}", b.raisons);
+    // Nom choisi par un autre compte (élément écarté) : ni contrôle, ni sens d'écriture, longueur bornée
+    let h = notes(&[format!("alertes-\u{202E}\u{200B}\n{}.json", "x".repeat(500))]);
+    assert!(h.noms[0].chars().count() <= 120 && !h.noms[0].chars().any(|c| c.is_control() || crate::siem::mise_en_forme(c)), "{:?}", h.noms[0]);
     assert!(include_str!("moniteur.rs").contains("constats.extend(sante.observer_historique(&commun::historiques_mis_de_cote()));"));
 }
 
@@ -4089,16 +4113,17 @@ fn d3_suivi_illisible_jamais_pris_pour_absent() {
         assert_eq!(f.exists(), cas == "partiel", "{cas}");
         let cote = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()).find(|p| *p != f).unwrap_or_else(|| panic!("{cas} : rien de côté"));
         let nom = cote.file_name().unwrap().to_string_lossy().to_string();
-        assert!(nom.starts_with(&format!("suivi-incidents-{cas}-")) && historiques_mis_de_cote().contains(&nom), "{cas} : {nom}");
+        assert!(nom.starts_with(&format!("suivi-incidents-{cas}-")) && historiques_mis_de_cote().noms.contains(&nom), "{cas} : {nom}");
         assert_eq!(std::fs::read(&cote).unwrap(), origine, "{cas} : intact");
         std::fs::remove_file(&cote).unwrap();
     }
     let _ = std::fs::remove_dir_all(&d);
     // Mise de côté par la garde de la racine, comme pour les alertes (S-06)
     let i = include_str!("incidents.rs").replace("\r\n", "\n");
-    let c = &i[i.find("fn mettre_de_cote(").unwrap()..];
+    let c = &i[i.find("fn deplacer_de_cote(").unwrap()..];
     let c = &c[..c.find("\n}\n").unwrap()];
     assert!(c.find("commun::garde_racine(f).is_err()").expect("garde absente") < c.find("std::fs::rename(f, &cote)").unwrap());
+    assert_eq!(i.matches("std::fs::rename(f, &cote)").count(), 1);
     // A-2 : racine non vérifiée : ni relu, ni tenu pour absent (structure : hors SYSTEM, la garde laisse toujours passer)
     for fonction in ["pub fn lire_suivi() ", "pub fn relire_suivi() "] {
         let c = &i[i.find(fonction).unwrap()..];
@@ -4133,26 +4158,32 @@ fn d3_chronologies_jamais_effacees_par_simple_absence() {
         let mut connus = HashSet::new();
         let suivis: HashSet<String> = suivis.into_iter().map(|i| i.id).collect();
         for _ in 0..2 {
-            menage_chronologies(&c, &mut connus, &suivis);
+            menage_chronologies(&c, &mut connus, &suivis, true);
             assert!(present("a.json") && present("ecarte.json") && present("lu.txt"), "{cas} : rien d'effacé");
         }
         // Incident suivi par ce processus, puis retiré : sa chronologie seule part, quand elle peut
         std::fs::write(c.join("neuf.json"), b"{}").unwrap();
-        menage_chronologies(&c, &mut connus, &ids(&["neuf"]));
+        menage_chronologies(&c, &mut connus, &ids(&["neuf"]), true);
         assert!(present("neuf.json"), "{cas} : encore suivi");
         {
             use std::os::windows::fs::OpenOptionsExt;
             let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(c.join("neuf.json")).unwrap();
-            menage_chronologies(&c, &mut connus, &HashSet::new());
+            menage_chronologies(&c, &mut connus, &HashSet::new(), true);
             assert!(present("neuf.json"), "{cas} : tenu, à reprendre");
         }
-        menage_chronologies(&c, &mut connus, &HashSet::new());
+        // B-4 : suivi pas chargé : rien n'est effacé, mais l'incident vu alors est connu, et sa chronologie part ensuite
+        std::fs::write(c.join("aveugle.json"), b"{}").unwrap();
+        menage_chronologies(&c, &mut connus, &ids(&["aveugle"]), false);
+        menage_chronologies(&c, &mut connus, &HashSet::new(), false);
+        assert!(present("neuf.json") && present("aveugle.json"), "{cas} : suivi pas chargé, rien d'effacé");
+        menage_chronologies(&c, &mut connus, &HashSet::new(), true);
+        assert!(!present("aveugle.json"), "{cas} : vu pendant que le suivi n'était pas chargé");
         assert!(!present("neuf.json") && present("ecarte.json") && present("lu.txt"), "{cas}");
         assert!(!connus.contains("neuf"), "{cas} : liste des connus bornée, oublié une fois effacé");
         // Nom hors de la forme d'un identifiant : jamais suivi sur le disque
         std::fs::write(d.join("hors.json"), b"{}").unwrap();
         let mut connus = ids(&[r"..\hors"]);
-        menage_chronologies(&c, &mut connus, &HashSet::new());
+        menage_chronologies(&c, &mut connus, &HashSet::new(), true);
         assert!(d.join("hors.json").exists(), "{cas}");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -4202,7 +4233,17 @@ fn d3_suivi_non_lu_chronologies_gardees_et_relu() {
     assert!(corps("    pub fn arreter(&mut self) {").contains("self.reprendre_suivi(true);\n        self.ecrire_suivi();"));
     assert!(m.contains("calculer_chronologies(&a_faire, &ids, charge, &mut connus, &mut calcules)") && m.contains("g.suivi_ecriture_permise"));
     let i = include_str!("incidents.rs").replace("\r\n", "\n");
-    assert!(i.contains("if suivi_charge {\n        menage_chronologies(&dossier, connus, suivis_ids);"));
+    assert!(i.contains("\n    menage_chronologies(&dossier, connus, suivis_ids, suivi_charge);\n}"));
+    // B-3 : reprise et écriture retentées dans le cycle, sans alerte neuve, à cadence bornée
+    use crate::moniteur::essai_suivi_du;
+    use std::time::Duration;
+    let (court, long) = (Duration::from_secs(29), Duration::from_secs(30));
+    assert!(essai_suivi_du(false, false, long) && essai_suivi_du(false, true, long), "pas lu : relu sans alerte neuve");
+    assert!(essai_suivi_du(true, true, long), "écriture ratée : retentée");
+    assert!(!essai_suivi_du(true, false, long), "rien à faire");
+    assert!(!essai_suivi_du(false, true, court) && !essai_suivi_du(true, true, court), "cadence bornée");
+    let p = corps("    fn passage(&mut self) {");
+    assert!(p.contains("if essai_suivi_du(self.suivi_ecriture_permise, self.suivi_modifie, self.dernier_essai_suivi.elapsed()) {\n            self.ecrire_suivi();\n            self.dernier_essai_suivi = Instant::now();"));
     // Lecture réessayée au démarrage, et une seule fois sous le verrou du moniteur
     let i = include_str!("incidents.rs").replace("\r\n", "\n");
     assert!(i.contains("commun::lecture_suivie(FICHIER_SUIVI, TAILLE_MAX_SUIVI, true)") && i.contains("commun::lecture_suivie(FICHIER_SUIVI, TAILLE_MAX_SUIVI, false)"));
@@ -4296,6 +4337,7 @@ fn d8_lecteurs_mal_formes_dits_et_fermes() {
     let mut s = crate::sante::Sante::default();
     assert!(s.observer_lecteurs(false, false, 0).is_none());
     let a = s.observer_lecteurs(true, false, 10).expect("constat dès l'état vu");
+    let premiere = crate::moniteur::cle_alerte(&a);
     assert_eq!(sante_regles(&[a.clone()]), [("SAN-014".to_string(), "Critique".to_string(), "comptes autorisés".to_string())]);
     assert!(a.raisons.contains("lecteurs.json") && a.raisons.contains("aucun compte") && a.raisons.contains("administrateur"), "{}", a.raisons);
     assert!(s.observer_lecteurs(true, false, 100).is_none(), "pas avant 24 h");
@@ -4308,7 +4350,9 @@ fn d8_lecteurs_mal_formes_dits_et_fermes() {
     assert!(s.observer_lecteurs(false, true, 10 + 2 * crate::sante::RAPPEL_S).is_none(), "tenu : pas de constat");
     assert!(s.observer_lecteurs(true, false, 10 + 2 * crate::sante::RAPPEL_S).is_some(), "rappel après 24 h");
     assert!(s.observer_lecteurs(false, false, 200_000).is_none());
-    assert!(s.observer_lecteurs(true, false, 200_010).is_some(), "chargé ou absent entre deux : nouvel épisode aussitôt");
+    let a = s.observer_lecteurs(true, false, 200_010).expect("chargé ou absent entre deux : nouvel épisode aussitôt");
+    assert_ne!(crate::moniteur::cle_alerte(&a), premiere, "B-2 : nouvel épisode pas avalé par le dédoublonnage de 24 h");
+    assert_ne!(crate::moniteur::cle_alerte(&a), crate::moniteur::cle_alerte(&crate::sante::Sante::default().observer_config(true, 0).unwrap()));
     // Indépendant du constat sur config.json
     assert!(s.observer_config(true, 200_010).is_some());
     let p = include_str!("protection.rs").replace("\r\n", "\n");

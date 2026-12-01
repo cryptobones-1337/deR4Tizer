@@ -808,7 +808,7 @@ pub fn calculer_chronologies(a_faire: &[IncidentSuivi], suivis_ids: &std::collec
     // Ménage : chronologies d'incidents purgés par ce processus, jamais tant que le suivi n'est pas réécrit
     calcules.retain(|id, _| suivis_ids.contains(id));
     if suivi_charge {
-        menage_chronologies(&dossier, connus, suivis_ids);
+        menage_chronologies(&dossier, connus, suivis_ids, suivi_charge);
     }
 }
 
@@ -816,7 +816,8 @@ pub fn calculer_chronologies(a_faire: &[IncidentSuivi], suivis_ids: &std::collec
 /// processus (`connus`, complété ici) et qui n'y est plus (purgé) ; un fichier ordinaire nommé d'un identifiant valide. Jamais
 /// par simple absence du suivi : suivi déplacé, mis de côté ou lu en partie, la chronologie reste. Effacement impossible :
 /// repris au tour suivant. Limite : purgé entre deux tours, ou juste avant un arrêt, l'incident laisse sa chronologie
-pub fn menage_chronologies(dossier: &std::path::Path, connus: &mut std::collections::HashSet<String>, suivis_ids: &std::collections::HashSet<String>) {
+pub fn menage_chronologies(dossier: &std::path::Path, connus: &mut std::collections::HashSet<String>, suivis_ids: &std::collections::HashSet<String>,
+                           _suivi_charge: bool) {
     connus.extend(suivis_ids.iter().cloned());
     connus.retain(|id| {
         if suivis_ids.contains(id) {

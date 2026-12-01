@@ -271,9 +271,9 @@ impl Sante {
     /// SAN-013 pour l'historique des alertes (pure, testée ; décision du mainteneur du 2026-11-30) : fichiers mis de côté
     /// depuis le démarrage, jamais rechargés (une relecture de plus, en SYSTEM et sous le verrou du moniteur, d'un fichier
     /// qu'un autre programme tient peut-être) ; une fois par fichier
-    pub fn observer_historique(&mut self, mis_de_cote: &[String]) -> Option<Alerte> {
-        let nouveaux = mis_de_cote.get(self.historiques_signales..).filter(|n| !n.is_empty())?;
-        self.historiques_signales = mis_de_cote.len();
+    pub fn observer_historique(&mut self, mis_de_cote: &commun::HistoriquesMisDeCote) -> Option<Alerte> {
+        let nouveaux = mis_de_cote.noms.get(self.historiques_signales..).filter(|n| !n.is_empty())?;
+        self.historiques_signales = mis_de_cote.noms.len();
         let noms = nouveaux.iter().take(5).map(String::as_str).collect::<Vec<_>>().join(", ");
         Some(constat(regles::SAN_013, "Alerte", "historique mis de côté",
             format!("historique des alertes ou suivi des incidents mis de côté et pas rechargé, {} fichier(s) : {noms}{}. Raison dans le nom : non-lu (tenu ouvert), \

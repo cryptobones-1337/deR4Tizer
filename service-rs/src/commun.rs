@@ -929,15 +929,28 @@ pub fn ecrire_alertes_de(f: &Path, alertes: &mut Vec<Alerte>, lire: &mut dyn FnM
 
 /// Fichiers d'historique des alertes mis de côté depuis le démarrage (noms seulement), dits à l'utilisateur par le fil
 /// « sante » (SAN-013)
-static HISTORIQUES_MIS_DE_COTE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static HISTORIQUES_MIS_DE_COTE: Mutex<HistoriquesMisDeCote> = Mutex::new(HistoriquesMisDeCote { total: 0, noms: Vec::new() });
 
-pub fn historiques_mis_de_cote() -> Vec<String> {
+#[derive(Clone, Default)]
+pub struct HistoriquesMisDeCote {
+    pub total: usize,
+    pub noms: Vec<String>,
+}
+
+impl HistoriquesMisDeCote {
+    pub fn noter(&mut self, nom: &str) {
+        self.total += 1;
+        self.noms.push(nom.to_string());
+    }
+}
+
+pub fn historiques_mis_de_cote() -> HistoriquesMisDeCote {
     HISTORIQUES_MIS_DE_COTE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// Fichier d'historique (alertes ou suivi des incidents) mis de côté sous ce nom
 pub fn noter_historique_mis_de_cote(nom: String) {
-    HISTORIQUES_MIS_DE_COTE.lock().unwrap_or_else(|e| e.into_inner()).push(nom);
+    HISTORIQUES_MIS_DE_COTE.lock().unwrap_or_else(|e| e.into_inner()).noter(&nom);
 }
 
 /// Lecture d'alertes.json sans aucun effet (API) : lecture contrôlée et tolérante, rien n'est déplacé

@@ -111,6 +111,11 @@ pub fn essai_alertes_du(modifiees: bool, a_ecrire: bool, depuis_essai: Duration)
     modifiees || (a_ecrire && depuis_essai >= CADENCE_ALERTES)
 }
 
+/// Décision pure (B-3) : reprise ou écriture du suivi des incidents à tenter à ce cycle ?
+pub fn essai_suivi_du(_permise: bool, _modifie: bool, _depuis_essai: Duration) -> bool {
+    false
+}
+
 pub struct Moniteur {
     partage: Arc<Partage>,
     console: bool,
@@ -2403,7 +2408,7 @@ pub(crate) fn cle_flux(niveau: &str, chemin: &str, processus: &str, ip: &str, bl
     format!("{niveau}|{chemin}|{processus}|{ip}{}", if bloquee { "|bloquee" } else { "" })
 }
 
-fn cle_alerte(a: &Alerte) -> String {
+pub(crate) fn cle_alerte(a: &Alerte) -> String {
     format!("{}|{}|{}|{}", a.niveau, a.chemin, a.destination, a.raisons.chars().take(40).collect::<String>())
 }
 
