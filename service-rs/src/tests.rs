@@ -3730,7 +3730,6 @@ fn d3_lecture_impossible_retient_la_reecriture() {
     let lues = lire_alertes_de(&f, &mut || { n += 1; if n < ESSAIS_LECTURE { Lecture::Erreur("verrou".into()) } else { une() } }, &attente);
     assert!(lues.len() == 1 && attente.lock().unwrap().is_none(), "verrou passager : historique lu");
     assert!(lire_alertes_de(&f, &mut || Lecture::Absent, &attente).is_empty() && attente.lock().unwrap().is_none());
-    assert!(lire_alertes_de(&f, &mut || Lecture::Refusee("propriétaire"), &attente).is_empty() && attente.lock().unwrap().is_none());
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "rien n'a été créé");
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -3819,6 +3818,48 @@ fn d3_historique_mis_de_cote_dit() {
     let a = crate::sante::Sante::default().observer_historique(&beaucoup).unwrap();
     assert!(a.raisons.contains("40 fichier(s)") && a.raisons.chars().count() < 1000, "{}", a.raisons);
     assert!(include_str!("moniteur.rs").contains("constats.extend(sante.observer_historique(&commun::historiques_mis_de_cote()));"));
+}
+
+/// S-08 : alertes.json refusé par le contrôle (propriétaire, lien, liens physiques) n'est jamais remplacé : rien n'en est lu,
+/// il est mis de côté avant la première écriture (avant : écrasé) ; contrôle de nouveau bon à ce moment, il est repris
+#[test]
+fn d3_alertes_refusees_jamais_ecrasees() {
+    use crate::commun::{ecrire_alertes_de, lire_alertes_de, Alerte, Lecture, MiseDeCoteEnAttente};
+    let origine = br#"[{"Id":"a"}]"#;
+    for (cas, repris) in [("refuse", false), ("repris", true)] {
+        let d = dossier_test(&format!("d3-{cas}"));
+        let f = d.join("alertes.json");
+        std::fs::write(&f, origine).unwrap();
+        let attente = MiseDeCoteEnAttente::default();
+        let mut n = 0;
+        assert!(lire_alertes_de(&f, &mut || { n += 1; Lecture::Refusee("propriétaire") }, &attente).is_empty(), "{cas} : rien n'est lu");
+        assert_eq!(n, 1, "{cas} : un refus n'est pas réessayé");
+        assert!(attente.lock().unwrap().is_some(), "{cas} : réécriture retenue");
+        assert_eq!(std::fs::read(&f).unwrap(), origine, "{cas} : rien n'est déplacé à la lecture");
+        let mut alertes = vec![Alerte { id: "n".into(), ..Default::default() }];
+        let mut lire = || if repris { Lecture::Octets(origine.to_vec()) } else { Lecture::Refusee("propriétaire") };
+        assert!(ecrire_alertes_de(&f, &mut alertes, &mut lire, &attente) && attente.lock().unwrap().is_none(), "{cas} : écrit");
+        let ecrites: Vec<String> = serde_json::from_slice::<Vec<Alerte>>(&std::fs::read(&f).unwrap()).unwrap().into_iter().map(|a| a.id).collect();
+        assert_eq!(ecrites, if repris { vec!["a", "n"] } else { vec!["n"] }, "{cas}");
+        let cote: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()).filter(|p| *p != f).collect();
+        assert_eq!(cote.len(), usize::from(!repris), "{cas} : {cote:?}");
+        assert!(cote.iter().all(|c| std::fs::read(c).unwrap() == origine), "{cas} : fichier refusé intact");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    // Lien à la place du fichier : le lien seul est déplacé, sa cible n'est ni lue ni écrite
+    let d = dossier_test("d3-refuse-lien");
+    let (f, cible) = (d.join("alertes.json"), d.join("cible"));
+    std::fs::create_dir(&cible).unwrap();
+    jonction(&f, &cible);
+    let attente = MiseDeCoteEnAttente::default();
+    lire_alertes_de(&f, &mut || Lecture::Refusee("lien"), &attente);
+    let mut alertes = vec![Alerte { id: "n".into(), ..Default::default() }];
+    assert!(ecrire_alertes_de(&f, &mut alertes, &mut || Lecture::Refusee("lien"), &attente));
+    assert!(std::fs::symlink_metadata(&f).unwrap().is_file() && std::fs::read_dir(&cible).unwrap().next().is_none());
+    for e in std::fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("alertes-")) {
+        std::fs::remove_dir(e.path()).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// S-03 : l'historique relu ne dépasse pas la borne de 1000 (les plus anciennes partent) ; sans attente, aucune relecture
