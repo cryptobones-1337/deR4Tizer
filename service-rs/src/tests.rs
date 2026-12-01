@@ -5608,6 +5608,104 @@ fn donnees_s05_desinstallation_sans_preuve_cablage() {
     assert!(v.find("preuve.refus").expect("annulation refusée juste avant : rien n'est vidé") < vider);
 }
 
+/// S-05 : propriétaire et droits exacts qu'une 4.4 laisse ; tout écart est refusé
+#[test]
+fn donnees_s05_droits_exacts_d_une_44() {
+    use crate::natif::{Ace, Securite};
+    use crate::protection::{racine_laissee_par_44, Lecteur, SID_ADMINISTRATEURS as BA, SID_SYSTEME as SY};
+    const U: &str = "S-1-5-21-1-2-3-1001";
+    const V: &str = "S-1-5-21-1-2-3-1002";
+    let ace = |sid: &str, masque: u32| Ace { autorise: true, masque, sid: sid.into(), heritage_seul: false };
+    let s = |autres: Vec<Ace>| {
+        let mut aces = vec![ace(SY, 0x1f01ff), ace(BA, 0x1f01ff)];
+        aces.extend(autres);
+        Securite { proprietaire: BA.into(), protege: true, aces, ace_inconnue: false }
+    };
+    let base = "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+    let lu = |sid: &str| format!("(A;OICI;0x1200a9;;;{sid})");
+    let liste = |sids: &[&str]| sids.iter().map(|x| Lecteur { sid: x.to_string(), nom: String::new() }).collect::<Vec<_>>();
+    let jamais = || -> Result<Vec<Lecteur>, String> { panic!("liste lue sans lecteur dans les droits") };
+    let juger = |s: &Securite, sddl: &str, sids: &[&str]| racine_laissee_par_44(s, sddl, &|| Ok(liste(sids))).is_ok();
+    // Sans lecteur (démarrage, ou racine gardée par une désinstallation), et avec ceux de la liste
+    assert!(racine_laissee_par_44(&s(vec![]), base, &jamais).is_ok() && racine_laissee_par_44(&s(vec![]), &base.replace("PAI", "P"), &jamais).is_ok());
+    let deux = format!("{base}{}{}", lu(U), lu(V));
+    assert!(juger(&s(vec![ace(U, 0x1200a9), ace(V, 0x1200a9)]), &deux, &[V, U]), "ordre sans effet");
+    // Lecteurs : liste différente, non lue, masque, doublon, groupe
+    let un = format!("{base}{}", lu(U));
+    let sun = s(vec![ace(U, 0x1200a9)]);
+    assert!(juger(&sun, &un, &[U]));
+    assert!(!juger(&sun, &un, &[V]) && !juger(&sun, &un, &[]) && !juger(&sun, &un, &[U, V]), "liste différente");
+    assert!(racine_laissee_par_44(&sun, &un, &|| Err("tenue".into())).is_err(), "liste non lue");
+    assert!(!juger(&s(vec![ace(U, 0x120089)]), &un.replace("0x1200a9", "FR"), &[U]), "autre masque");
+    assert!(!juger(&s(vec![ace(U, 0x1200a9), ace(U, 0x1200a9)]), &format!("{un}{}", lu(U)), &[U]), "doublon");
+    assert!(!juger(&s(vec![ace("S-1-5-32-545", 0x1200a9)]), &format!("{base}{}", lu("BU")), &["S-1-5-32-545"]), "groupe");
+    assert!(!juger(&s(vec![ace(U, 0x1f01ff)]), &un.replace("0x1200a9", "FA"), &[U]), "écriture");
+    // Propriétaire, héritage, entrées
+    assert!(!juger(&Securite { proprietaire: SY.into(), ..s(vec![]) }, base, &[]), "une 4.4 pose Administrateurs");
+    assert!(!juger(&Securite { proprietaire: U.into(), ..s(vec![]) }, base, &[]));
+    assert!(!juger(&Securite { proprietaire: String::new(), ..s(vec![]) }, base, &[]), "illisible");
+    assert!(!juger(&Securite { protege: false, ..s(vec![]) }, &base.replace("PAI", "AI"), &[]));
+    assert!(!juger(&s(vec![]), &base.replace("PAI", ""), &[]));
+    assert!(!juger(&Securite { ace_inconnue: true, ..s(vec![]) }, base, &[]));
+    assert!(!juger(&s(vec![Ace { autorise: false, ..ace(U, 0x1200a9) }]), &format!("{base}(D;OICI;0x1200a9;;;{U})"), &[U]), "refus");
+    assert!(!juger(&s(vec![Ace { heritage_seul: true, ..ace(U, 0x1200a9) }]), &format!("{base}(A;OICIIO;0x1200a9;;;{U})"), &[U]));
+    assert!(!juger(&s(vec![]), &base.replace("(A;OICI;FA;;;BA)", "(A;;FA;;;BA)"), &[]), "non hérité par le contenu");
+    assert!(!juger(&s(vec![ace(U, 0x1200a9)]), &format!("{base}(A;OICIID;0x1200a9;;;{U})"), &[U]), "entrée héritée");
+    assert!(!juger(&s(vec![]), &un, &[U]), "nombre d'entrées");
+    let mut moins = s(vec![]);
+    moins.aces.pop();
+    assert!(!juger(&moins, "O:BAD:PAI(A;OICI;FA;;;SY)", &[]), "administrateurs absents");
+    assert!(!juger(&s(vec![]), "", &[]) && !juger(&s(vec![]), "O:BA", &[]));
+    torturer_texte(&un, &mut |t| { let _ = juger(&sun, t, &[U]); });
+}
+
+/// S-05 : quand la racine est refusée, tenue ou laissée comme avant ; tenue, elle ne peut plus être renommée
+#[test]
+fn donnees_s05_racine_tenue_ou_refusee() {
+    use crate::protection::{noter_refus, tenir_racine, Preuve, RegistrePreuve};
+    let e = EssaiPrise::nouveau("s05-tenue");
+    let vide = Preuve::default();
+    let autre = crate::protection::IdentiteRacine { volume: 1, id: [1; 16] };
+    let appels = std::cell::Cell::new(0);
+    let oui = |_: &std::fs::File| { appels.set(appels.get() + 1); Ok(()) };
+    let non = |_: &std::fs::File| -> Result<(), String> { Err("écart".into()) };
+    assert!(matches!(tenir_racine(&e.racine, &vide, &non), Ok(None)), "absente : comme avant");
+    e.ancienne();
+    let id = e.identite();
+    // Avec preuve : reconnue, le contrôle n'est pas appelé ; autre dossier : refusé sans contrôle
+    assert!(matches!(tenir_racine(&e.racine, &Preuve { enregistree: true, identite: id, ..Preuve::default() }, &non), Ok(None)));
+    assert!(tenir_racine(&e.racine, &Preuve { enregistree: true, identite: Some(autre), ..Preuve::default() }, &oui).is_err());
+    assert!(tenir_racine(&e.racine, &Preuve { enregistree: true, ..Preuve::default() }, &oui).is_err(), "preuve illisible");
+    assert_eq!(appels.get(), 0);
+    // Sans preuve : écart refusé ; sinon tenue sur le même objet, sans renommage possible
+    assert!(tenir_racine(&e.racine, &vide, &non).unwrap_err().contains("baseline non annulée, contenu laissé"));
+    let vu = std::cell::Cell::new(None);
+    let tenue = tenir_racine(&e.racine, &vide, &|f| { vu.set(crate::protection::identite_racine(f)); Ok(()) }).unwrap().expect("tenue");
+    assert_eq!((vu.get(), crate::protection::identite_racine(&tenue)), (id, id));
+    assert!(std::fs::rename(&e.racine, e.base.join("ailleurs")).is_err(), "tenue : pas de renommage");
+    std::fs::write(e.racine.join("a"), b"1").unwrap();
+    assert!(crate::protection::vider_contenu(&e.racine, &|_| false).is_empty(), "son contenu se vide");
+    drop(tenue);
+    std::fs::rename(&e.racine, e.base.join("ailleurs")).unwrap();
+    // Lien à la racine, sans preuve : refusé, jamais retiré
+    jonction(&e.racine, &e.base.join("ailleurs"));
+    assert!(tenir_racine(&e.racine, &vide, &oui).is_err());
+    assert!(std::fs::symlink_metadata(&e.racine).is_ok());
+    assert!(matches!(tenir_racine(&e.racine, &Preuve { enregistree: true, identite: id, ..Preuve::default() }, &oui), Ok(None)), "avec preuve : comme avant");
+    std::fs::remove_dir(&e.racine).unwrap();
+    // Refus noté puis retiré, sans toucher au reste ; une racine prise en charge l'efface
+    let ecartee = Some(crate::protection::Ecartee { nom: "deR4Tizer.ecarte-x".into(), id: Some(autre) });
+    let p = Preuve { ecartee: ecartee.clone(), ..Preuve::default() };
+    noter_refus(&e.preuve, &p, true).unwrap();
+    assert_eq!(e.preuve.lire().unwrap(), Preuve { refus: true, ecartee: ecartee.clone(), ..Preuve::default() });
+    noter_refus(&e.preuve, &e.preuve.lire().unwrap(), false).unwrap();
+    assert_eq!(e.preuve.lire().unwrap(), p);
+    noter_refus(&e.preuve, &p, true).unwrap();
+    assert!(e.prendre(false, &|| {}).0.is_ok());
+    assert!(!e.preuve.preuve.borrow().refus && e.preuve.preuve.borrow().ecartee == ecartee);
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
 /// Câblage de la reprise : lecture qui distingue absent et illisible, examen qui échoue au lieu de remplacer, reprise dite à
 /// son début, essais espacés, dossier maj recréé
 #[test]

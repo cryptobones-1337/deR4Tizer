@@ -709,6 +709,9 @@ const VALEUR_PREPARATION: &str = "RacineEnPreparation";
 /// Indicateur : racine écartée alors que sa sauvegarde de la baseline n'est pas reprise (Ecartee). Seul un administrateur le
 /// retire (reg delete), une fois les réglages remis à la main : ni le service ni la désinstallation ne le font
 const VALEUR_ECARTEE: &str = "RacineEcartee";
+/// Annulation de la baseline refusée par la désinstallation en cours (S-05) : la suppression des données, action suivante du
+/// paquet dans un autre processus, est alors refusée aussi
+const VALEUR_REFUS: &str = "DesinstallationRefusee";
 /// Sauvegarde du retour arrière de la baseline (baseline.rs)
 const SAUVEGARDE_BASELINE: &str = "baseline-sauvegarde.json";
 
@@ -783,6 +786,8 @@ pub struct Preuve {
     pub attente: Option<Attente>,
     pub preparation: Option<(String, IdentiteRacine)>,
     pub ecartee: Option<Ecartee>,
+    /// Annulation de la baseline refusée à la désinstallation (VALEUR_REFUS)
+    pub refus: bool,
 }
 
 /// Racine écartée dont la sauvegarde de la baseline n'est pas reprise : nom du dossier écarté et son identité, notés avant de
@@ -878,6 +883,7 @@ impl RegistrePreuve for CleMachine {
             attente: valeur(VALEUR_ATTENTE).and_then(|v| lire_attente(&v)),
             preparation: valeur(VALEUR_PREPARATION).and_then(|v| lire_nom_et_identite(&v, PREFIXE_NEUF)),
             ecartee: valeur(VALEUR_ECARTEE).map(|v| lire_ecartee(&v)),
+            refus: valeur(VALEUR_REFUS).is_some(),
         })
     }
 
@@ -910,9 +916,17 @@ impl RegistrePreuve for CleMachine {
                 _ => {}
             },
         }
+        if p.refus {
+            k.set_value(VALEUR_REFUS, &"1").map_err(|e| erreur(&e))?;
+        } else {
+            match k.delete_value(VALEUR_REFUS) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(erreur(&e)),
+                _ => {}
+            }
+        }
         // Relu : une écriture sans effet ne vaut pas preuve
         let relue = self.lire()?;
-        if relue.attente != p.attente || relue.preparation != p.preparation || relue.ecartee != p.ecartee || (p.identite.is_some() && relue.identite != p.identite) {
+        if relue.attente != p.attente || relue.preparation != p.preparation || relue.ecartee != p.ecartee || relue.refus != p.refus || (p.identite.is_some() && relue.identite != p.identite) {
             return Err(erreur(&"relecture différente"));
         }
         Ok(())
@@ -1473,7 +1487,7 @@ pub fn prendre_racine_avec(racine: &Path, o: &OutilsPrise, messages: &mut Vec<St
     let (attendue, a_dire, droits) = match decider_prise(&etat, &preuve, attente.is_some(), ecarte, prete.as_ref().map(|p| p.reprise), ancienne) {
         Prise::Garder => {
             let EtatRacine::Dossier { identite: id, .. } = etat else { return Err("racine non examinée".into()) };
-            let mut voulue = Preuve { enregistree: true, identite: Some(id), attente: None, preparation: preuve.preparation.clone(), ecartee: preuve.ecartee.clone() };
+            let mut voulue = Preuve { enregistree: true, identite: Some(id), attente: None, preparation: preuve.preparation.clone(), ecartee: preuve.ecartee.clone(), refus: false };
             if let Some(a) = attente.filter(|a| a.id != id) {
                 if !retirer_neuf(&racine.with_file_name(&a.nom), a.id, o) {
                     voulue.attente = Some(a); // nouvel essai de suppression au prochain démarrage, jamais mise en place
@@ -1580,7 +1594,7 @@ pub fn prendre_racine_avec(racine: &Path, o: &OutilsPrise, messages: &mut Vec<St
             n'a pas remis les réglages à la main et retiré la valeur {VALEUR_ECARTEE} de HKLM\\{CLE_PREUVE}", e.nom));
     }
     place?;
-    o.registre.ecrire(&Preuve { enregistree: true, identite: Some(attendue.id), attente: None, preparation: None, ecartee: preuve.ecartee.clone() })?;
+    o.registre.ecrire(&Preuve { enregistree: true, identite: Some(attendue.id), attente: None, preparation: None, ecartee: preuve.ecartee.clone(), refus: false })?;
     *o.prete.lock().unwrap_or_else(|e| e.into_inner()) = None;
     // Accès en lecture d'autres comptes sur les éléments aux droits propres : seulement maintenant, par le handle
     for (rel, dacl) in &droits {
@@ -1824,6 +1838,14 @@ fn imposer(racine: &Path, messages: &mut Vec<String>) -> Result<(), String> {
 /// (quarantaine gardée, ou supprimée faute de droits vérifiés)
 pub fn vider_racine() -> Result<(String, bool), String> {
     let racine = commun::dossier();
+    let preuve = CleMachine.lire()?;
+    // Sans preuve de création (S-05) : refus, ou racine tenue jusqu'à la fin
+    let tenue = tenir_racine(racine, &preuve, &|f| controler_racine_44(f, racine))?;
+    if tenue.is_some() && preuve.refus {
+        // Ne vaut que pour cette désinstallation
+        noter_refus(&CleMachine, &preuve, false)?;
+        return Err(format!("{} : annulation de la baseline refusée juste avant, contenu laissé", racine.display()));
+    }
     if let Ok(m) = fs::symlink_metadata(racine) {
         if est_lien(&m) {
             supprimer_lien(racine);
@@ -1832,12 +1854,15 @@ pub fn vider_racine() -> Result<(String, bool), String> {
             }
         }
     }
-    let preuve = CleMachine.lire()?;
     let absente = fs::symlink_metadata(racine).is_err();
     if absente && !crate::natif::creer_dossier_protege(racine, SDDL_DOSSIER) {
         return Err(format!("{} : racine vide et protégée impossible à créer", racine.display()));
     }
-    let f = ouvrir_racine()?;
+    // Racine tenue : le handle même qui a été contrôlé, jamais rouvert par son chemin
+    let (f, tenue) = match tenue {
+        Some(t) => (t.try_clone().map_err(|e| format!("racine tenue non dupliquée ({e})"))?, Some(t)),
+        None => (ouvrir_racine()?, None),
+    };
     let identite = identite_racine(&f);
     if !absente && preuve.enregistree && !racine_reconnue(&preuve, identite) {
         return Err(format!("{} n'a pas été créé par le service : contenu laissé, sauvegarde de la baseline comprise (le service le mettra de côté)", racine.display()));
@@ -1871,6 +1896,7 @@ pub fn vider_racine() -> Result<(String, bool), String> {
             std::thread::sleep(Duration::from_secs(1));
         }
     }
+    drop(tenue);
     if !restes.is_empty() {
         return Err(format!("suppression du contenu de {} incomplète : {}", racine.display(), restes.into_iter().take(10).collect::<Vec<_>>().join(" ; ")));
     }
@@ -1881,6 +1907,115 @@ pub fn vider_racine() -> Result<(String, bool), String> {
     let a_cote = texte_ecartes(racine);
     texte.push_str(&a_cote);
     Ok((texte, garde != Ok(QuarantaineGardee::default()) || !neufs_restes.is_empty() || !a_cote.is_empty()))
+}
+
+/// Accès de la racine tenue pendant une désinstallation : ceux d'ACCES_RACINE, et FILE_LIST_DIRECTORY (sans lui, le partage
+/// refusé ne s'appliquerait pas)
+const ACCES_TENUE: u32 = ACCES_RACINE | 0x1;
+
+/// Racine à la désinstallation (S-05, option C du mainteneur). Ok(None) : absente, ou reconnue par la preuve de création, rien
+/// ne change. Ok(Some) : sans preuve, mais `controle` réussi sur ce handle, gardé ouvert sans partage de suppression pendant
+/// toute l'action : le dossier ne peut être ni renommé ni remplacé. Err : lien, illisible, autre dossier que celui de la
+/// preuve, tout écart : rien n'est annulé ni vidé
+pub fn tenir_racine(racine: &Path, preuve: &Preuve, controle: &dyn Fn(&fs::File) -> Result<(), String>) -> Result<Option<fs::File>, String> {
+    let refus = |e: String| format!("{} n'a pas été pris en charge par le service ({e}) : baseline non annulée, contenu laissé", racine.display());
+    match fs::symlink_metadata(racine) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(refus(e.to_string())),
+        // Lien à la place d'une racine enregistrée : comme avant (retiré, jamais traversé)
+        Ok(m) if est_lien(&m) && preuve.enregistree => return Ok(None),
+        Ok(m) if est_lien(&m) => return Err(refus("lien".into())),
+        Ok(_) => {}
+    }
+    let f = crate::natif::ouvrir_droits(racine).map_err(|e| refus(e.to_string()))?;
+    if racine_reconnue(preuve, identite_racine(&f)) {
+        return Ok(None);
+    }
+    drop(f);
+    if preuve.enregistree {
+        return Err(refus("autre dossier que celui créé par le service".into()));
+    }
+    let f = crate::natif::ouvrir_verifie(racine, ACCES_TENUE, 0x3, true).map_err(|e| refus(e.to_string()))?;
+    controle(&f).map_err(refus)?;
+    Ok(Some(f))
+}
+
+/// Note ou retire le refus d'annuler, pour la suppression des données qui suit
+pub fn noter_refus(registre: &dyn RegistrePreuve, preuve: &Preuve, refus: bool) -> Result<(), String> {
+    if preuve.refus == refus { Ok(()) } else { registre.ecrire(&Preuve { refus, ..preuve.clone() }) }
+}
+
+/// `tenir_racine` pour l'annulation de la baseline à la désinstallation ; un refus est noté dans la clé
+pub fn tenir_racine_desinstallation() -> Result<Option<fs::File>, String> {
+    let racine = commun::dossier();
+    let preuve = CleMachine.lire()?;
+    match tenir_racine(racine, &preuve, &|f| controler_racine_44(f, racine)) {
+        Ok(f) => noter_refus(&CleMachine, &preuve, false).map(|()| f),
+        Err(e) => Err(match noter_refus(&CleMachine, &preuve, true) {
+            Ok(()) => e,
+            Err(x) => format!("{e} ; refus non noté ({x})"),
+        }),
+    }
+}
+
+/// Racine ouverte telle qu'une 4.4 la laisse : propriétaire et DACL lus sur ce handle ; lecteurs.json n'est lu que si la DACL a
+/// des lecteurs, dans ce dossier tenu, par la lecture contrôlée (propriétaire de confiance, un lien, pas de lien suivi)
+fn controler_racine_44(f: &fs::File, racine: &Path) -> Result<(), String> {
+    let s = crate::natif::lire_securite_handle(f).ok_or("droits illisibles")?;
+    let sddl = crate::natif::sddl_par_handle(f).ok_or("droits illisibles")?;
+    racine_laissee_par_44(&s, &sddl, &|| {
+        match commun::lire_controle_avec(&racine.join(LECTEURS), true, false, false, TAILLE_LECTEURS, &proprietaire_acceptable) {
+            commun::Lecture::Octets(o) => serde_json::from_slice::<Vec<Lecteur>>(o.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&o)).map_err(|e| format!("{LECTEURS} mal formé ({e})")),
+            _ => Err(format!("{LECTEURS} absent ou non lu")),
+        }
+    })
+}
+
+/// Taille lue au plus de lecteurs.json à la désinstallation
+const TAILLE_LECTEURS: u64 = 1024 * 1024;
+
+/// Décision pure : propriétaire et droits exacts qu'une 4.4 pose sur la racine. Contrôle existant d'abord (racine_conforme),
+/// puis : propriétaire Administrateurs, héritage coupé, contrôle total de SYSTEM et des administrateurs, une entrée chacun,
+/// toutes les entrées héritées par le contenu (OICI). Lecteurs : aucun, ou exactement ceux de lecteurs.json (`liste`), masque
+/// de lecture exact. Entrée de refus, doublon, compte non listé, liste non lue : Err
+pub fn racine_laissee_par_44(s: &crate::natif::Securite, sddl: &str, liste: &dyn Fn() -> Result<Vec<Lecteur>, String>) -> Result<(), String> {
+    racine_conforme(s)?;
+    if s.proprietaire != SID_ADMINISTRATEURS {
+        return Err(format!("propriétaire {}", s.proprietaire));
+    }
+    let dacl = dacl_de(sddl).ok_or("droits illisibles")?;
+    let mut parties = dacl.split('(');
+    if !matches!(parties.next(), Some("D:P") | Some("D:PAI")) {
+        return Err("droits hérités ou forme inattendue".into());
+    }
+    let entrees: Vec<Vec<&str>> = parties.map(|e| e.trim_end_matches(')').split(';').collect()).collect();
+    if entrees.len() != s.aces.len() || entrees.iter().any(|e| e.len() != 6 || e.first() != Some(&"A") || e.get(1) != Some(&"OICI")) {
+        return Err("entrée de droits inattendue".into());
+    }
+    if s.aces.iter().any(|a| !a.autorise || a.heritage_seul) {
+        return Err("entrée de droits inattendue".into());
+    }
+    for sid in [SID_SYSTEME, SID_ADMINISTRATEURS] {
+        let mut a = s.aces.iter().filter(|a| a.sid == sid);
+        if a.next().map(|a| a.masque) != Some(0x1f_01ff) || a.next().is_some() {
+            return Err(format!("droits de {sid} inattendus"));
+        }
+    }
+    let mut lecteurs: Vec<&str> = Vec::new();
+    for a in s.aces.iter().filter(|a| a.sid != SID_SYSTEME && a.sid != SID_ADMINISTRATEURS) {
+        if a.masque != LECTURE || !sid_valide(&a.sid) || lecteurs.contains(&a.sid.as_str()) {
+            return Err(format!("droits accordés à {} (masque {:#x})", a.sid, a.masque));
+        }
+        lecteurs.push(&a.sid);
+    }
+    if lecteurs.is_empty() {
+        return Ok(());
+    }
+    let l = liste()?;
+    let mut attendus = sids_lecteurs(&l);
+    lecteurs.sort_unstable();
+    attendus.sort_unstable();
+    if lecteurs == attendus { Ok(()) } else { Err("comptes lecteurs autres que ceux de la liste".into()) }
 }
 
 /// Dossiers écartés restés à côté de la racine, pour un compte rendu : vide s'il n'y en a pas

@@ -346,10 +346,13 @@ fn main() {
         // Désinstallation : remet les valeurs d'origine de toutes les règles appliquées par deR4Tizer
         initialiser_com();
         let toutes: Vec<&baseline::Regle> = baseline::REGLES.iter().collect();
-        let (texte, complet) = match baseline::annuler(&toutes) {
+        // Racine sans preuve de création : refus avant toute modification, ou racine tenue jusqu'à la fin (S-05)
+        let tenue = protection::tenir_racine_desinstallation();
+        let (texte, complet) = match tenue.as_ref().map_err(String::clone).and_then(|_| baseline::annuler(&toutes)) {
             Ok(r) => r,
             Err(e) => (e, false),
         };
+        drop(tenue);
         println!("Baseline : {texte}");
         // L'action du MSI ignore code de retour et sortie, et le dossier de données (journal, sauvegarde) est effacé ensuite :
         // dit dans %SystemRoot%\Temp et au journal d'événements (suite de DL, F7)
@@ -389,6 +392,7 @@ fn main() {
             Err(e) => {
                 let texte = format!("deR4Tizer : suppression des données incomplète ({e}){}", protection::texte_ecartes(commun::dossier()));
                 println!("{texte}");
+                natif::journal_evenements(&texte, true);
                 natif::compte_rendu_systeme("deR4Tizer-desinstallation", &texte);
             }
         }
