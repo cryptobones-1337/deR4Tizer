@@ -1312,8 +1312,8 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   finding when the protection of the folder fails (INT-001 already says so). Also raised, once per episode then once per
   24 h, when `lecteurs.json` is read but malformed (no reader, file never repaired; numbered, so a new episode of the same day is not dropped as a repeat); the same text goes to the Windows event
   log (Application), since a standard account can then no longer read the list of alerts; tests
-  `d8_lecteurs_non_charges_jamais_reecrits`, `d8_lecteurs_mal_formes_dits_et_fermes`, not run yet. SAN-013, history of alerts
-  set aside: test `d3_historique_mis_de_cote_dit`, not run yet. The rule of `config.json` applies to any file read by
+  `d8_lecteurs_non_charges_jamais_reecrits`, `d8_lecteurs_mal_formes_dits_et_fermes`, run in a VM on this batch alone, not run on the integrated tree. SAN-013, history of alerts
+  set aside: test `d3_historique_mis_de_cote_dit`, run in a VM on this batch alone, not run on the integrated tree. The rule of `config.json` applies to any file read by
   `commun::lire` (blocks, "known" databases, firewall history, network state…): present but not loaded, it
   is no longer rewritten as long as a read has not loaded it or seen it absent. Tests: `lot_a_lecture_absent_distinct_de_illisible`,
   `lot_a_fichier_non_charge_jamais_reecrit`, `lot_a_configuration_non_chargee_et_san014`. Trial in a VM still to be done.
