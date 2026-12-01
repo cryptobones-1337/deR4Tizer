@@ -52,7 +52,8 @@
     <Condition Message="deR4Tizer nécessite Windows 10 ou plus récent, en 64 bits.">
       <![CDATA[Installed OR (VersionNT64 >= 603)]]>
     </Condition>
-    <!-- Réparation (msiexec /fa) par un compte standard : refusée, elle arrêterait la surveillance -->
+    <!-- Réparation (msiexec /fa) : cette condition ne refuse rien (N-1), Windows Installer met AdminUser à 1 pour tout appelant de
+         ce paquet par machine. Le refus d'un compte standard vient de Windows (élévation des actions, erreur 1730 en /qn) -->
     <Condition Message="La réparation de deR4Tizer est réservée aux administrateurs.">
       <![CDATA[NOT Installed OR REMOVE="ALL" OR UPGRADINGPRODUCTCODE OR AdminUser]]>
     </Condition>

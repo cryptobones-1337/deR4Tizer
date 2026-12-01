@@ -473,8 +473,8 @@ if ($compte) {
     }
 
     # ------------------------------------------------------------ réparation par un compte standard
-    # Condition de lancement AdminUser (installeur\deR4Tizer.wxs) : une réparation arrêterait puis relancerait le
-    # service ; refusée à un compte standard. Preuve : code de retour d'échec et même processus du service.
+    # Une réparation arrêterait puis relancerait le service ; refusée à un compte standard, par Windows et non par la condition
+    # AdminUser du paquet, qui ne refuse rien (N-1). Preuve : code de retour d'échec et même processus du service.
     # Témoin d'abord : la même réparation par l'administrateur réussit et relance le service (autre PID) ; sans
     # lui, « même PID » ne prouverait rien.
     Verifier 'Réparation (msiexec /fa) par l''administrateur (témoin) : acceptée (code 0), service relancé (autre PID)' {

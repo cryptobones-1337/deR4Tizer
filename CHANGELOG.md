@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Documentation: a repair by a standard account is refused by Windows, not by the launch condition of the package, which
+  refuses nothing (finding N-1). No change of behaviour. (#352)
 - Process rules: a Sysmon that does not record process creations no longer silences them. Up to v4.4, as soon as the log
   of Sysmon was readable, the audit (4688) and WMI were not listened to, and the Health page said Sysmon active: 0
   detections out of 5 in a VM. All three are now listened to, duplicates merged (5 out of 5, unsigned build); a Critical
