@@ -5785,6 +5785,108 @@ fn donnees_i01_rien_d_ouvert_dans_le_dossier_d_un_tiers() {
     let _ = std::fs::remove_dir_all(&e.base);
 }
 
+/// J-01 : racine sans preuve acceptée, l'annulation peut écrire sa sauvegarde (racine vérifiée tant qu'elle est tenue, plus
+/// après) ; annulation incomplète : refus noté, et le vidage qui suit est refusé
+#[test]
+fn donnees_j01_annulation_sous_tenue() {
+    use crate::protection::{annuler_sous_tenue, controler_vidage, Preuve, RegistrePreuve};
+    let e = EssaiPrise::nouveau("j01");
+    e.ancienne();
+    let oui = |_: &std::fs::File| -> Result<(), String> { Ok(()) };
+    let verifiee = std::cell::Cell::new(false);
+    let tenue_au_changement = std::cell::RefCell::new(Vec::new());
+    let ailleurs = e.base.join("ailleurs");
+    // Tenue : la racine ne se renomme pas
+    let tenue = || {
+        let r = std::fs::rename(&e.racine, &ailleurs);
+        if r.is_ok() {
+            std::fs::rename(&ailleurs, &e.racine).unwrap();
+        }
+        r.is_err()
+    };
+    let drapeau = |v: bool| {
+        verifiee.set(v);
+        tenue_au_changement.borrow_mut().push((v, tenue()));
+    };
+    // Comme baseline::annuler : sans racine vérifiée, la sauvegarde ne s'écrit pas
+    let annuler = || if verifiee.get() { Ok(("annulée".to_string(), true)) } else { Err("racine du dossier de données non vérifiée, rien n'est écrit".to_string()) };
+    let r = annuler_sous_tenue(&e.racine, &e.preuve, &oui, &drapeau, &annuler);
+    assert_eq!(r, Ok(("annulée".to_string(), true)));
+    assert!(!verifiee.get(), "remis à faux");
+    assert_eq!(*tenue_au_changement.borrow(), vec![(true, true), (false, true)], "vrai puis faux, la racine tenue les deux fois");
+    assert!(!tenue(), "relâchée");
+    assert!(!e.preuve.lire().unwrap().refus);
+    assert!(matches!(controler_vidage(&e.racine, &e.preuve, &e.preuve.lire().unwrap(), &oui), Ok(Some(_))), "vidage permis");
+    // Incomplète (Ok faux, ou Err) : refus noté, vidage refusé une fois
+    let incomplete = || Ok(("incomplète".to_string(), false));
+    let echec = || Err("échec".to_string());
+    for a in [&incomplete as &dyn Fn() -> Result<(String, bool), String>, &echec] {
+        let r = annuler_sous_tenue(&e.racine, &e.preuve, &oui, &drapeau, a);
+        assert!(!matches!(r, Ok((_, true))));
+        assert!(e.preuve.lire().unwrap().refus, "{r:?}");
+        assert!(!verifiee.get());
+        assert!(controler_vidage(&e.racine, &e.preuve, &e.preuve.lire().unwrap(), &oui).is_err(), "rien n'est vidé");
+        assert!(!e.preuve.lire().unwrap().refus, "vaut pour cette désinstallation");
+    }
+    // Noté avant de commencer : un arrêt brutal pendant l'annulation ne laisse pas vider ensuite
+    let vu = std::cell::Cell::new(false);
+    let pendant = || { vu.set(e.preuve.lire().unwrap().refus); Ok(("".to_string(), true)) };
+    assert!(annuler_sous_tenue(&e.racine, &e.preuve, &oui, &drapeau, &pendant).is_ok());
+    assert!(vu.get(), "noté avant d'annuler");
+    // Clé non écrite : rien n'est annulé
+    e.preuve.refus.set(true);
+    let jamais = || -> Result<(String, bool), String> { panic!("annulation sans note possible") };
+    assert!(annuler_sous_tenue(&e.racine, &e.preuve, &oui, &drapeau, &jamais).is_err());
+    e.preuve.refus.set(false);
+    // Avec preuve : rien ne change (ni drapeau, ni note)
+    *e.preuve.preuve.borrow_mut() = Preuve { enregistree: true, identite: e.identite(), ..Preuve::default() };
+    tenue_au_changement.borrow_mut().clear();
+    assert!(annuler_sous_tenue(&e.racine, &e.preuve, &oui, &drapeau, &incomplete).is_ok());
+    assert!(tenue_au_changement.borrow().is_empty() && !e.preuve.lire().unwrap().refus);
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// J-03 : un refus d'annuler vaut aussi pour une racine reconnue (lecture manquée pendant l'annulation) ; absente : sans effet
+#[test]
+fn donnees_j03_refus_vaut_pour_une_racine_reconnue() {
+    use crate::protection::{controler_vidage, Preuve, RegistrePreuve};
+    let e = EssaiPrise::nouveau("j03");
+    let oui = |_: &std::fs::File| -> Result<(), String> { Ok(()) };
+    e.ancienne();
+    let p = Preuve { enregistree: true, identite: e.identite(), refus: true, ..Preuve::default() };
+    *e.preuve.preuve.borrow_mut() = p.clone();
+    assert!(controler_vidage(&e.racine, &e.preuve, &p, &oui).is_err());
+    assert_eq!(e.preuve.lire().unwrap(), Preuve { refus: false, ..p.clone() }, "note consommée, preuve intacte");
+    assert!(matches!(controler_vidage(&e.racine, &e.preuve, &Preuve { refus: false, ..p.clone() }, &oui), Ok(None)));
+    std::fs::remove_dir(&e.racine).unwrap();
+    assert!(matches!(controler_vidage(&e.racine, &e.preuve, &p, &oui), Ok(None)), "absente");
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// J-06 : lien à la racine, sans preuve : l'annulation est refusée, mais la désinstallation retire le lien (jamais sa cible) et
+/// recrée la racine comme avant
+#[test]
+fn donnees_j06_lien_sans_preuve_retire() {
+    use crate::protection::{annuler_sous_tenue, controler_vidage, Preuve, RegistrePreuve};
+    let e = EssaiPrise::nouveau("j06");
+    let cible = e.base.join("cible");
+    std::fs::create_dir(&cible).unwrap();
+    std::fs::write(cible.join("temoin"), b"1").unwrap();
+    jonction(&e.racine, &cible);
+    let oui = |_: &std::fs::File| -> Result<(), String> { panic!("cible contrôlée") };
+    let jamais = || -> Result<(String, bool), String> { panic!("annulation derrière un lien") };
+    assert!(annuler_sous_tenue(&e.racine, &e.preuve, &oui, &|_| panic!("drapeau"), &jamais).is_err());
+    assert!(matches!(controler_vidage(&e.racine, &e.preuve, &e.preuve.lire().unwrap(), &oui), Ok(None)), "lien à retirer");
+    assert!(std::fs::symlink_metadata(&e.racine).is_ok() && cible.join("temoin").exists());
+    std::fs::remove_dir(&e.racine).unwrap();
+    let _ = std::fs::remove_dir_all(&e.base);
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let v = &p[p.find("pub fn vider_racine()").unwrap()..];
+    let v = &v[..v.find("\n}\n").unwrap()];
+    assert!(v.contains("lien retiré à la place de la racine") && v.contains("baseline non annulée"), "dit");
+    let _ = Preuve::default();
+}
+
 /// Câblage de la reprise : lecture qui distingue absent et illisible, examen qui échoue au lieu de remplacer, reprise dite à
 /// son début, essais espacés, dossier maj recréé
 #[test]
