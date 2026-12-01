@@ -4192,6 +4192,7 @@ struct EssaiPrise {
     libre: std::cell::Cell<Option<u64>>,
     dits: std::cell::RefCell<Vec<String>>,
     echecs: std::sync::atomic::AtomicU32,
+    collision: std::sync::atomic::AtomicBool,
 }
 
 impl EssaiPrise {
@@ -4200,7 +4201,7 @@ impl EssaiPrise {
         let moi = crate::natif::lire_securite(&base).unwrap().proprietaire;
         let sddl = format!("O:{moi}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{moi})");
         EssaiPrise { racine: base.join("deR4Tizer"), base, moi, sddl, preuve: PreuveEssai::default(), prete: Default::default(),
-            libre: std::cell::Cell::new(Some(u64::MAX)), dits: Default::default(), echecs: Default::default() }
+            libre: std::cell::Cell::new(Some(u64::MAX)), dits: Default::default(), echecs: Default::default(), collision: Default::default() }
     }
 
     fn prendre(&self, ancienne: bool, avant: &dyn Fn()) -> (Result<crate::protection::IdentiteRacine, String>, Vec<String>) {
@@ -4208,6 +4209,12 @@ impl EssaiPrise {
     }
 
     fn prendre_avec(&self, ancienne: &dyn Fn(&std::path::Path) -> Result<bool, String>, avant: &dyn Fn()) -> (Result<crate::protection::IdentiteRacine, String>, Vec<String>) {
+        self.jouer(ancienne, avant, crate::protection::prendre_racine_avec)
+    }
+
+    fn jouer(&self, ancienne: &dyn Fn(&std::path::Path) -> Result<bool, String>, avant: &dyn Fn(),
+             prise: fn(&std::path::Path, &crate::protection::OutilsPrise, &mut Vec<String>) -> Result<crate::protection::IdentiteRacine, String>)
+             -> (Result<crate::protection::IdentiteRacine, String>, Vec<String>) {
         use crate::natif::Securite;
         let moi = self.moi.clone();
         let ok = move |sid: &str| sid == moi || crate::protection::proprietaire_acceptable(sid);
@@ -4216,7 +4223,7 @@ impl EssaiPrise {
             if s.protege && ok(&s.proprietaire) && !s.ace_inconnue && !tiers { Ok(()) } else { Err("droits non conformes".into()) }
         };
         let mut messages = Vec::new();
-        let r = crate::protection::prendre_racine_avec(&self.racine, &crate::protection::OutilsPrise {
+        let r = prise(&self.racine, &crate::protection::OutilsPrise {
             registre: &self.preuve,
             sddl: &self.sddl,
             conforme: &conforme,
@@ -4228,6 +4235,7 @@ impl EssaiPrise {
             libre: &|_| self.libre.get(),
             dire: &|m| self.dits.borrow_mut().push(m.to_string()),
             echecs_copie: &self.echecs,
+            collision: &self.collision,
         }, &mut messages);
         (r, messages)
     }
@@ -4564,6 +4572,157 @@ fn donnees_ecart_sans_reprise_dit_et_baseline_refusee() {
     let c = &c[..c.find("\n}\n").unwrap()];
     let refus = c.find("racine_ecartee()").expect("indicateur lu");
     assert!(refus < c.find("decider_sauvegarde(").unwrap(), "avant de prendre une sauvegarde absente pour vide");
+}
+
+/// Chemin repris entre la mise à l'écart et la mise en place : essais immédiats, rien n'est adopté ; au-delà, échec fermé
+#[test]
+fn donnees_collision_essais_immediats() {
+    use crate::protection::{prendre_racine_essais, ESSAIS_IMMEDIATS};
+    for (fois, reussit) in [(ESSAIS_IMMEDIATS - 1, true), (ESSAIS_IMMEDIATS, false)] {
+        let e = EssaiPrise::nouveau("prise-collision");
+        e.ancienne();
+        std::fs::write(e.racine.join("config.json"), b"legitime").unwrap();
+        let (racine, n) = (e.racine.clone(), std::cell::Cell::new(0));
+        let intrus = || {
+            n.set(n.get() + 1);
+            if n.get() <= fois {
+                std::fs::create_dir(&racine).unwrap();
+                std::fs::write(racine.join("config.json"), b"autre").unwrap();
+            }
+        };
+        let (r, _) = e.jouer(&|_| Ok(true), &intrus, prendre_racine_essais);
+        assert_eq!(r.is_ok(), reussit, "{fois} : {r:?}");
+        assert_eq!(n.get(), ESSAIS_IMMEDIATS, "{fois}");
+        if !reussit {
+            assert_eq!(std::fs::read(e.racine.join("config.json")).unwrap(), b"autre", "jamais adopté");
+            assert!(!e.preuve.preuve.borrow().enregistree);
+            assert!(e.prendre(true, &|| {}).0.is_ok(), "l'essai suivant finit");
+        }
+        assert_eq!(std::fs::read(e.racine.join("config.json")).unwrap(), b"legitime");
+        assert_eq!(e.voisins("deR4Tizer.ecarte-").len() as u32, fois + 1);
+        let _ = std::fs::remove_dir_all(&e.base);
+    }
+    // Autre échec : pas d'essai à la suite
+    let e = EssaiPrise::nouveau("prise-sans-collision");
+    e.libre.set(Some(0));
+    e.ancienne();
+    std::fs::write(e.racine.join("config.json"), b"1").unwrap();
+    assert!(e.jouer(&|_| Ok(true), &|| {}, prendre_racine_essais).0.is_err());
+    assert_eq!(e.echecs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// Indicateur d'une racine écartée sans sa sauvegarde de la baseline : posé avant l'écart, gardé jusqu'à l'administrateur
+#[test]
+fn donnees_indicateur_de_racine_ecartee() {
+    use crate::protection::{ecartee_a_noter, lire_ecartee, Ecartee, IdentiteRacine, Preuve};
+    const F: &str = "baseline-sauvegarde.json";
+    let autre = IdentiteRacine { volume: 1, id: [1; 16] };
+    // Sauvegarde présente, dossier non repris : indicateur, qui nomme le dossier ; posé avant l'écart
+    let e = EssaiPrise::nouveau("prise-indicateur");
+    e.ancienne();
+    std::fs::write(e.racine.join(F), b"{}").unwrap();
+    let ancien = e.identite();
+    let vu = std::cell::RefCell::new(None);
+    assert!(e.prendre(false, &|| *vu.borrow_mut() = e.preuve.preuve.borrow().ecartee.clone()).0.is_ok());
+    let note = e.preuve.preuve.borrow().ecartee.clone().expect("indicateur");
+    assert_eq!(vu.borrow().as_ref(), Some(&note), "avant la mise en place");
+    assert_eq!(note.id, ancien);
+    assert_eq!(e.voisins("deR4Tizer.ecarte-")[0].file_name().unwrap().to_string_lossy(), note.nom.as_str());
+    // Gardé aux démarrages suivants, et après un second écart
+    assert!(e.prendre(false, &|| {}).0.is_ok());
+    assert_eq!(e.preuve.preuve.borrow().ecartee.as_ref(), Some(&note), "racine gardée");
+    std::fs::write(e.racine.join(F), b"{}").unwrap();
+    e.preuve.preuve.borrow_mut().identite = Some(autre);
+    assert!(e.prendre(false, &|| {}).0.is_ok());
+    assert_eq!(e.preuve.preuve.borrow().ecartee.as_ref(), Some(&note), "le premier écart reste");
+    let _ = std::fs::remove_dir_all(&e.base);
+    // Sans sauvegarde, ou sauvegarde recopiée : rien
+    for (avec, reprise) in [(false, false), (true, true)] {
+        let e = EssaiPrise::nouveau("prise-sans-indicateur");
+        e.ancienne();
+        if avec {
+            std::fs::write(e.racine.join(F), b"{}").unwrap();
+        }
+        assert!(e.prendre(reprise, &|| {}).0.is_ok());
+        assert_eq!(e.preuve.preuve.borrow().ecartee, None);
+        let _ = std::fs::remove_dir_all(&e.base);
+    }
+    // Reprise qui laisse la sauvegarde (plusieurs liens physiques) : indicateur
+    let e = EssaiPrise::nouveau("prise-sauvegarde-laissee");
+    e.ancienne();
+    std::fs::write(e.racine.join(F), b"{}").unwrap();
+    std::fs::hard_link(e.racine.join(F), e.base.join("ailleurs.json")).unwrap();
+    assert!(e.prendre(true, &|| {}).0.is_ok());
+    assert!(e.preuve.preuve.borrow().ecartee.is_some());
+    let _ = std::fs::remove_dir_all(&e.base);
+    // Écart refusé (fichier tenu) puis même racine gardée : l'indicateur tombe ; arrêt entre les deux renommages : il reste
+    use std::os::windows::fs::OpenOptionsExt;
+    let e = EssaiPrise::nouveau("prise-indicateur-annule");
+    e.ancienne();
+    std::fs::write(e.racine.join(F), b"{}").unwrap();
+    {
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0x7).open(e.racine.join(F)).unwrap();
+        assert!(e.prendre(false, &|| {}).0.is_err());
+        assert!(e.preuve.preuve.borrow().ecartee.is_some(), "témoin : noté avant l'écart");
+    }
+    let id = e.identite();
+    e.preuve.preuve.borrow_mut().identite = id;
+    e.preuve.preuve.borrow_mut().enregistree = true;
+    assert_eq!(e.prendre(false, &|| {}).0.ok(), id, "racine gardée");
+    assert_eq!(e.preuve.preuve.borrow().ecartee, None, "écart jamais fait");
+    let _ = std::fs::remove_dir_all(&e.base);
+    let e = EssaiPrise::nouveau("prise-indicateur-coupure");
+    e.ancienne();
+    std::fs::write(e.racine.join(F), b"{}").unwrap();
+    let racine = e.racine.clone();
+    assert!(e.prendre(false, &|| std::fs::create_dir(&racine).unwrap()).0.is_err());
+    std::fs::remove_dir(&e.racine).unwrap();
+    *e.prete.lock().unwrap() = None; // autre processus
+    assert!(e.prendre(false, &|| {}).0.is_ok());
+    assert!(e.preuve.preuve.borrow().ecartee.is_some());
+    let _ = std::fs::remove_dir_all(&e.base);
+    // Lecture stricte : toute valeur présente est un indicateur
+    let x = Ecartee { nom: note.nom.clone(), id: Some(autre) };
+    assert_eq!(lire_ecartee(&format!("{}|{}", x.nom, autre.texte())), x);
+    for t in ["", "x", &format!(r"..\a|{}", autre.texte()), &x.nom] {
+        assert!(lire_ecartee(t).id.is_none(), "{t}");
+    }
+    torturer_texte(&format!("{}|{}", x.nom, autre.texte()), &mut |t| { let _ = lire_ecartee(t); });
+    let a = Some((x.nom.clone(), autre));
+    assert_eq!(ecartee_a_noter(&None, true, &a), Some(x.clone()));
+    assert_eq!(ecartee_a_noter(&None, false, &a), None);
+    assert_eq!(ecartee_a_noter(&None, true, &None), None);
+    assert_eq!(ecartee_a_noter(&Some(x.clone()), false, &None), Some(x));
+    assert_eq!(Preuve::default().ecartee, None);
+    // Baseline : refus qui nomme le dossier et la commande d'administrateur ; indicateur illisible : refus
+    use crate::baseline::refus_racine_ecartee;
+    assert_eq!(refus_racine_ecartee(Ok(None)), Ok(()));
+    let m = refus_racine_ecartee(Ok(Some(note.nom.clone()))).unwrap_err();
+    assert!(m.contains(&note.nom) && m.contains("Rien n'a été modifié") && m.contains(r"reg delete HKLM\SOFTWARE\deR4Tizer /v RacineEcartee /f"), "{m}");
+    assert!(refus_racine_ecartee(Err("droits".into())).is_err());
+    // Le compte rendu de désinstallation nomme le dossier
+    assert!(crate::baseline::compte_rendu_desinstallation(&m).contains(&note.nom));
+    // La désinstallation ne retire pas l'indicateur
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let v = &p[p.find("pub fn vider_racine()").unwrap()..];
+    assert!(v[..v.find("\n}\n").unwrap()].contains("ecartee: preuve.ecartee.clone()"));
+}
+
+/// Dossiers écartés restés à côté de la racine : nommés, nombre exact, liste bornée ; sinon rien
+#[test]
+fn donnees_texte_des_dossiers_ecartes() {
+    use crate::protection::texte_ecartes;
+    let d = dossier_test("texte-ecartes");
+    let racine = d.join("deR4Tizer");
+    std::fs::create_dir(&racine).unwrap();
+    assert_eq!(texte_ecartes(&racine), "");
+    for i in 0..12 {
+        std::fs::create_dir(d.join(format!("deR4Tizer.ecarte-{i:02}"))).unwrap();
+    }
+    let t = texte_ecartes(&racine);
+    assert!(t.contains("12 ancien(s)") && t.contains("deR4Tizer.ecarte-00") && !t.contains("deR4Tizer.ecarte-11"), "{t}");
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// Désinstallation : le compte rendu de l'annulation ne dit la sauvegarde supprimée que si elle l'est, et le refus de vider

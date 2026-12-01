@@ -381,7 +381,7 @@ fn main() {
             }
             Ok((texte, false)) => println!("{texte}"),
             Err(e) => {
-                let texte = format!("deR4Tizer : suppression des données incomplète ({e})");
+                let texte = format!("deR4Tizer : suppression des données incomplète ({e}){}", protection::texte_ecartes(commun::dossier()));
                 println!("{texte}");
                 natif::compte_rendu_systeme("deR4Tizer-desinstallation", &texte);
             }

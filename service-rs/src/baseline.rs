@@ -889,7 +889,23 @@ fn lire_sauvegarde() -> Result<Sauvegarde, String> {
         Ok(_) => true,
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     };
+    if !existe {
+        refus_racine_ecartee(crate::protection::racine_ecartee())?;
+    }
     decider_sauvegarde(existe, commun::lire("baseline-sauvegarde.json"))
+}
+
+/// Décision pure : sauvegarde absente alors que la racine qui l'avait a été écartée sans reprise (indicateur en HKLM), ou
+/// indicateur illisible : refusé. Vide, elle ferait noter les réglages posés par deR4Tizer comme ceux d'origine, et
+/// l'annulation dirait qu'il n'y a rien à annuler. L'ancienne sauvegarde n'est jamais relue
+pub fn refus_racine_ecartee(ecartee: Result<Option<String>, String>) -> Result<(), String> {
+    match ecartee {
+        Ok(None) => Ok(()),
+        Ok(Some(nom)) => Err(format!("sauvegarde du retour arrière non reprise : le dossier de données qui la contenait a été écarté ({nom}, à côté du dossier \
+            de données) et n'est jamais relu. Rien n'a été modifié ; les réglages de la baseline encore en place sont à remettre à la main, puis, en \
+            administrateur : reg delete HKLM\\SOFTWARE\\deR4Tizer /v RacineEcartee /f")),
+        Err(e) => Err(format!("sauvegarde du retour arrière absente, sans pouvoir dire si elle a été écartée ({e}) : rien n'a été modifié.")),
+    }
 }
 
 /// Décision pure de lire_sauvegarde
@@ -1742,8 +1758,9 @@ pub fn forcer_tailles() {
 /// est écrit pour l'interface (« gardée dans la sauvegarde, à réessayer ») : ce qui n'est plus vrai est dit en tête
 pub fn compte_rendu_desinstallation(message: &str) -> String {
     format!("deR4Tizer : désinstallation : retour aux réglages d'origine non fait ou incomplet. La sauvegarde dont parle le détail est \
-        supprimée ensuite avec les données, sauf avec GARDER_DONNEES=1 : un nouvel essai n'est alors plus possible et les réglages \
-        restants sont à remettre à la main. Détail : {}", commun::borner_texte(&commun::masquer_secrets(&commun::ligne_de_journal(message)), 4000))
+        supprimée ensuite avec les données, sauf avec GARDER_DONNEES=1 ou si cette suppression est refusée ou incomplète (compte rendu \
+        suivant) ; supprimée, un nouvel essai n'est plus possible et les réglages restants sont à remettre à la main. Une sauvegarde \
+        restée dans un dossier deR4Tizer.ecarte-* n'est ni supprimée ni relue. Détail : {}", commun::borner_texte(&commun::masquer_secrets(&commun::ligne_de_journal(message)), 4000))
 }
 
 /// Rend aussi vrai si aucun audit.csv écrit par deR4Tizer n'est resté en place (réécrit faute de retrait : faux)
