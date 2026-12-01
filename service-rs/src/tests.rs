@@ -3996,6 +3996,97 @@ fn d3_suivi_des_incidents_ecrit_meme_si_les_alertes_sont_retenues() {
     assert!(!e.contains("return") && !e.contains("if "), "{e}");
 }
 
+/// suivi-incidents.json (décision du 2026-11-30), même règle qu'alertes.json : illisible (verrou, erreur) n'est jamais pris
+/// pour absent, le fichier n'est pas réécrit et sera relu ; absent, refusé, mal formé, partiel, trop grand : comme avant
+#[test]
+fn d3_suivi_illisible_jamais_pris_pour_absent() {
+    use crate::commun::{lire_controle_avec, Lecture};
+    use crate::incidents::{lire_suivi_de, TAILLE_MAX_SUIVI};
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = dossier_test("d3-suivi");
+    let f = d.join("suivi-incidents.json");
+    let origine = br#"[{"Id":"a"},{"Id":"b"}]"#;
+    std::fs::write(&f, origine).unwrap();
+    let lire = || lire_controle_avec(&f, false, false, false, TAILLE_MAX_SUIVI, &|_| true);
+    {
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        assert_eq!(lire_suivi_de(&f, lire()), None, "tenu : à relire, rien n'est conclu");
+    }
+    // Présence impossible à établir (nom refusé par Windows) : pas une absence
+    assert_eq!(lire_suivi_de(&d.join("su\0ivi.json"), Lecture::Erreur("nom".into())), None, "illisible pris pour absent");
+    let (s, permise) = lire_suivi_de(&f, lire()).expect("relâché : relu");
+    assert!(s.len() == 2 && permise);
+    assert_eq!(std::fs::read(&f).unwrap(), origine);
+    // Témoins
+    assert_eq!(lire_suivi_de(&f, Lecture::Refusee("propriétaire")), Some((Vec::new(), false)), "refusé : jamais réécrit");
+    assert_eq!(lire_suivi_de(&f, Lecture::Octets(b"{".to_vec())), Some((Vec::new(), false)), "mal formé : jamais réécrit");
+    assert_eq!(lire_suivi_de(&f, Lecture::Octets(b"\xff".to_vec())), Some((Vec::new(), false)), "pas en UTF-8 : jamais réécrit");
+    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "rien de déplacé");
+    // Décidé par la lecture seule, pas par une seconde question au disque
+    assert_eq!(lire_suivi_de(&f, Lecture::Absent), Some((Vec::new(), true)), "absent : vide, écriture permise");
+    let (s, permise) = lire_suivi_de(&f, Lecture::Octets(br#"[{"Id":"a"},{"Id":5}]"#.to_vec())).unwrap();
+    assert!(s.len() == 1 && permise && std::fs::read_dir(&d).unwrap().count() == 2, "partiel : copie gardée");
+    assert_eq!(lire_suivi_de(&f, Lecture::TropGrand), Some((Vec::new(), true)), "trop grand : mis de côté");
+    assert!(!f.exists() && std::fs::read_dir(&d).unwrap().count() == 2);
+    let _ = std::fs::remove_dir_all(&d);
+    // Mise de côté par la garde de la racine, comme pour les alertes (S-06)
+    let i = include_str!("incidents.rs").replace("\r\n", "\n");
+    let c = &i[i.find("fn mettre_de_cote(").unwrap()..];
+    let c = &c[..c.find("\n}\n").unwrap()];
+    assert!(c.find("commun::garde_racine(f).is_err()").expect("garde absente") < c.find("std::fs::rename(f, &cote)").unwrap());
+}
+
+/// Suivi relu après coup : les incidents du fichier d'abord, ceux ouverts en mémoire ensuite, sans doublon ni perte d'un
+/// incident non clos du fichier ; plafond tenu, ce qui n'y tient pas est compté (SAN-012)
+#[test]
+fn d3_suivi_relu_fusionne() {
+    use crate::incidents::{fusionner_suivi, EtatIncident, IncidentSuivi, MAX_INCIDENTS};
+    let inc = |id: &str, etat| IncidentSuivi { id: id.into(), etat, ..Default::default() };
+    let (o, c) = (EtatIncident::Ouvert, EtatIncident::Clos);
+    let ids = |s: &[IncidentSuivi]| s.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+    let (s, perdus) = fusionner_suivi(vec![inc("a", c), inc("b", o)], vec![inc("b", c), inc("n", o)]);
+    assert_eq!((ids(&s), perdus), (vec!["a".to_string(), "b".into(), "n".into()], 0));
+    assert_eq!(s[1].etat, o, "l'état enregistré l'emporte");
+    assert_eq!(fusionner_suivi(Vec::new(), vec![inc("n", o)]).0.len(), 1);
+    // Plein d'incidents non clos : ceux du fichier restent, les nouveaux sont comptés
+    let pleins: Vec<_> = (0..MAX_INCIDENTS).map(|i| inc(&format!("v{i}"), o)).collect();
+    let (s, perdus) = fusionner_suivi(pleins.clone(), vec![inc("n", o), inc("m", o)]);
+    assert_eq!((s.len(), perdus, ids(&s)), (MAX_INCIDENTS, 2, ids(&pleins)));
+    // Plein avec des clos : les plus anciens clos partent
+    let mut avec_clos = pleins;
+    avec_clos[3].etat = c;
+    let (s, perdus) = fusionner_suivi(avec_clos, vec![inc("n", o), inc("m", o)]);
+    assert_eq!((s.len(), perdus), (MAX_INCIDENTS, 1));
+    assert!(ids(&s).contains(&"n".to_string()) && !ids(&s).contains(&"v3".to_string()));
+}
+
+/// Suivi pas lu : aucune chronologie n'est effacée par le ménage (avant, toutes l'étaient : la liste des incidents suivis
+/// était vide). Câblage du moniteur : relu avant toute écriture, à la commande `incident` et à l'arrêt, une seule lecture
+#[test]
+fn d3_suivi_non_lu_chronologies_gardees_et_relu() {
+    use crate::incidents::chronologie_a_effacer;
+    let ids: std::collections::HashSet<String> = ["a".to_string()].into();
+    assert!(chronologie_a_effacer("b.json", &ids, true), "témoin : incident purgé");
+    assert!(!chronologie_a_effacer("a.json", &ids, true) && !chronologie_a_effacer("b.txt", &ids, true) && !chronologie_a_effacer("..x.json", &ids, true));
+    assert!(!chronologie_a_effacer("b.json", &ids, false) && !chronologie_a_effacer("b.json", &Default::default(), false), "suivi pas chargé : rien n'est effacé");
+    let m = include_str!("moniteur.rs").replace("\r\n", "\n");
+    let corps = |debut: &str| {
+        let c = &m[m.find(debut).unwrap_or_else(|| panic!("{debut}"))..];
+        c[..c.find("\n    }\n").unwrap()].to_string()
+    };
+    let e = corps("    fn ecrire_suivi(&mut self) {");
+    assert!(e.find("self.reprendre_suivi();").expect("relecture absente") < e.find("if self.suivi_modifie && self.suivi_ecriture_permise {").unwrap());
+    let r = corps("    fn reprendre_suivi(&mut self) {");
+    assert!(r.contains("if !self.suivi_a_relire {\n            return;") && r.contains("crate::incidents::fusionner_suivi(") && r.contains("self.non_suivies += "));
+    let c = &m[m.find("            \"incident\" => {").unwrap()..];
+    assert!(c.find("self.reprendre_suivi();").unwrap() < c.find("if !self.suivi_ecriture_permise {").unwrap());
+    assert!(corps("    pub fn arreter(&mut self) {").contains("self.ecrire_suivi();"));
+    assert!(m.contains("calculer_chronologies(&a_faire, &ids, charge, &mut calcules)") && m.contains("g.suivi_ecriture_permise"));
+    // Lecture réessayée au démarrage, et une seule fois sous le verrou du moniteur
+    let i = include_str!("incidents.rs").replace("\r\n", "\n");
+    assert!(i.contains("commun::lecture_suivie(FICHIER_SUIVI, TAILLE_MAX_SUIVI, true)") && i.contains("commun::lecture_suivie(FICHIER_SUIVI, TAILLE_MAX_SUIVI, false)"));
+}
+
 /// Comptes d'essai de lecteurs.json (D-8)
 fn lecteur_test(n: u32) -> crate::protection::Lecteur {
     crate::protection::Lecteur { sid: format!("S-1-5-21-1-2-3-{n}"), nom: format!("compte{n}") }

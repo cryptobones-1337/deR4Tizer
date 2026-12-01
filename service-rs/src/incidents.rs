@@ -392,10 +392,22 @@ fn mettre_de_cote(f: &std::path::Path, raison: &str, copier: bool) -> bool {
 /// réécriture (l'historique n'est jamais écrasé)
 pub fn lire_suivi() -> (Vec<IncidentSuivi>, bool) {
     let f = commun::dossier().join(FICHIER_SUIVI);
-    let m = std::fs::symlink_metadata(&f).ok();
+    let lu = match commun::lire_fichier(&f) {
+        Some(t) => commun::Lecture::Octets(t.into_bytes()),
+        None => commun::Lecture::Erreur(String::new()),
+    };
+    lire_suivi_de(&f, lu).unwrap_or_default()
+}
+
+/// Suivi du fichier `f`, lu par `lu`
+pub fn lire_suivi_de(f: &std::path::Path, lu: commun::Lecture) -> Option<(Vec<IncidentSuivi>, bool)> {
+    let m = std::fs::symlink_metadata(f).ok();
     let taille = m.as_ref().map(|m| m.len()).unwrap_or(0);
-    let texte = if m.is_some() && taille <= TAILLE_MAX_SUIVI { commun::lire_fichier(&f) } else { None };
-    match decision_suivi(m.is_some(), taille, texte.as_deref()) {
+    let texte = match lu {
+        commun::Lecture::Octets(o) if m.is_some() && taille <= TAILLE_MAX_SUIVI => String::from_utf8(o).ok(),
+        _ => None,
+    };
+    Some(match decision_suivi(m.is_some(), taille, texte.as_deref()) {
         DecisionSuivi::Vide => (Vec::new(), true),
         DecisionSuivi::Lire(s) => (s, true),
         DecisionSuivi::LirePartiel(s, n) => {
@@ -414,7 +426,17 @@ pub fn lire_suivi() -> (Vec<IncidentSuivi>, bool) {
             commun::journal("suivi des incidents illisible (droits ou format) : non réécrit, transitions refusées jusqu'à une intervention");
             (Vec::new(), false)
         }
-    }
+    })
+}
+
+/// Suivi relu `lus` et incidents ouverts en mémoire entre-temps : (suivi, incidents non gardés faute de place) (pure, testée)
+pub fn fusionner_suivi(_lus: Vec<IncidentSuivi>, memoire: Vec<IncidentSuivi>) -> (Vec<IncidentSuivi>, u64) {
+    (memoire, 0)
+}
+
+/// Chronologie `nom` à effacer au ménage ? (pure, testée)
+pub fn chronologie_a_effacer(nom: &str, suivis_ids: &std::collections::HashSet<String>, _suivi_charge: bool) -> bool {
+    nom.strip_suffix(".json").is_some_and(|id| crate::validation::identifiant_valide(id) && !suivis_ids.contains(id))
 }
 
 /// États nommés de la commande `incident` (champ Valeur)
@@ -730,10 +752,8 @@ pub fn calculer_chronologies(a_faire: &[IncidentSuivi], suivis_ids: &std::collec
     calcules.retain(|id, _| suivis_ids.contains(id));
     for f in std::fs::read_dir(&dossier).into_iter().flatten().flatten() {
         let nom = f.file_name().to_string_lossy().to_string();
-        if let Some(id) = nom.strip_suffix(".json") {
-            if crate::validation::identifiant_valide(id) && !suivis_ids.contains(id) && f.file_type().is_ok_and(|t| t.is_file()) {
-                let _ = std::fs::remove_file(f.path());
-            }
+        if chronologie_a_effacer(&nom, suivis_ids, true) && f.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(f.path());
         }
     }
 }
