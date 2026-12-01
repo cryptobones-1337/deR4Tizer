@@ -184,7 +184,7 @@ experimental modules.
   not counted (PR 3.3b: it followed the state of the log at startup and could trigger wrongly); a switched-off DNS log
   is re-enabled, or, if it cannot be, recorded as unavailable (PR 3.3c, D4), and the clue drops 90 s later; without a command
   line (WMI), the corresponding clue is missing.
-- **Line breaks** (PR #@@PR@@, unit tests added, not run yet): the clue `ligne-commande` follows the patterns of PRC-002 to
+- **Line breaks** (PR #353, unit tests green in a VM): the clue `ligne-commande` follows the patterns of PRC-002 to
   PRC-005, so a command on several lines that was not suspicious can now give it (3 points) and change the behaviour code:
   an exception set on the old fingerprint of that connection no longer applies. Details and limits: PRC-002.
 - **Command line read** (finding T-2 of 2026-11-23, fixed, tested in the lab, to be tried in a VM): the one from the process
@@ -476,7 +476,7 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   not expand the short name). The file name is used here to detect, never to trust. The line of a parent (cmd) is read as before: a line that names
   the interpreter still raises its own alert in addition to that of the child, and both still count in the chain
   (CHA-001 unchanged).
-- **Fixed false negative, line breaks** (PR #@@PR@@, unit tests added, not run yet, not tried in a VM): a line feed in the
+- **Fixed false negative, line breaks** (PR #353, unit tests green in a VM, not tried on a real event): a line feed in the
   command line, between the interpreter and the pattern or inside the pattern (`iex (<line feed> irm …)`), hid the pattern,
   because `.` stops there; a carriage return alone and the other blanks did not. When the line is that of PowerShell
   (image of the process, original name given by Sysmon, or first word of the line), the interpreter may now be any number
@@ -530,7 +530,7 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   on a DLL dropped in `Temp` or `ProgramData`. False positives measured in a VM (`mesure` scenario, 22 min of synthetic activity: programs launched, files written, local
   connections): none, a figure that underestimates them: the VM has no Sysmon (command lines of short-lived processes lost by WMI),
   and the activity launches no interpreter, no LOLBin tool and no Office.
-- **Line breaks** (PR #@@PR@@, unit tests added, not run yet): certutil `-f … http` and comsvcs are read across line breaks on
+- **Line breaks** (PR #353, unit tests green in a VM): certutil `-f … http` and comsvcs are read across line breaks on
   the line of certutil or rundll32 itself; a command at the head of an interpreter still stops at the line break.
 - **Tests**: `prc_003_positif` (`certutil -urlcache … http`, `mshta vbscript:`), `prc_003_negatif` (`certutil -store`,
   `rundll32 shell32.dll,Control_RunDLL`, msiexec of a local package or one on a share, regsvr32 of an installed DLL,
@@ -562,7 +562,7 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
 - **Expected false positives**: web developers, automated test tools. False positives measured in a VM (`mesure` scenario, 22 min of synthetic activity: programs launched, files written, local
   connections): none, a figure that underestimates them: the VM has no Sysmon (command lines of short-lived processes lost by WMI),
   and the activity launches no interpreter, no LOLBin tool and no Office.
-- **Line breaks** (PR #@@PR@@, unit tests added, not run yet): read across line breaks when the image of the process (or the
+- **Line breaks** (PR #353, unit tests green in a VM): read across line breaks when the image of the process (or the
   first word, for an autostart entry) is one of these browsers. Known false negative, unchanged: a browser launched with
   a first word that does not name its program (chosen by the caller of CreateProcess) is not seen, on one line or several.
 - **Tests**: `prc_004_positif` (Chrome with `--remote-debugging-port`), `prc_004_negatif` (WebView2 in debugging mode;
@@ -626,7 +626,7 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
 - **Fixed false negative** (finding D-16, unit tests green in CI, PR #340, to be tried in a VM): `gcim Win32_ShadowCopy | rcim`,
   `gwmi Win32_ShadowCopy | rwmi`, `… | % Delete`, `… | ForEach-Object -MemberName Delete`, and a line break between the
   class and the deletion (aliases not checked on a machine).
-- **Fixed false negative, line breaks** (PR #@@PR@@, unit tests added, not run yet): `vssadmin resize` on its own line, and
+- **Fixed false negative, line breaks** (PR #353, unit tests green in a VM): `vssadmin resize` on its own line, and
   text passed to diskshadow on several lines by PowerShell or pwsh (string or here-string); never for cmd, where an `echo
   delete shadows` followed on another line by a diskshadow would have raised a Critical alert; a line that starts with `#`
   is not read as such a text. The WMI and CIM forms already crossed line breaks (D-16). Test:

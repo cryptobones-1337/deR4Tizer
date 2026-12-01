@@ -2,14 +2,6 @@
 
 ## Unreleased
 
-- Process rules: some line breaks in a command line no longer hide a pattern. PRC-002 is read across lines when the line is
-  that of PowerShell (at most three line breaks in the middle of a pattern); PRC-004 for its browsers; PRC-003 and PRC-005
-  for certutil, rundll32 (comsvcs) and vssadmin on their own line, and for a text passed to diskshadow by PowerShell (not
-  cmd). More multi-line PowerShell scripts alert; the fingerprint of such a line, and of a connection of that PowerShell
-  (RES-002 gains the clue `ligne-commande`), can change: an exception or a learned behaviour set on the old one no longer
-  applies (cautious direction). Still hidden, among others: base64 cut by a line break, a pattern written on more than four
-  lines, PowerShell only named in the line of another program. Unit tests added, not run yet; not tried in a VM.
-  (#@@PR@@)
 - Process rules: a Sysmon that does not record process creations no longer silences them. Up to v4.4, as soon as the log
   of Sysmon was readable, the audit (4688) and WMI were not listened to, and the Health page said Sysmon active: 0
   detections out of 5 in a VM. All three are now listened to, duplicates merged (5 out of 5, unsigned build); a Critical
@@ -18,6 +10,15 @@
   and Sysmon is shown as the source only if it delivers creations. Guide and minimal configuration in the README.
   Remaining: if the audit of process creations (4688) is off and Sysmon delivers no event 1, only WMI remains: short-lived programs are missed; the source shown becomes WMI after 10 minutes at most (read in the code, not tried), but the collection Sysmon stays "Active" and the rules are not published as degraded; cost not measured under load; Sysmon stopped not measured.
   (#348)
+- Process rules: some line breaks in a command line no longer hide a pattern. PRC-002 is read across lines when the line is
+  that of PowerShell (at most three line breaks in the middle of a pattern); PRC-004 for its browsers; PRC-003 and PRC-005
+  for certutil, rundll32 (comsvcs) and vssadmin on their own line, and for a text passed to diskshadow by PowerShell (not
+  cmd). More multi-line PowerShell scripts alert; the fingerprint of such a line, and of a connection of that PowerShell
+  (RES-002 gains the clue `ligne-commande`), can change: an exception or a learned behaviour set on the old one no longer
+  applies (cautious direction). Still hidden, among others: base64 cut by a line break, a pattern written on more than four
+  lines, PowerShell only named in the line of another program. Unit tests green in a VM (red without the fix); rules not tried on a
+  real event.
+  (#353)
 - Security baseline: the "logging" profile no longer creates `audit.csv`; its audit settings are made with `auditpol`,
   so a new installation no longer sets six default audit subcategories of Windows to 0, and the uninstall gives back
   every audit setting (except one set since by a third party, kept) and the effective size of the Security log, read
@@ -57,7 +58,7 @@
   (D-12); PRC-005 sees common forms of the deletion of shadow copies through `rcim`, `rwmi`, `% Delete`,
   `-MemberName Delete` and line breaks (D-16). One more possible false positive at the Critical level: a multi-line
   script that reads the shadow copies and deletes something else further down. For PRC-002 a line break still hid
-  the pattern (partly fixed by #@@PR@@). Unit tests only, not yet tried in a VM on a real event. (#340)
+  the pattern (partly fixed by #353). Unit tests only, not yet tried in a VM on a real event. (#340)
 - Correlation: COR-R5 and COR-R10 read the original text of a service installation, not its masked copy, which could
   make them miss it; the original text is kept in memory only,
   never written nor published; the service name itself, shown as before, is not masked. (#338)
