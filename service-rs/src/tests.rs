@@ -10176,6 +10176,54 @@ fn relance_definition_hors_du_dossier_d_installation() {
 }
 
 #[test]
+fn relance_fichier_de_definition_neuf_et_retire() {
+    use crate::relance::{avec_definition, fichier_definition};
+    assert!(cfg!(target_pointer_width = "64"), "service en 64 bits : System32 n'est pas redirigé");
+    let f = fichier_definition();
+    let systeme = std::path::PathBuf::from(crate::natif::dossier_systeme());
+    assert_eq!(f.parent().unwrap(), systeme.join("config").join("systemprofile"));
+
+    let d = std::env::temp_dir().join(format!("der4tizer-relance-definition-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let utilisateur = crate::natif::lire_securite(&d).unwrap().proprietaire;
+    let sddl = format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{utilisateur})");
+    let f = d.join("definition.xml");
+    let canari = d.join("canari.txt");
+    let reste = || std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n != "canari.txt").collect::<Vec<_>>();
+    std::fs::write(&canari, b"canari").unwrap();
+    let lire = |p: &std::path::Path| {
+        assert_eq!(std::fs::read(p).unwrap(), b"neuf");
+        assert!(crate::natif::lire_securite(p).unwrap().protege, "droits posés dès la création");
+        Ok(())
+    };
+    // Cas simple, puis nom déjà pris par un lien dur vers un autre fichier : le lien est retiré, sa cible reste intacte
+    avec_definition(&f, b"neuf", &sddl, lire).unwrap();
+    std::fs::hard_link(&canari, &f).unwrap();
+    avec_definition(&f, b"neuf", &sddl, lire).unwrap();
+    // Idem pour le nom temporaire, et pour un lien symbolique si le compte du test peut en créer
+    std::fs::hard_link(&canari, f.with_extension(format!("tmp-{}", std::process::id()))).unwrap();
+    avec_definition(&f, b"neuf", &sddl, lire).unwrap();
+    if std::os::windows::fs::symlink_file(&canari, &f).is_ok() {
+        avec_definition(&f, b"neuf", &sddl, lire).unwrap();
+    }
+    // Reste d'un arrêt brutal
+    std::fs::write(&f, b"reste").unwrap();
+    avec_definition(&f, b"neuf", &sddl, lire).unwrap();
+    assert!(reste().is_empty(), "{:?}", reste());
+    // Retiré aussi en cas d'échec, l'erreur est rendue
+    assert_eq!(avec_definition(&f, b"neuf", &sddl, |_| Err("schtasks".into())), Err("schtasks".to_string()));
+    assert!(reste().is_empty(), "{:?}", reste());
+    // Un dossier de ce nom : refus, rien n'est lancé ni effacé
+    std::fs::create_dir(&f).unwrap();
+    std::fs::write(f.join("dedans"), b"x").unwrap();
+    assert!(avec_definition(&f, b"neuf", &sddl, |_| panic!("lancé")).is_err());
+    assert!(f.join("dedans").exists());
+    assert_eq!(std::fs::read(&canari).unwrap(), b"canari", "cible d'un lien jamais modifiée");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn relance_droits_sans_ecriture_de_tiers() {
     use crate::natif::{Ace, Securite};
     use crate::protection::{sans_ecriture_de_tiers as d, SID_ADMINISTRATEURS, SID_SYSTEME};
