@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Uninstall: when the cancelling of the security baseline fails, or leaves in place the `audit.csv` that deR4Tizer wrote, a report in
-  `C:\Windows\Temp` and an event in the Application log say it, with the fact that the rollback backup is deleted
+- Uninstall: when the cancelling of the security baseline fails, or leaves in place the `audit.csv` that deR4Tizer
+  wrote, a report in `C:\Windows\Temp` and an event in the Application log say it, with the fact that the rollback backup is deleted
   afterwards (unless `GARDER_DONNEES=1`). Up to v4.4 `msiexec` ended in success and nothing was said. The settings are
   not given back by this change. Tried once in a VM with an unsigned build (file held: report and event;
   complete cancelling: neither); the case where `audit.csv` cannot be removed but can be rewritten was not
