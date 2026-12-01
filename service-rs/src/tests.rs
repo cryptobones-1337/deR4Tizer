@@ -11870,6 +11870,156 @@ fn relance_relue_conforme() {
     assert!(!c(&x.replace("<GroupId>S-1-5-32-545</GroupId>", "<GroupId>S-1-5-32-545</GroupId><UserId>x</UserId>"), i), "un compte");
 }
 
+/// La définition relue est lue par éléments, sans dépendre de la mise en forme rendue par schtasks (D-4, suite) : une seule
+/// action, rien d'étranger à ce que `definition_tache` pose
+#[test]
+fn relance_relue_une_seule_action() {
+    use crate::relance::{definition_conforme as c, definition_tache};
+    let i = r"C:\Program Files\deR4Tizer & co\deR4Tizer.exe";
+    let x = definition_tache(i);
+    let avec = |avant: &str, ajout: &str| {
+        assert_eq!(x.matches(avant).count(), 1, "repère unique : {avant}");
+        x.replace(avant, &format!("{ajout}{avant}"))
+    };
+    for ajout in [
+        "<Exec><Command>C:\\autre.exe</Command></Exec>",
+        "<Exec>\r\n <Command >C:\\autre.exe</Command></Exec>",
+        "<t:Exec xmlns:t=\"x\"><t:Command>C:\\autre.exe</t:Command></t:Exec>",
+        "<ComHandler><ClassId>{0}</ClassId></ComHandler>",
+        "<SendEmail/>",
+        "<ShowMessage><Body>x</Body></ShowMessage>",
+    ] {
+        assert!(!c(&avec("</Actions>", ajout), i), "action étrangère acceptée : {ajout}");
+    }
+    for ajout in ["<BootTrigger/>", "<RegistrationTrigger><Enabled>true</Enabled></RegistrationTrigger>", "<EventTrigger/>", "<IdleTrigger/>",
+        "<CalendarTrigger/>", "<SessionStateChangeTrigger/>", "<LogonTrigger/>", "<TimeTrigger/>"] {
+        assert!(!c(&avec("</Triggers>", ajout), i), "déclencheur étranger accepté : {ajout}");
+    }
+    assert!(!c(&avec("<Actions ", "<Data><z/></Data>"), i), "données libres");
+    assert!(!c(&avec("</Principals>", "<Principal id=\"b\"><GroupId>S-1-5-32-544</GroupId></Principal>"), i), "second compte");
+    // Textes attendus présents ailleurs que dans leur élément : commentaire, CDATA, jamais comptés
+    let action = "<Command>C:\\Program Files\\deR4Tizer &amp; co\\deR4Tizer.exe</Command>";
+    assert_eq!(x.matches(action).count(), 1);
+    for (d, f) in [("<!--", "-->"), ("<![CDATA[", "]]>")] {
+        assert!(!c(&x.replace(action, &format!("{d}{action}{f}<Command>C:\\autre.exe</Command>")), i), "texte attendu dans {d}");
+        assert!(!c(&x.replace("</Task>", &format!("{d}</Task>")), i), "{d} jamais fermé");
+    }
+    // Mise en forme différente : toujours conforme
+    assert!(c(&x, i));
+    assert!(c(&x.replace("\n", "\r\n"), i));
+    assert!(c(&format!("<!-- \\deR4Tizer -->{x}"), i), "commentaire sans effet");
+    assert!(c(&x.replace("<Enabled>true</Enabled>", ""), i), "valeurs par défaut omises");
+}
+
+/// Sortie de `schtasks /Query /XML` relevée en VM le 2026-12-01 (Windows 26300.9974), blancs refaits : ordre changé,
+/// `<RunLevel>` et `<Enabled>` omis, réglages ajoutés
+#[test]
+fn relance_relue_sortie_reelle_de_schtasks() {
+    let x = r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <SecurityDescriptor>D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;AU)</SecurityDescriptor>
+    <Author>deR4Tizer</Author>
+    <Description>Relance l'interface de deR4Tizer si elle ne tourne plus dans la session.</Description>
+    <URI>\deR4Tizer Relance interface</URI>
+  </RegistrationInfo>
+  <Principals>
+    <Principal id="Utilisateurs">
+      <GroupId>S-1-5-32-545</GroupId>
+    </Principal>
+  </Principals>
+  <Settings>
+    <AllowStartOnDemand>false</AllowStartOnDemand>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>
+    <IdleSettings>
+      <StopOnIdleEnd>true</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>
+  </Settings>
+  <Triggers>
+    <LogonTrigger />
+    <TimeTrigger>
+      <StartBoundary>2026-01-01T00:00:00</StartBoundary>
+      <Repetition>
+        <Interval>PT5M</Interval>
+      </Repetition>
+    </TimeTrigger>
+  </Triggers>
+  <Actions Context="Utilisateurs">
+    <Exec>
+      <Command>C:\Program Files\deR4Tizer\deR4Tizer.exe</Command>
+      <Arguments>--cache --relance</Arguments>
+    </Exec>
+  </Actions>
+</Task>"#;
+    let c = |x: &str| crate::relance::definition_conforme(x, r"C:\Program Files\deR4Tizer\deR4Tizer.exe");
+    assert!(c(x));
+    assert!(!c(&x.replace("</Actions>", "<Exec><Command>C:\\autre.exe</Command></Exec></Actions>")), "témoin négatif");
+}
+
+/// La définition ne passe plus par le dossier d'installation (D-4, suite) ; test de structure, `poser` exige SYSTEM
+#[test]
+fn relance_definition_hors_du_dossier_d_installation() {
+    let s = include_str!("relance.rs").replace("\r\n", "\n");
+    let debut = s.find("pub fn poser()").expect("poser");
+    let corps = &s[debut..debut + s[debut..].find("\n}\n").expect("fin de poser")];
+    assert!(!corps.contains("relance-tache.xml"), "définition encore écrite dans le dossier d'installation");
+    assert!(!corps.contains("ecrire_fichier("), "écriture sans descripteur");
+    assert!(corps.contains("avec_definition(&fichier_definition(),"), "fichier neuf, droits dès la création, retiré dans tous les cas");
+}
+
+#[test]
+fn relance_fichier_de_definition_neuf_et_retire() {
+    use crate::relance::{avec_definition, fichier_definition};
+    assert!(cfg!(target_pointer_width = "64"), "service en 64 bits : System32 n'est pas redirigé");
+    let f = fichier_definition();
+    let systeme = std::path::PathBuf::from(crate::natif::dossier_systeme());
+    assert_eq!(f.parent().unwrap(), systeme.join("config").join("systemprofile"));
+
+    let d = std::env::temp_dir().join(format!("der4tizer-relance-definition-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let utilisateur = crate::natif::lire_securite(&d).unwrap().proprietaire;
+    let sddl = format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{utilisateur})");
+    let f = d.join("definition.xml");
+    let canari = d.join("canari.txt");
+    let reste = || std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n != "canari.txt").collect::<Vec<_>>();
+    std::fs::write(&canari, b"canari").unwrap();
+    let lire = |p: &std::path::Path| {
+        assert_eq!(std::fs::read(p).unwrap(), b"neuf");
+        assert!(crate::natif::lire_securite(p).unwrap().protege, "droits posés dès la création");
+        Ok(())
+    };
+    // Cas simple, puis nom déjà pris par un lien dur vers un autre fichier : le lien est retiré, sa cible reste intacte
+    avec_definition(&f, b"neuf", &sddl, lire).unwrap();
+    std::fs::hard_link(&canari, &f).unwrap();
+    avec_definition(&f, b"neuf", &sddl, lire).unwrap();
+    // Idem pour le nom temporaire, et pour un lien symbolique si le compte du test peut en créer
+    std::fs::hard_link(&canari, f.with_extension(format!("tmp-{}", std::process::id()))).unwrap();
+    avec_definition(&f, b"neuf", &sddl, lire).unwrap();
+    if std::os::windows::fs::symlink_file(&canari, &f).is_ok() {
+        avec_definition(&f, b"neuf", &sddl, lire).unwrap();
+    }
+    // Reste d'un arrêt brutal
+    std::fs::write(&f, b"reste").unwrap();
+    avec_definition(&f, b"neuf", &sddl, lire).unwrap();
+    assert!(reste().is_empty(), "{:?}", reste());
+    // Retiré aussi en cas d'échec, l'erreur est rendue
+    assert_eq!(avec_definition(&f, b"neuf", &sddl, |_| Err("schtasks".into())), Err("schtasks".to_string()));
+    assert!(reste().is_empty(), "{:?}", reste());
+    // Un dossier de ce nom : refus, rien n'est lancé ni effacé
+    std::fs::create_dir(&f).unwrap();
+    std::fs::write(f.join("dedans"), b"x").unwrap();
+    assert!(avec_definition(&f, b"neuf", &sddl, |_| panic!("lancé")).is_err());
+    assert!(f.join("dedans").exists());
+    assert_eq!(std::fs::read(&canari).unwrap(), b"canari", "cible d'un lien jamais modifiée");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn relance_droits_sans_ecriture_de_tiers() {
     use crate::natif::{Ace, Securite};
@@ -11951,6 +12101,204 @@ fn audit_a_4_1_dossier_installation_protege() {
     let m = include_str!("maj.rs");
     let i = m.find("pub fn preparer_dossier_travail(").unwrap();
     assert!(m[i..].find("verifier_installation()").unwrap() < m[i..].find("creer_dossier_protege").unwrap(), "mise à jour refusée avant toute préparation");
+}
+
+/// Audit du 2026-11-29, D-4 : contenu du dossier d'installation relu. Vrais fichiers dans un dossier du test ; droits
+/// fournis par le test, qui ne peut pas donner un fichier à SYSTEM ni aux administrateurs. Chaque refus part d'un dossier
+/// conforme, relu comme tel juste avant et juste après
+#[test]
+fn audit_d_4_contenu_du_dossier_d_installation() {
+    use crate::natif::{Ace, Securite};
+    use crate::protection::{verifier_contenu, SID_ADMINISTRATEURS, SID_SYSTEME, SID_TRUSTED_INSTALLER};
+    use std::cell::RefCell;
+    use std::path::Path;
+    const TIERS: &str = "S-1-5-21-1-2-3-1001";
+    let droits = |proprietaire: &str, ecriture: &str| Securite {
+        proprietaire: proprietaire.into(), protege: false, ace_inconnue: false,
+        aces: vec![Ace { sid: ecriture.into(), masque: 0x1f01ff, autorise: true, heritage_seul: false }],
+    };
+    let admis = |_: &Path, _: bool| Ok(droits(SID_ADMINISTRATEURS, SID_SYSTEME));
+    let d = dossier_test("d4-contenu");
+    std::fs::write(d.join("deR4TizerSvc.exe"), b"service").unwrap();
+    std::fs::write(d.join("deR4Tizer.exe"), b"interface").unwrap();
+    std::fs::create_dir(d.join("maj")).unwrap();
+
+    // Témoin retenu : les deux programmes et le dossier de mise à jour, chacun relu comme ce qu'il est
+    let lus = RefCell::new(Vec::new());
+    let noter = |p: &Path, dossier: bool| {
+        lus.borrow_mut().push((p.file_name().unwrap().to_string_lossy().to_string(), dossier));
+        admis(p, dossier)
+    };
+    assert_eq!(verifier_contenu(&d, &noter), Ok(()), "contenu du paquet : conforme");
+    let mut lus = lus.into_inner();
+    lus.sort();
+    assert_eq!(lus, vec![("deR4Tizer.exe".to_string(), false), ("deR4TizerSvc.exe".to_string(), false), ("maj".to_string(), true)],
+        "propriétaire et droits de chaque élément relus");
+    for p in [SID_SYSTEME, SID_TRUSTED_INSTALLER] {
+        assert_eq!(verifier_contenu(&d, &|_, _| Ok(droits(p, SID_ADMINISTRATEURS))), Ok(()), "propriétaire {p} admis");
+    }
+
+    // Élément hors paquet : refusé quel que soit son propriétaire, et nommé ; l'absence d'extension .dll n'y change rien
+    for (nom, dossier) in [("iphlpapi.dll", false), ("CRYPTBASE.dll", false), ("deR4TizerSvc.exe.local", true), ("deR4TizerSvc.exe.manifest", false),
+                           ("deR4Tizer.exe.config", false),
+                           ("notes.txt", false), ("wbem", true)] {
+        let p = d.join(nom);
+        if dossier { std::fs::create_dir(&p).unwrap() } else { std::fs::write(&p, b"temoin").unwrap() }
+        let r = verifier_contenu(&d, &admis);
+        assert!(r.as_ref().is_err_and(|e| e.contains(nom)), "{nom} : {r:?}");
+        if dossier { std::fs::remove_dir(&p).unwrap() } else { std::fs::remove_file(&p).unwrap() }
+        assert_eq!(verifier_contenu(&d, &admis), Ok(()), "conforme une fois {nom} retiré");
+    }
+
+    // Élément du paquet dont le propriétaire ou les droits ne sont pas admis, ou illisibles
+    for nom in ["deR4TizerSvc.exe", "deR4Tizer.exe", "maj"] {
+        let vise = |p: &Path| p.file_name().is_some_and(|n| n == nom);
+        let r = verifier_contenu(&d, &|p, _| Ok(droits(if vise(p) { TIERS } else { SID_ADMINISTRATEURS }, SID_SYSTEME)));
+        assert!(r.as_ref().is_err_and(|e| e.contains(nom) && e.contains(TIERS)), "{nom} d'un autre propriétaire : {r:?}");
+        let r = verifier_contenu(&d, &|p, _| Ok(droits(SID_ADMINISTRATEURS, if vise(p) { TIERS } else { SID_SYSTEME })));
+        assert!(r.as_ref().is_err_and(|e| e.contains(nom) && e.contains(TIERS)), "{nom} modifiable par un autre compte : {r:?}");
+        let r = verifier_contenu(&d, &|p, b| if vise(p) { Err("droits illisibles".into()) } else { admis(p, b) });
+        assert!(r.is_err(), "{nom} aux droits illisibles : échec fermé");
+    }
+
+    // Nom du paquet, mauvaise nature : un fichier « maj », un dossier « deR4Tizer.exe »
+    std::fs::remove_dir(d.join("maj")).unwrap();
+    assert_eq!(verifier_contenu(&d, &admis), Ok(()), "dossier de mise à jour pas encore créé : conforme");
+    std::fs::write(d.join("maj"), b"temoin").unwrap();
+    assert!(verifier_contenu(&d, &admis).is_err(), "fichier nommé maj");
+    std::fs::remove_file(d.join("maj")).unwrap();
+    std::fs::remove_file(d.join("deR4Tizer.exe")).unwrap();
+    std::fs::create_dir(d.join("deR4Tizer.exe")).unwrap();
+    assert!(verifier_contenu(&d, &admis).is_err(), "dossier nommé deR4Tizer.exe");
+    std::fs::remove_dir(d.join("deR4Tizer.exe")).unwrap();
+    assert_eq!(verifier_contenu(&d, &admis), Ok(()), "témoin : conforme sans lui");
+    std::fs::remove_dir_all(&d).unwrap();
+    assert!(verifier_contenu(&d, &admis).is_err(), "dossier non énuméré : échec fermé");
+
+    // Branchement : le contenu est relu par handle, dans la vérification que l'alerte et la mise à jour appellent
+    let p = include_str!("protection.rs");
+    let v = &p[p.find("pub fn verifier_installation(").unwrap()..p.find("pub fn alerte_installation(").unwrap()];
+    assert!(v.contains("verifier_contenu(&dossier, &securite_par_handle)?"), "contenu relu par verifier_installation");
+    // L'alerte cite la raison, et ne dit plus que le dossier est modifiable quand c'est un fichier posé d'avance
+    let a = crate::protection::alerte_installation("élément hors du paquet");
+    assert_eq!((a.regle.as_str(), a.niveau.as_str()), ("INT-003", "Critique"));
+    assert!(a.raisons.contains("élément hors du paquet") && !a.raisons.contains("MODIFIABLE PAR UN AUTRE COMPTE") && !a.raisons.contains("  "), "{}", a.raisons);
+}
+
+/// D-4 : une DLL demandée par son nom n'est plus cherchée dans le dossier de l'exécutable. Deux copies d'une DLL de Windows
+/// posées à côté de l'exécutable du test : la première, chargée AVANT la restriction, prouve que ce dossier était bien
+/// cherché ; la seconde, demandée APRÈS, n'est pas trouvée, alors qu'elle se charge par son chemin complet (DLL valide) et
+/// qu'une DLL de System32 se charge toujours par son nom. La restriction vaut pour tout le processus de test : sans effet
+/// sur les autres tests, qui ne chargent que des DLL de System32
+#[test]
+fn audit_d_4_dll_posee_a_cote_de_l_executable_non_chargee() {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{FreeLibrary, ERROR_MOD_NOT_FOUND};
+    use windows::Win32::System::LibraryLoader::LoadLibraryW;
+    let charger = |nom: &str| unsafe { LoadLibraryW(PCWSTR(crate::natif::large(nom).as_ptr())) };
+    let dossier = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    let source = crate::natif::systeme32("version.dll");
+    let noms = ["avant", "apres"].map(|n| format!("d4t-temoin-{n}-{}.dll", std::process::id()));
+    for n in &noms {
+        std::fs::copy(&source, dossier.join(n)).unwrap();
+    }
+    let avant = charger(&noms[0]).map(|m| unsafe { FreeLibrary(m) });
+    let restriction = crate::natif::restreindre_recherche_dll();
+    let apres = charger(&noms[1]).map(|m| unsafe { FreeLibrary(m) });
+    let complet = charger(&dossier.join(&noms[1]).to_string_lossy()).map(|m| unsafe { FreeLibrary(m) });
+    let systeme = charger("version.dll").map(|m| unsafe { FreeLibrary(m) });
+    for n in &noms {
+        let _ = std::fs::remove_file(dossier.join(n));
+    }
+    assert!(avant.is_ok(), "témoin : sans la restriction, le dossier de l'exécutable est cherché ({avant:?})");
+    assert_eq!(restriction, Ok(()));
+    assert!(complet.is_ok(), "témoin : la copie est une DLL valide ({complet:?})");
+    assert!(systeme.is_ok(), "témoin : une DLL de System32 se charge toujours par son nom ({systeme:?})");
+    let e = apres.expect_err("DLL posée à côté de l'exécutable chargée par son nom");
+    assert_eq!(e.code(), ERROR_MOD_NOT_FOUND.to_hresult(), "non trouvée, pas une autre erreur : {e:?}");
+    // Branchement : première instruction de main, avant tout chargement ; l'échec n'est pas muet
+    let m = include_str!("main.rs").replace("\r\n", "\n");
+    let corps = &m[m.find("\nfn main() {\n").unwrap() + "\nfn main() {\n".len()..];
+    let premiere = corps.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("//")).unwrap();
+    assert_eq!(premiere, "let recherche_dll = natif::restreindre_recherche_dll();");
+    assert!(corps.contains("if let Err(e) = recherche_dll {\n        natif::journal_evenements("), "échec dit au journal d'événements de Windows");
+}
+
+/// DependentLoadFlags (drapeaux de chargement des DLL importées) d'un exécutable PE 64 bits ; None si illisible
+fn drapeaux_dll_importees(o: &[u8]) -> Option<u16> {
+    let u16_a = |i: usize| Some(u16::from_le_bytes(o.get(i..i + 2)?.try_into().ok()?));
+    let u32_a = |i: usize| Some(u32::from_le_bytes(o.get(i..i + 4)?.try_into().ok()?));
+    let pe = u32_a(0x3c)? as usize;
+    let (sections, taille) = (u16_a(pe + 6)? as usize, u16_a(pe + 20)? as usize);
+    let optionnel = pe + 24;
+    if o.get(pe..pe + 4)? != b"PE\0\0" || u16_a(optionnel)? != 0x20b {
+        return None;
+    }
+    // Entrée 10 des répertoires : configuration de chargement ; DependentLoadFlags y est à l'octet 78
+    let rva = u32_a(optionnel + 112 + 10 * 8)?;
+    if rva == 0 {
+        return None;
+    }
+    (0..sections).find_map(|n| {
+        let s = optionnel + taille + n * 40;
+        let (debut, brut, position) = (u32_a(s + 12)?, u32_a(s + 16)?, u32_a(s + 20)?);
+        (rva >= debut && rva - debut < brut).then(|| (position + rva - debut) as usize)
+    }).filter(|c| u32_a(*c).is_some_and(|t| t >= 80)).and_then(|c| u16_a(c + 78))
+}
+
+/// D-4 : les DLL importées ne sont cherchées que dans System32 (LOAD_LIBRARY_SEARCH_SYSTEM32). Option d'édition de liens de
+/// `.cargo/config.toml`, propre à MSVC (la chaîne de la CI et des versions publiées) : lue dans l'exécutable du test, lié
+/// avec la même configuration que le service. Ignoré avec la chaîne GNU, dont l'éditeur de liens n'a pas cette option
+#[test]
+#[cfg_attr(not(target_env = "msvc"), ignore = "option propre à l'éditeur de liens MSVC")]
+fn audit_d_4_dll_importees_cherchees_dans_system32() {
+    // Témoins de la lecture, parmi des fichiers de Windows (la valeur de chacun dépend de sa version) : au moins un avec le
+    // drapeau, au moins un sans ; un contenu qui n'est pas un exécutable n'est pas lu
+    let lus: Vec<_> = ["services.exe", "lsass.exe", "rpcrt4.dll", "sspicli.dll", "cmd.exe", "svchost.exe", "kernel32.dll", "advapi32.dll"].into_iter()
+        .map(|n| (n, drapeaux_dll_importees(&std::fs::read(crate::natif::systeme32(n)).unwrap()))).collect();
+    assert!(lus.iter().any(|l| l.1 == Some(0x800)), "témoin avec le drapeau : {lus:?}");
+    assert!(lus.iter().any(|l| l.1 == Some(0)), "témoin sans le drapeau : {lus:?}");
+    assert_eq!(drapeaux_dll_importees(b"MZ"), None, "témoin illisible");
+    let nous = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    assert_eq!(drapeaux_dll_importees(&nous), Some(0x800), "/DEPENDENTLOADFLAG:0x800 absent de l'édition de liens");
+}
+
+/// A3-1 (audit du lot A3) : manifeste incorporé (ressource 24, RT_MANIFEST, numéro 1 d'un exécutable), sans élévation
+/// demandée. Option d'édition de liens de `.cargo/config.toml`, propre à MSVC : lue dans l'exécutable du test, lié avec la
+/// même configuration que le service
+#[test]
+#[cfg_attr(not(target_env = "msvc"), ignore = "option propre à l'éditeur de liens MSVC")]
+fn audit_a3_1_manifeste_incorpore() {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{FreeLibrary, HANDLE};
+    use windows::Win32::System::LibraryLoader::{
+        FindResourceW, LoadLibraryExW, LoadResource, LockResource, SizeofResource, LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+    };
+    const RT_MANIFEST: usize = 24;
+    // Fichier ouvert comme données : rien n'y est exécuté
+    let ressource = |chemin: &str, numero: usize| -> Option<String> {
+        unsafe {
+            let m = LoadLibraryExW(PCWSTR(crate::natif::large(chemin).as_ptr()), HANDLE::default(), LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE)
+                .unwrap_or_else(|e| panic!("{chemin} non ouvert : {e}"));
+            let r = FindResourceW(m, PCWSTR(numero as *const u16), PCWSTR(RT_MANIFEST as *const u16));
+            let texte = if r.is_invalid() {
+                None
+            } else {
+                let (p, n) = (LockResource(LoadResource(m, r).unwrap()) as *const u8, SizeofResource(m, r) as usize);
+                assert!(!p.is_null() && n > 0, "{chemin} : ressource vide");
+                Some(String::from_utf8_lossy(std::slice::from_raw_parts(p, n)).to_string())
+            };
+            let _ = FreeLibrary(m);
+            texte
+        }
+    };
+    // Témoins de la lecture : le manifeste d'un programme de Windows est trouvé, un numéro absent ne l'est pas
+    let cmd = crate::natif::systeme32("cmd.exe");
+    assert!(ressource(&cmd, 1).is_some_and(|t| t.contains("<assembly")), "témoin : manifeste de cmd.exe");
+    assert_eq!(ressource(&cmd, 4242), None, "témoin : numéro absent");
+    let nous = ressource(&std::env::current_exe().unwrap().to_string_lossy(), 1).expect("aucun manifeste incorporé");
+    assert!(nous.contains("<assembly") && nous.contains("asInvoker"), "{nous}");
+    assert!(!nous.contains("requireAdministrator") && !nous.contains("highestAvailable") && !nous.contains("autoElevate"), "{nous}");
 }
 
 /// La tâche cible notre exécutable, reconnu par son empreinte : pas de remarque de persistance ni d'interpréteur

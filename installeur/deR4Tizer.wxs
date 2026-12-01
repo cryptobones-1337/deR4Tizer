@@ -41,6 +41,10 @@
     <SetProperty Id="WIXUI_EXITDIALOGOPTIONALTEXT" Action="TexteFinFrSans" After="TexteFinFrLance" Sequence="ui" Value="Le service deR4Tizer est installé (démarrage automatique). Sur ce poste, l'interface ne démarre pas d'elle-même (option LANCEMENT_SESSION=0) : ouvrez-la depuis le menu Démarrer."><![CDATA[(UserLanguageID=1036 OR UserLanguageID=2060 OR UserLanguageID=3084 OR UserLanguageID=4108 OR UserLanguageID=5132 OR UserLanguageID=6156) AND NOT (LANCEMENT_SESSION="1" AND NOT ((WIX_UPGRADE_DETECTED OR Installed) AND NOT LANCEMENT_INSTALLE))]]></SetProperty>
     <SetProperty Id="WIXUI_EXITDIALOGOPTIONALTEXT" Action="TexteFinEnLance" After="TexteFinFrSans" Sequence="ui" Value="The deR4Tizer service is installed (automatic start). The interface will start on its own under your account within the next few minutes, with its icon near the clock, then at every sign-in. This page does not start it."><![CDATA[NOT (UserLanguageID=1036 OR UserLanguageID=2060 OR UserLanguageID=3084 OR UserLanguageID=4108 OR UserLanguageID=5132 OR UserLanguageID=6156) AND LANCEMENT_SESSION="1" AND NOT ((WIX_UPGRADE_DETECTED OR Installed) AND NOT LANCEMENT_INSTALLE)]]></SetProperty>
     <SetProperty Id="WIXUI_EXITDIALOGOPTIONALTEXT" Action="TexteFinEnSans" After="TexteFinEnLance" Sequence="ui" Value="The deR4Tizer service is installed (automatic start). On this computer the interface does not start on its own (LANCEMENT_SESSION=0 option): open it from the Start menu."><![CDATA[NOT (UserLanguageID=1036 OR UserLanguageID=2060 OR UserLanguageID=3084 OR UserLanguageID=4108 OR UserLanguageID=5132 OR UserLanguageID=6156) AND NOT (LANCEMENT_SESSION="1" AND NOT ((WIX_UPGRADE_DETECTED OR Installed) AND NOT LANCEMENT_INSTALLE))]]></SetProperty>
+    <!-- Programmes du paquet toujours réécrits (D-4, suite) : par défaut (omus), Windows Installer garde un fichier déjà présent
+         d'une version plus haute, ou sans version et modifié après sa création. Donner une version aux fichiers n'y changerait
+         rien. Même règle pour une réparation demandée sans mode. Avertissement ICE40 attendu -->
+    <Property Id="REINSTALLMODE" Value="amus" />
     <Property Id="GARDER_DONNEES" Secure="yes" />
     <Property Id="GARDER_BASELINE" Secure="yes" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/cryptobones-1337/deR4Tizer" />
@@ -85,7 +89,11 @@
 
     <DirectoryRef Id="INSTALLFOLDER">
       <Component Id="Service" Guid="3C8A51D2-7E44-4B0A-9F6B-2D1E8C7A5B90" Win64="yes">
-        <File Id="ServiceExe" Name="deR4TizerSvc.exe" Source="$(var.Bin)\deR4TizerSvc.exe" KeyPath="yes" />
+        <!-- Droits posés aussi sur chaque programme (D-4, suite) : un fichier réécrit garde sinon le propriétaire et les droits
+             du fichier déjà présent, que ceux du dossier ne remplacent pas -->
+        <File Id="ServiceExe" Name="deR4TizerSvc.exe" Source="$(var.Bin)\deR4TizerSvc.exe" KeyPath="yes">
+          <PermissionEx Sddl="O:BAG:SYD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)" />
+        </File>
         <ServiceInstall Id="InstallationService" Name="deR4Tizer" DisplayName="deR4Tizer" Type="ownProcess" Start="auto"
                         Account="LocalSystem" ErrorControl="normal"
                         Description="Surveille les connexions, la persistance et le réseau local, alerte et applique les blocages.">
@@ -96,6 +104,7 @@
       </Component>
       <Component Id="Interface" Guid="A4F07C19-2B6D-4E83-8D5A-91C3E6B2F048" Win64="yes">
         <File Id="InterfaceExe" Name="deR4Tizer.exe" Source="$(var.Bin)\deR4Tizer.exe" KeyPath="yes">
+          <PermissionEx Sddl="O:BAG:SYD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)" />
           <Shortcut Id="RaccourciMenu" Directory="ProgramMenuFolder" Name="deR4Tizer" Advertise="yes" WorkingDirectory="INSTALLFOLDER"
                     Icon="icone.exe" Description="Surveillance locale : connexions, alertes, réseau local" />
         </File>

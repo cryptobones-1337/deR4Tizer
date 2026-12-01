@@ -152,6 +152,8 @@ fn service_principal(_arguments: Vec<OsString>) {
 }
 
 fn main() {
+    // Avant tout chargement de DLL demandé par le code (D-4) : le dossier de l'exécutable n'est plus cherché
+    let recherche_dll = natif::restreindre_recherche_dll();
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--dossier") {
         if let Some(d) = args.get(i + 1) {
@@ -163,6 +165,10 @@ fn main() {
     // par son handle (C-1) ; le service, lui, la reprend dans securiser
     if natif::est_systeme() && !args.iter().any(|a| a == "--supprimer-donnees") {
         let _ = protection::verifier_racine();
+    }
+    // Échec dit sans rien écrire dans le dossier de données ; la surveillance démarre quand même
+    if let Err(e) = recherche_dll {
+        natif::journal_evenements(&format!("recherche des DLL non limitée à System32 ({e})"), true);
     }
 
     // Outils de diagnostic (sans rien modifier)

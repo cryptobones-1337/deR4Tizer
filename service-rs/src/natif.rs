@@ -790,6 +790,15 @@ pub fn cle_signataire_verifiee(chemin: &str) -> Option<String> {
 
 // ------------------------------------------------------------ divers
 
+/// Recherche des DLL limitée à System32 pour tout le processus (audit du 2026-11-29, D-4) : première instruction de main.
+/// Vaut pour les DLL demandées ensuite par leur nom, par le service ou par une DLL de Windows ; un chemin complet (serveurs
+/// COM, fournisseurs) se charge toujours. Sans effet sur ce qui est chargé avant main : les imports du service dépendent de
+/// /DEPENDENTLOADFLAG (.cargo/config.toml), qui ne vaut que pour les imports du module qui le porte
+pub fn restreindre_recherche_dll() -> Result<(), String> {
+    use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }.map_err(|e| e.to_string())
+}
+
 /// Vide le cache DNS de Windows (fonction non documentée de dnsapi.dll, comme ipconfig /flushdns)
 pub fn vider_cache_dns() {
     unsafe {
