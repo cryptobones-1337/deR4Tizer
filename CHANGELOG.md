@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Security baseline: two rules that share a policy value (controlled folder access) reverted together, or by the
+  uninstall, no longer leave Defender's controlled folder access in block mode (finding N-2). Tried in a VM with an
+  unsigned build for the revert, the signed v4.4 as a control; the uninstall not played with this build (details in
+  the README limits). An entry already left by v4.4 is not removed. (#351)
 - Process rules: a Sysmon that does not record process creations no longer silences them. Up to v4.4, as soon as the log
   of Sysmon was readable, the audit (4688) and WMI were not listened to, and the Health page said Sysmon active: 0
   detections out of 5 in a VM. All three are now listened to, duplicates merged (5 out of 5, unsigned build); a Critical
