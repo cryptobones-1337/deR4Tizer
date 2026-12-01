@@ -4742,7 +4742,11 @@ fn donnees_racine_jamais_adoptee_structure() {
     assert!(!f.contains("proprietaire_de_confiance(racine)"), "racine gardée sur son propriétaire lu par le chemin");
     let wxs = include_str!("../../installeur/deR4Tizer.wxs").replace("\r\n", "\n");
     assert!(!wxs.contains("<DirectoryRef Id=\"DONNEES\">") && !wxs.contains("Component Id=\"Donnees\""), "composant Donnees du paquet");
-    assert_eq!(wxs.matches("<PermissionEx ").count(), 1, "seul le dossier des programmes reçoit des droits du paquet");
+    // A3 (D-4, suite) : les deux programmes reçoivent aussi leurs droits ; rien hors du dossier des programmes
+    assert_eq!(wxs.matches("<PermissionEx ").count(), 3, "seuls le dossier des programmes et ses deux programmes reçoivent des droits du paquet");
+    let programmes = &wxs[wxs.find("<DirectoryRef Id=\"INSTALLFOLDER\">").unwrap()..];
+    let programmes = &programmes[..programmes.find("</DirectoryRef>").unwrap()];
+    assert_eq!(programmes.matches("<PermissionEx ").count(), 3, "droits posés hors du dossier des programmes");
     assert!(wxs.contains("<Component Id=\"DossierProgrammes\""), "témoin : le fichier lu est bien celui du paquet");
     let ps = include_str!("../../installer.ps1");
     assert!(ps.contains("New-Service"), "témoin");
