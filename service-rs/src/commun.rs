@@ -1099,7 +1099,7 @@ pub fn lecture_autorisee(systeme: bool, avec_verrou: bool, echec_protection: boo
         return Ok(());
     }
     if avec_verrou && echec_protection {
-        return Err("protection du dossier non vérifiée");
+        return Err(REFUS_PROTECTION);
     }
     match proprietaire_ok {
         Some(true) => {}
@@ -1114,6 +1114,9 @@ pub fn lecture_autorisee(systeme: bool, avec_verrou: bool, echec_protection: boo
         None => Err("nombre de liens physiques illisible"),
     }
 }
+
+/// Raison d'un refus dû à la protection du dossier de données (passager), pas au fichier
+pub const REFUS_PROTECTION: &str = "protection du dossier non vérifiée";
 
 /// Résultat d'une lecture contrôlée d'un fichier du dossier de données (C-3 : absent n'est pas illisible)
 #[derive(Debug, PartialEq)]

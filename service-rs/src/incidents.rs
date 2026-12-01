@@ -392,7 +392,7 @@ fn mettre_de_cote(f: &std::path::Path, raison: &str, copier: bool) -> bool {
 /// Suivi au démarrage : incidents et écriture permise (`lire_suivi_de`) ; None : présent mais impossible à lire après
 /// plusieurs essais
 pub fn lire_suivi() -> Option<(Vec<IncidentSuivi>, bool)> {
-    let r = lire_suivi_de(&commun::dossier().join(FICHIER_SUIVI), commun::lecture_suivie(FICHIER_SUIVI, TAILLE_MAX_SUIVI, true));
+    let r = lire_suivi_de(&commun::dossier().join(FICHIER_SUIVI), commun::lecture_suivie(FICHIER_SUIVI, TAILLE_MAX_SUIVI, true), false);
     if r.is_none() {
         commun::journal("suivi des incidents présent mais illisible (tenu ouvert ?) : jamais réécrit avant d'avoir été relu, incidents nouveaux gardés en mémoire");
     }
@@ -401,14 +401,14 @@ pub fn lire_suivi() -> Option<(Vec<IncidentSuivi>, bool)> {
 
 /// Nouvel essai de lecture d'un suivi que `lire_suivi` n'a pas pu lire (un seul, appel sous le verrou du moniteur)
 pub fn relire_suivi() -> Option<(Vec<IncidentSuivi>, bool)> {
-    lire_suivi_de(&commun::dossier().join(FICHIER_SUIVI), commun::lecture_suivie(FICHIER_SUIVI, TAILLE_MAX_SUIVI, false))
+    lire_suivi_de(&commun::dossier().join(FICHIER_SUIVI), commun::lecture_suivie(FICHIER_SUIVI, TAILLE_MAX_SUIVI, false), true)
 }
 
 /// Suivi du fichier `f`, d'après la lecture `lu` (contrôles et contenu sur un seul handle) et `decision_suivi`. None :
 /// présent mais impossible à lire (verrou), rien n'est conclu ni écrit, à relire ; avant, une présence impossible à établir
 /// valait absence et le fichier était réécrit, et un verrou passager condamnait le suivi jusqu'à une intervention. Une mise
 /// de côté qui échoue retient la réécriture (l'historique n'est jamais écrasé)
-pub fn lire_suivi_de(f: &std::path::Path, lu: commun::Lecture) -> Option<(Vec<IncidentSuivi>, bool)> {
+pub fn lire_suivi_de(f: &std::path::Path, lu: commun::Lecture, _relecture: bool) -> Option<(Vec<IncidentSuivi>, bool)> {
     let (present, taille, texte) = match lu {
         commun::Lecture::Erreur(_) => return None,
         commun::Lecture::Absent => (false, 0, None),
@@ -733,6 +733,7 @@ static CHRONOLOGIES_REFUSEES: std::sync::atomic::AtomicBool = std::sync::atomic:
 /// incident sur sa fenêtre (`lire_siem_incident`) ; les fichiers des incidents qui ne sont plus suivis sont effacés
 pub fn calculer_chronologies(a_faire: &[IncidentSuivi], suivis_ids: &std::collections::HashSet<String>, suivi_charge: bool,
                              calcules: &mut std::collections::HashMap<String, String>) {
+    let mut connus = Default::default();
     use std::sync::atomic::Ordering;
     let dossier = match preparer_dossier_chronologies() {
         Ok(d) => {
@@ -775,9 +776,16 @@ pub fn calculer_chronologies(a_faire: &[IncidentSuivi], suivis_ids: &std::collec
     }
     // Ménage : chronologies d'incidents purgés ; seulement des fichiers ordinaires nommés d'un identifiant valide
     calcules.retain(|id, _| suivis_ids.contains(id));
-    for f in std::fs::read_dir(&dossier).into_iter().flatten().flatten() {
+    if suivi_charge {
+        menage_chronologies(&dossier, &mut connus, suivis_ids);
+    }
+}
+
+/// Ménage du dossier des chronologies
+pub fn menage_chronologies(dossier: &std::path::Path, _connus: &mut std::collections::HashSet<String>, suivis_ids: &std::collections::HashSet<String>) {
+    for f in std::fs::read_dir(dossier).into_iter().flatten().flatten() {
         let nom = f.file_name().to_string_lossy().to_string();
-        if chronologie_a_effacer(&nom, suivis_ids, suivi_charge) && f.file_type().is_ok_and(|t| t.is_file()) {
+        if chronologie_a_effacer(&nom, suivis_ids, true) && f.file_type().is_ok_and(|t| t.is_file()) {
             let _ = std::fs::remove_file(f.path());
         }
     }
