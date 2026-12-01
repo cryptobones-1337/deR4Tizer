@@ -379,11 +379,21 @@ pub fn verifier_racine() -> Result<(), String> {
     r
 }
 
-/// Droits de la racine relus par son handle (racine_conforme), sans rien poser
+/// Droits de la racine relus par son handle (racine_conforme), sans rien poser ; même objet que celui pris au démarrage, comme
+/// pour une pose (appliquer) : sans ce contrôle, la liste des comptes tenue illisible ferait accepter un dossier mis à sa place
 fn relire_racine() -> Result<(), String> {
     let f = ouvrir_racine()?;
+    controler_racine_prise(&f, *RACINE_PRISE.lock().unwrap_or_else(|e| e.into_inner()))?;
     let s = crate::natif::lire_securite_handle(&f).ok_or_else(|| "droits de la racine illisibles".to_string())?;
     racine_conforme(&s)
+}
+
+/// Le dossier ouvert est celui pris au démarrage (`prise` ; None hors du service) ; identité illisible : Err
+pub fn controler_racine_prise(f: &fs::File, prise: Option<IdentiteRacine>) -> Result<(), String> {
+    match prise {
+        Some(p) if identite_racine(f) != Some(p) => Err("la racine du dossier de données n'est plus celle prise au démarrage".into()),
+        _ => Ok(()),
+    }
 }
 
 /// SDDL de la racine : SYSTEM et administrateurs en contrôle total, lecteurs en lecture et parcours

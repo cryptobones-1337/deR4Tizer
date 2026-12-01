@@ -5569,6 +5569,18 @@ fn donnees_s04_racine_relue_est_celle_prise_au_demarrage() {
     let c = &c[..c.find("\n}\n").unwrap()];
     let prise = c.find("controler_racine_prise(&f, ").expect("identité de la racine relue");
     assert!(c.contains("RACINE_PRISE") && prise < c.find("racine_conforme(&s)").unwrap(), "avant de juger ses droits");
+    // Sur de vrais dossiers : la même racine, puis un autre dossier aux mêmes droits à sa place
+    use crate::protection::controler_racine_prise;
+    let e = EssaiPrise::nouveau("s04-relue");
+    e.ancienne();
+    let ouvrir = || crate::natif::ouvrir_sans_lien(&e.racine, 0x80, 0x7, true).unwrap();
+    let prise = e.identite();
+    assert!(prise.is_some() && controler_racine_prise(&ouvrir(), prise).is_ok());
+    std::fs::rename(&e.racine, e.base.join("ailleurs")).unwrap();
+    e.ancienne();
+    assert!(controler_racine_prise(&ouvrir(), prise).is_err(), "autre dossier, droits conformes");
+    assert!(controler_racine_prise(&ouvrir(), None).is_ok(), "hors du service");
+    let _ = std::fs::remove_dir_all(&e.base);
 }
 
 /// Câblage de la reprise : lecture qui distingue absent et illisible, examen qui échoue au lieu de remplacer, reprise dite à
