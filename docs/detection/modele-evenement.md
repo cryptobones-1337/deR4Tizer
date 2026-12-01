@@ -84,11 +84,11 @@ drawn from 4663 events, is recorded as `Leurres`; a PRC alert coming from a 4688
   new alert. The incident tracking is still written while `alertes.json` is held. Nothing is moved as long as the root of
   the data folder is not verified. Unit tests `d3_*`; first version run and tried once in a VM.
 - **Limits**: a history set aside because it could not be read in full is not loaded back (the file is kept, and finding
-  SAN-013 names it in the list of alerts; run in a VM on this batch alone, not run on the integrated tree); as long
+  SAN-013 names it in the list of alerts; run in a VM on this batch alone, and once, green, on the integrated tree); as long
   as another program holds `alertes.json` without sharing deletion, at start or at any time, new alerts stay in memory
   (1000 at most, not shown in the interface, which reads the file) and are lost if it is still held when the service
   stops; set-aside files are never purged; the setting aside by copy is tested
-  only by a unit test (`d3_historique_mis_de_cote_dit`), run in a VM on this batch alone, not run on the integrated tree, and the one by renaming by the unit tests above.
+  only by a unit test (`d3_historique_mis_de_cote_dit`), run in a VM on this batch alone, and once, green, on the integrated tree, and the one by renaming by the unit tests above.
 - **Capped fields** (security audit of #72, S72-01, S72-06, S72-07): in `ajouter_alerte_brute`, decisions are
   made on the **whole** text (MITRE technique, strong signal, learning), then the alert is capped (`borner_alerte`)
   before any use (log, export, notifications, SIEM, `alertes.json`). `Raisons` is kept to 1000 characters,
@@ -244,11 +244,11 @@ as `alertes.json` and after each transition. `incidents.json` (SIEM correlations
   - Present but impossible to read (held open, after 3 attempts): nothing is concluded; no write, no timeline deleted,
     `incident` command refused; read again every 30 s without waiting for a new alert, at each `incident` command and at the service stop, then
     completed with the incidents opened meanwhile (same cap; one that does not fit is counted, SAN-012). Two open incidents
-    of the same entity may remain. Unit tests `d3_suivi_*`, run in a VM on this batch alone, not run on the integrated tree; not tried in a VM.
+    of the same entity may remain. Unit tests `d3_suivi_*`, run in a VM on this batch alone, and once, green, on the integrated tree; not tried in a VM.
   - Malformed (not a JSON array): set aside intact (`suivi-incidents-illisible-…`), tracking restarted empty. Refused (owner,
     links): read again, then set aside the same way (`suivi-incidents-refuse-…`) if it is still refused; refused because the
     protection of the folder fails: only read again. A setting aside that fails is tried again, nothing is written until
-    then. Each one is named by SAN-013 (first 100 since the start; counted beyond). Unit test `d3_suivi_illisible_jamais_pris_pour_absent`, run in a VM on this batch alone, not run on the integrated tree.
+    then. Each one is named by SAN-013 (first 100 since the start; counted beyond). Unit test `d3_suivi_illisible_jamais_pris_pour_absent`, run in a VM on this batch alone, and once, green, on the integrated tree.
 - **Rollback** to a version without tracking: the file is ignored, then picked up as is at the next
   upgrade.
 
@@ -259,12 +259,12 @@ the service **outside the monitor lock** ("chronologies" thread, every minute) w
 attached alert, new transition), 50 incidents at most per round. The interface reads it without asking for anything; the
 file of an incident is deleted only when this run of the service had it in the tracking and removed it (closed, beyond the
 cap), never because it is merely absent from the tracking (moved, set aside, read in part): such files stay, as does the one
-of an incident removed just before a service stop. Unit test `d3_chronologies_jamais_effacees_par_simple_absence`, run in a VM on this batch alone, not run on the integrated tree.
+of an incident removed just before a service stop. Unit test `d3_chronologies_jamais_effacees_par_simple_absence`, run in a VM on this batch alone, and once, green, on the integrated tree.
 
 - **Folder**: prepared like `restaurations`: nothing is written or deleted when the data folder protection
   fails; the folder is created with the permissions of the data folder (SYSTEM and administrators, readers with read access),
   opened without following links, its permissions checked. List of readers (`lecteurs.json`) read but malformed: no reader, from the
-  next minute (run in a VM on this batch alone, not run on the integrated tree). Present but not read: the permissions in place are kept as long as nobody but SYSTEM and the administrators can write, until the next service
+  next minute (run in a VM on this batch alone, and once, green, on the integrated tree). Present but not read: the permissions in place are kept as long as nobody but SYSTEM and the administrators can write, until the next service
   start, which takes the readers out (D-8, S-01; one trial in a VM with one file already present; only the permissions of
   the folder are read back). The name of a file is the identifier of the incident, checked
   (`[A-Za-z0-9-]`, 64 characters): an incident read back with another identifier is discarded; the cleanup only deletes
