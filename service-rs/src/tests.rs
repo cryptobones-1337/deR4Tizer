@@ -5901,6 +5901,52 @@ fn donnees_j02_prise_surveillee_cablage() {
     assert!(s.contains("protection::garder_prise("));
 }
 
+/// J-02 : dite une fois si la prise dure, jamais si elle rend la main à temps ; arrêt demandé : aboutit après le délai laissé,
+/// jamais avant ; garde relâchée : plus aucune action
+#[test]
+fn donnees_j02_fil_de_garde() {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+    use std::sync::Arc;
+    use std::time::Duration;
+    let ms = Duration::from_millis;
+    let essai = |delai: Duration, grace: Duration| {
+        let (dits, arrets, arret) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));
+        let (d, a, x) = (dits.clone(), arrets.clone(), arret.clone());
+        let g = crate::protection::garder_prise(delai, grace, move || x.load(SeqCst), move || { d.fetch_add(1, SeqCst); }, move || { a.fetch_add(1, SeqCst); });
+        (g, dits, arrets, arret)
+    };
+    let attendre = |c: &AtomicU32| {
+        let debut = std::time::Instant::now();
+        while c.load(SeqCst) == 0 && debut.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(ms(5));
+        }
+        c.load(SeqCst)
+    };
+    // Prise longue : dite une fois, rien d'arrêté
+    let (g, dits, arrets, arret) = essai(ms(40), ms(40));
+    assert_eq!(attendre(&dits), 1);
+    std::thread::sleep(ms(200));
+    assert_eq!((dits.load(SeqCst), arrets.load(SeqCst)), (1, 0));
+    // Arrêt demandé pendant qu'elle dure : il aboutit
+    arret.store(true, SeqCst);
+    assert_eq!(attendre(&arrets), 1);
+    drop(g);
+    // Prise finie à temps : rien, même si l'arrêt est demandé ensuite
+    let (g, dits, arrets, arret) = essai(Duration::from_secs(3600), ms(40));
+    drop(g);
+    arret.store(true, SeqCst);
+    std::thread::sleep(ms(300));
+    assert_eq!((dits.load(SeqCst), arrets.load(SeqCst)), (0, 0));
+    // Délai laissé à la prise pour s'interrompre d'elle-même
+    let (g, _, arrets, arret) = essai(Duration::from_secs(3600), Duration::from_secs(3600));
+    arret.store(true, SeqCst);
+    std::thread::sleep(ms(300));
+    drop(g);
+    assert_eq!(arrets.load(SeqCst), 0);
+    // Windows Installer attend 30 s l'arrêt du service
+    assert!(crate::protection::DELAI_ARRET_PRISE < Duration::from_secs(30));
+}
+
 /// Câblage de la reprise : lecture qui distingue absent et illisible, examen qui échoue au lieu de remplacer, reprise dite à
 /// son début, essais espacés, dossier maj recréé
 #[test]

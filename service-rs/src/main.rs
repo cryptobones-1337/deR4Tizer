@@ -99,16 +99,30 @@ fn service_principal(_arguments: Vec<OsString>) {
     // compte, C-1) : rien n'est écrit dessous et la surveillance ne démarre pas ; nouveaux essais (protection::delai_avant_essai),
     // l'échec dit au journal d'événements de Windows et dans %SystemRoot%\Temp. Reprise par copie d'un dossier d'une version
     // précédente : annoncé en marche avant, Windows Installer n'attend que 30 s
+    // Prise qui ne rend pas la main (J-02) : dite, état « en marche » pour que l'arrêt soit accepté, et l'arrêt demandé aboutit
+    // même si elle attend toujours (la coupure est celle d'un arrêt brutal, reprise au démarrage suivant)
+    let surveiller_la_prise = || protection::garder_prise(protection::DELAI_PRISE, protection::DELAI_ARRET_PRISE, protection::arret_demande,
+        move || {
+            let _ = etat.set_service_status(statut(ServiceState::Running, ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN));
+            protection::signaler_prise_longue();
+        },
+        move || {
+            let _ = etat.set_service_status(statut(ServiceState::Stopped, ServiceControlAccept::empty()));
+            std::process::exit(0);
+        });
     if protection::reprise_a_prevoir() {
         let _ = etat.set_service_status(statut(ServiceState::Running, ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN));
     }
+    let garde = surveiller_la_prise();
     if !protection::securiser() {
+        drop(garde);
         let _ = etat.set_service_status(statut(ServiceState::Running, ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN));
         let mut essais = 0u32;
         loop {
             match arret_rx.recv_timeout(protection::delai_avant_essai(essais)) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     essais = essais.saturating_add(1);
+                    let _garde = surveiller_la_prise();
                     if protection::securiser() {
                         break;
                     }
@@ -119,6 +133,8 @@ fn service_principal(_arguments: Vec<OsString>) {
                 }
             }
         }
+    } else {
+        drop(garde);
     }
     initialiser_com();
     // Processus en priorité normale (audit du 2026-11-23, A-8-1) : la priorité basse pouvait retarder la suspension d'un

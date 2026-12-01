@@ -1683,6 +1683,76 @@ fn prendre_racine(racine: &Path, messages: &mut Vec<String>) -> Result<(), Strin
     appliquer(&[])
 }
 
+/// Délai au-delà duquel une prise de la racine qui ne rend pas la main est dite (J-02)
+pub const DELAI_PRISE: Duration = Duration::from_secs(60);
+
+/// Délai laissé à la prise pour s'interrompre d'elle-même quand l'arrêt du service est demandé (Windows Installer attend 30 s)
+pub const DELAI_ARRET_PRISE: Duration = Duration::from_secs(15);
+
+/// Garde d'une prise de la racine en cours ; relâchée (Drop), ses actions ne peuvent plus avoir lieu
+pub struct GardePrise(std::sync::Arc<std::sync::Mutex<bool>>);
+
+impl Drop for GardePrise {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    }
+}
+
+/// Fil de garde d'une prise de la racine (J-02, A1-04) : une ouverture ou un renommage peut attendre un autre programme sans
+/// échéance. Au-delà de `delai`, `dire` une fois ; arrêt demandé et prise encore en cours après `grace`, `arreter`. Les deux
+/// ne touchent pas au dossier, et n'ont jamais lieu une fois la garde relâchée. La prise elle-même n'est ni interrompue ni
+/// tenue pour faite : échec fermé
+pub fn garder_prise(delai: Duration, grace: Duration, arret: impl Fn() -> bool + Send + 'static, dire: impl Fn() + Send + 'static,
+                    arreter: impl Fn() + Send + 'static) -> GardePrise {
+    let finie = std::sync::Arc::new(std::sync::Mutex::new(false));
+    let garde = GardePrise(finie.clone());
+    let pas = delai.min(grace).min(Duration::from_secs(1)) / 4;
+    let lance = std::thread::Builder::new().name("garde-prise".into()).spawn(move || {
+        let debut = std::time::Instant::now();
+        let mut dit = false;
+        let mut demande: Option<std::time::Instant> = None;
+        loop {
+            std::thread::sleep(pas);
+            // Tenu pendant l'action : la garde ne se relâche pas au milieu
+            let f = finie.lock().unwrap_or_else(|e| e.into_inner());
+            if *f {
+                return;
+            }
+            if !dit && debut.elapsed() >= delai {
+                dit = true;
+                dire();
+            }
+            if arret() && demande.get_or_insert_with(std::time::Instant::now).elapsed() >= grace {
+                arreter();
+                return;
+            }
+        }
+    });
+    if let Err(e) = lance {
+        crate::natif::journal_evenements(&format!("deR4Tizer : protection des données : prise du dossier non surveillée ({e})"), true);
+    }
+    garde
+}
+
+/// Prise qui ne rend pas la main (garder_prise) : dite au journal d'événements et dans %SystemRoot%\Temp, une fois par démarrage,
+/// sans toucher au dossier de données
+pub fn signaler_prise_longue() {
+    static DITE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if DITE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let texte = format!("deR4Tizer : protection des données : la prise du dossier {} n'est pas finie après {} s (copie d'une version précédente encore en \
+        cours, ou dossier ou fichier tenu par un autre programme). La surveillance ne démarre pas tant qu'elle dure. Que faire : attendre si \
+        une copie est en cours ; sinon fermer le programme qui tient ce dossier ou un fichier dedans, ou redémarrer le poste.", commun::dossier().display(), DELAI_PRISE.as_secs());
+    crate::natif::journal_evenements(&texte, true);
+    crate::natif::compte_rendu_systeme("deR4Tizer-protection", &texte);
+}
+
+/// Arrêt du service demandé pendant la prise de la racine
+pub fn arret_demande() -> bool {
+    ARRET.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Démarrage du service, avant toute lecture du dossier de données. Faux si la racine n'est pas sûre (C-1) : rien n'a été
 /// écrit dessous, le service réessaie (delai_essai) avant de démarrer la surveillance (main.rs)
 pub fn securiser() -> bool {
