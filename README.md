@@ -272,8 +272,7 @@ Known, by design. Be aware before relying on it:
 - The installer's check that the data folder is not a link is a small read-only JScript action: on a computer where Windows Installer cannot run scripts, installation is refused (fail-closed). The check is done before installing; a link put in place afterwards is handled by the service (see above).
 - Reverting the baseline, or uninstalling, with the two controlled folder access rules applied leaves Defender's
   controlled folder access in block mode (finding N-2, signed v4.4, test VM): some programs may be refused writes
-  in protected folders. It does not weaken protection. Fixed in this repository, in no released version yet (unit
-  test added, not run yet; to be tried in a VM). Limit: a third party that sets exactly the value of one of the two
+  in protected folders. It does not weaken protection. Fixed in this repository, in no released version yet (unit tests green in a VM; tried in a VM with an unsigned build, 2026-12-01, the two rules reverted together: the setting is back to its first state, the signed v4.4 played as a control leaves block mode; the uninstall without a revert (same function and same rules, the context of the MSI differs) not played with this build, to be played on the next signed version: Defender refused to install it at that second trial, a detection by machine learning on an unsigned file, and it was not retried). An entry already left by a revert or uninstall done with the signed v4.4 is not removed by a later version (set it back by hand in the local Group Policy). Limit: a third party that sets exactly the value of one of the two
   cancelled rules cannot be told from deR4Tizer, and its value is removed.
 - Batch 3d was measured in a test VM with Microsoft Defender fully active (with and without the hardened baseline):
   the installed product is not detected (no exclusion, scan and quick scan with no detection, service intact). A
