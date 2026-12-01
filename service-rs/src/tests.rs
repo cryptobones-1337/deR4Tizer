@@ -5887,6 +5887,20 @@ fn donnees_j06_lien_sans_preuve_retire() {
     let _ = Preuve::default();
 }
 
+/// J-02 : la prise de la racine est surveillée (une ouverture ou un renommage peut attendre un autre programme sans échéance)
+#[test]
+fn donnees_j02_prise_surveillee_cablage() {
+    let m = include_str!("main.rs").replace("\r\n", "\n");
+    let s = &m[m.find("fn service_principal(").unwrap()..];
+    let s = &s[..s.find("\n}\n").unwrap()];
+    for (i, _) in s.match_indices("protection::securiser()") {
+        let avant = &s[..i];
+        let garde = avant.rfind("surveiller_la_prise()").expect("prise surveillée");
+        assert!(!avant[garde..].contains("set_service_status") && !avant[garde..].contains("recv_timeout"), "garde posée juste avant la prise");
+    }
+    assert!(s.contains("protection::garder_prise("));
+}
+
 /// Câblage de la reprise : lecture qui distingue absent et illisible, examen qui échoue au lieu de remplacer, reprise dite à
 /// son début, essais espacés, dossier maj recréé
 #[test]
