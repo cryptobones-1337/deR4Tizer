@@ -34,6 +34,9 @@ const SDDL_DOSSIER: &str = "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 pub const SID_SYSTEME: &str = "S-1-5-18";
 pub const SID_ADMINISTRATEURS: &str = "S-1-5-32-544";
 
+/// Lecture et parcours accordés aux comptes lecteurs (0x1200a9)
+const LECTURE: u32 = 0x0012_00a9;
+
 /// Droits qui permettent d'écrire, de supprimer ou de changer les droits (fichiers et dossiers)
 const DROITS_ECRITURE: u32 = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 // données, ajout, attributs étendus, suppression d'enfants, attributs
     | 0x1_0000 | 0x4_0000 | 0x8_0000 // DELETE, WRITE_DAC, WRITE_OWNER
@@ -225,28 +228,95 @@ fn nom_de(sid: &str) -> String {
     powershell(&format!("try {{ (New-Object Security.Principal.SecurityIdentifier '{sid}').Translate([Security.Principal.NTAccount]).Value }} catch {{ }}"))
 }
 
-/// Comptes autorisés. Lu avec le seul contrôle du propriétaire (pas le verrou d'échec de la protection),
-/// pour que la reprise après un échec retrouve les lecteurs
-pub fn lecteurs() -> Vec<Lecteur> {
-    commun::lire_fichier_proprietaire(&commun::dossier().join("lecteurs.json"))
-        .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok())
-        .unwrap_or_default()
+const LECTEURS: &str = "lecteurs.json";
+
+/// Comptes autorisés lus. Un fichier non chargé n'est jamais réécrit (audit du 2026-11-29, D-8 ; avant, illisible valait
+/// vide et la liste de l'administrateur était perdue)
+enum Lecteurs {
+    /// Chargés (fichier absent : liste vide)
+    Lus(Vec<Lecteur>),
+    /// Présents, lecture refusée ou impossible (verrou) : liste inconnue, droits en place gardés (un compte lecteur peut
+    /// tenir le fichier ouvert : il ne doit pas pouvoir retirer la lecture aux autres)
+    NonLus,
+    /// Présents, lus, contenu mal formé (écrit par un administrateur, ou abîmé) : échec fermé, aucun lecteur, SAN-014
+    /// (décision du mainteneur du 2026-11-30)
+    MalFormes,
+}
+
+impl Lecteurs {
+    /// Comptes à qui donner la lecture ; None : inconnus, les droits en place sont gardés
+    fn a_servir(&self) -> Option<&[Lecteur]> {
+        match self {
+            Lecteurs::Lus(l) => Some(l),
+            Lecteurs::NonLus => None,
+            Lecteurs::MalFormes => Some(&[]),
+        }
+    }
+}
+
+/// Comptes autorisés. Lus avec le seul contrôle du propriétaire (pas le verrou d'échec de la protection), pour que la
+/// reprise après un échec retrouve les lecteurs
+fn lecteurs() -> Lecteurs {
+    lecteurs_de(LECTEURS, &commun::dossier().join(LECTEURS), true)
+}
+
+/// `lecteurs` du fichier `chemin`, suivi sous le nom `nom` (tests : dossier de travail) ; `confirmer` : mal formé seulement
+/// après une seconde lecture (A-8)
+fn lecteurs_de(nom: &str, chemin: &Path, confirmer: bool) -> Lecteurs {
+    match commun::lire_etat_proprietaire_de(nom, chemin, confirmer) {
+        commun::Lu::Valeur(l) => Lecteurs::Lus(l),
+        commun::Lu::Absent => Lecteurs::Lus(Vec::new()),
+        commun::Lu::NonCharge(raison) if commun::raison_mal_forme(&raison) => Lecteurs::MalFormes,
+        commun::Lu::NonCharge(_) => Lecteurs::NonLus,
+    }
 }
 
 fn sids_lecteurs(l: &[Lecteur]) -> Vec<&str> {
     l.iter().filter(|x| sid_valide(&x.sid)).map(|x| x.sid.as_str()).collect()
 }
 
-/// Droits d'un sous-dossier de données que l'interface lit (chronologies, PR 4.3) : ceux du dossier de données, et les
-/// SID des lecteurs pour `droits_conformes`
-pub fn sddl_lecture() -> (String, Vec<String>) {
-    let l = lecteurs();
-    let sids: Vec<String> = sids_lecteurs(&l).into_iter().map(String::from).collect();
-    let mut sddl = SDDL_DOSSIER.to_string();
-    for s in &sids {
-        sddl.push_str(&format!("(A;OICI;0x1200a9;;;{s})"));
+/// Règle d'acceptation de droits relus
+pub type Conforme = Box<dyn Fn(&crate::natif::Securite) -> Result<(), String>>;
+
+/// Droits d'un sous-dossier de données que l'interface lit (chronologies, PR 4.3) : ceux du dossier de données, et la
+/// règle des droits relus
+pub fn droits_lecture() -> (String, Conforme) {
+    droits_lecture_de(lecteurs().a_servir())
+}
+
+/// Décision pure de `droits_lecture`. Comptes pas lus (None) : les droits en place sont gardés tant que personne
+/// d'autre que SYSTEM et les administrateurs ne peut écrire (D-8) ; un dossier créé ou à reprendre l'est sans lecteur
+pub fn droits_lecture_de(lecteurs: Option<&[Lecteur]>) -> (String, Conforme) {
+    let Some(l) = lecteurs else { return (sddl_racine(&[]), Box::new(racine_conforme)) };
+    let sids: Vec<String> = sids_lecteurs(l).into_iter().map(String::from).collect();
+    (sddl_racine(l), Box::new(move |s| {
+        droits_conformes(s, &[SID_SYSTEME, SID_ADMINISTRATEURS], &sids.iter().map(String::as_str).collect::<Vec<_>>())?;
+        // Lecteur autorisé sans sa lecture : reposée (R-3, sinon un dossier fermé par retirer_lecteurs le reste)
+        let lu = |sid: &str| s.aces.iter().any(|a| a.autorise && !a.heritage_seul && a.sid == sid && a.masque & LECTURE == LECTURE);
+        match sids.iter().find(|x| !lu(x.as_str())) {
+            Some(x) => Err(format!("lecture absente pour {x}")),
+            None => Ok(()),
+        }
+    }))
+}
+
+/// Comptes non chargés (pas lus, ou mal formés) au démarrage (audit du lot A2, S-01) : un sous-dossier à droits propres est
+/// ramené, comme la racine, à SYSTEM et aux administrateurs ; sinon un compte retiré de la liste y gardait la lecture après
+/// le redémarrage. En marche, une liste mal formée le ferme aussi (droits_lecture, chaque minute). Les lecteurs
+/// y reviennent une fois la liste lue : leur absence rend les droits non conformes (droits_lecture_de, R-3), et
+/// incidents.rs les repose chaque minute
+fn retirer_lecteurs(racine: &Path, id: &str) -> Result<(), String> {
+    let (sddl, conforme) = droits_lecture_de(Some(&[]));
+    retirer_lecteurs_avec(racine, id, &sddl, &conforme)
+}
+
+/// `retirer_lecteurs` avec les droits à poser et leur contrôle (tests) : sans suivre de lien, relus par le même handle ;
+/// dossier absent : rien n'est créé
+pub fn retirer_lecteurs_avec(base: &Path, id: &str, sddl: &str, conforme: &dyn Fn(&crate::natif::Securite) -> Result<(), String>) -> Result<(), String> {
+    if fs::symlink_metadata(base.join(id)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(());
     }
-    (sddl, sids)
+    crate::reponse::preparer_dossier_repli(base, id, sddl, false, conforme).map(|_| ())
 }
 
 /// Accès du handle de la racine : READ_CONTROL, WRITE_DAC, WRITE_OWNER, FILE_READ_ATTRIBUTES
@@ -284,6 +354,13 @@ pub fn verifier_racine() -> Result<(), String> {
     r
 }
 
+/// Droits de la racine relus par son handle (racine_conforme), sans rien poser
+fn relire_racine() -> Result<(), String> {
+    let f = ouvrir_racine()?;
+    let s = crate::natif::lire_securite_handle(&f).ok_or_else(|| "droits de la racine illisibles".to_string())?;
+    racine_conforme(&s)
+}
+
 /// SDDL de la racine : SYSTEM et administrateurs en contrôle total, lecteurs en lecture et parcours
 fn sddl_racine(lecteurs: &[Lecteur]) -> String {
     let mut sddl = SDDL_DOSSIER.to_string();
@@ -307,6 +384,32 @@ fn appliquer(lecteurs: &[Lecteur]) -> Result<(), String> {
     crate::natif::poser_droits_handle(&f, &sddl_racine(lecteurs)).map_err(|e| format!("pose du propriétaire ou des droits du dossier refusée ({e})"))?;
     let s = crate::natif::lire_securite_handle(&f).ok_or_else(|| format!("droits de {} illisibles", commun::dossier().display()))?;
     droits_conformes(&s, &[SID_SYSTEME, SID_ADMINISTRATEURS], &sids_lecteurs(lecteurs)).map_err(|e| format!("{} : {e}", commun::dossier().display()))
+}
+
+/// Droits de la racine pour les comptes autorisés (mal formés : aucun) ; pas lus (None, D-8) : rien n'est posé, les droits
+/// en place sont relus (C-1 : la racine reste vérifiée à chaque passage)
+fn poser_lecteurs(lecteurs: Option<&[Lecteur]>) -> Result<(), String> {
+    let pose = match lecteurs {
+        Some(l) => appliquer(l),
+        None => relire_racine(),
+    };
+    let comptes = lecteurs.map_or(0, |l| sids_lecteurs(l).len());
+    if let Some(d) = lecture_rendue(&FERMEE_DEPUIS, comptes, pose.is_ok()) {
+        commun::journal(&format!("protection des données : lecture rendue à {comptes} compte(s) autorisé(s) {} ms après le début de la pose des droits au démarrage", d.as_millis()));
+    }
+    pose
+}
+
+/// Racine fermée aux comptes autorisés depuis cet instant (prendre_racine), None une fois leur lecture rendue : mesure
+/// seulement, écrite au journal, aucun effet sur les droits
+static FERMEE_DEPUIS: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Durée sans lecture à dire, une fois par démarrage : droits posés pour au moins un compte (testé)
+pub fn lecture_rendue(fermee: &std::sync::Mutex<Option<std::time::Instant>>, comptes: usize, posee: bool) -> Option<Duration> {
+    if comptes == 0 || !posee {
+        return None;
+    }
+    fermee.lock().unwrap_or_else(|e| e.into_inner()).take().map(|d| d.elapsed())
 }
 
 /// icacls : avec /C (continuer sur erreur), le code de retour vaut 0 même quand un élément a échoué ;
@@ -477,6 +580,19 @@ pub fn trier_avec(dossier: &Path, racine: &Path, quarantaine: &Path, ecartes: &m
             Tri::Garder => {}
         }
     }
+}
+
+/// Décision pure (A-4) : élément écarté par le tri du démarrage (texte de trier_avec, relatif à la racine) qui est un fichier
+/// d'historique, alertes ou suivi des incidents, déjà mis de côté compris : texte pour SAN-013. Un élément impossible à
+/// écarter n'a pas bougé : INT-001 le dit
+pub fn historique_ecarte(element: &str) -> Option<String> {
+    const LIEN: &str = " (lien supprimé)";
+    let nom = element.strip_suffix(LIEN).unwrap_or(element).to_lowercase();
+    if nom.contains(['\\', '/']) || !nom.ends_with(".json") {
+        return None;
+    }
+    let historique = ["alertes", "suivi-incidents"].iter().any(|h| nom.strip_prefix(h).is_some_and(|r| r == ".json" || r.starts_with('-')));
+    historique.then(|| if element.ends_with(LIEN) { element.to_string() } else { format!("{element} (écarté au démarrage dans ecartes)") })
 }
 
 /// Dossier « ecartes » : lui-même soumis à la règle (un compte standard pourrait l'avoir créé d'avance, ou en
@@ -1516,6 +1632,8 @@ fn prendre_racine(racine: &Path, messages: &mut Vec<String>) -> Result<(), Strin
     };
     let id = prendre_racine_essais(racine, &outils, messages)?;
     *RACINE_PRISE.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
+    // Par le handle : propriétaire puis droits, plus personne d'autre ne peut y créer quoi que ce soit
+    *FERMEE_DEPUIS.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
     appliquer(&[])
 }
 
@@ -1630,6 +1748,7 @@ fn imposer(racine: &Path, messages: &mut Vec<String>) -> Result<(), String> {
         messages.push(format!("{} élément(s) d'un autre propriétaire, à plusieurs liens physiques ou lien(s) écarté(s) vers ecartes : {}", ecartes.len(),
             ecartes.iter().take(20).cloned().collect::<Vec<_>>().join(", ")));
     }
+    ecartes.iter().filter_map(|e| historique_ecarte(e)).for_each(commun::noter_historique_mis_de_cote);
     if ecartes.iter().any(|e| e.contains("IMPOSSIBLE")) {
         return Err("un élément d'un autre propriétaire n'a pas pu être écarté".into());
     }
@@ -1648,7 +1767,11 @@ fn imposer(racine: &Path, messages: &mut Vec<String>) -> Result<(), String> {
     reinitialiser_contenu(racine, &proprietaire_acceptable);
     crate::notifications::preparer_dossier()?;
     crate::api::proteger_jeton()?;
-    appliquer(&lecteurs())
+    let lecteurs = lecteurs();
+    if !matches!(lecteurs, Lecteurs::Lus(_)) {
+        retirer_lecteurs(racine, crate::incidents::DOSSIER_CHRONOLOGIES)?;
+    }
+    poser_lecteurs(lecteurs.a_servir())
 }
 
 /// Désinstallation sans GARDER_DONNEES (lot A, point 4 accordé le 2026-11-23) : le contenu du dossier de données est
@@ -1933,15 +2056,50 @@ pub fn autoriser(sid: &str) -> Result<String, String> {
     if !sid_valide(sid) {
         return Err("identifiant de compte invalide".into());
     }
-    let mut l = lecteurs();
+    autoriser_dans(LECTEURS, &commun::dossier().join(LECTEURS), sid, &nom_de, &poser_lecteurs)
+}
+
+/// `autoriser` dans le fichier `chemin`, suivi sous le nom `nom_fichier` : nom du compte et pose des droits fournis (tests :
+/// dossier de travail)
+pub fn autoriser_dans(nom_fichier: &str, chemin: &Path, sid: &str, nom_de: &dyn Fn(&str) -> String,
+                      poser: &dyn Fn(Option<&[Lecteur]>) -> Result<(), String>) -> Result<String, String> {
+    // Non chargée (D-8) : la compléter écraserait la liste posée par l'administrateur
+    // Une seule lecture : la commande tient le verrou du moniteur
+    let mut l = match lecteurs_de(nom_fichier, chemin, false) {
+        Lecteurs::Lus(l) => l,
+        Lecteurs::NonLus => return Err(format!("{nom_fichier} présent mais illisible : liste des comptes autorisés et droits inchangés (voir journal.txt)")),
+        Lecteurs::MalFormes => return Err(format!("{nom_fichier} lu mal formé (une seule lecture) : liste et droits inchangés par cette commande ; si cela dure, \
+            la lecture est retirée à tous les comptes : corriger ou supprimer ce fichier en administrateur (voir journal.txt)")),
+    };
     let nom = nom_de(sid);
     if !l.iter().any(|x| x.sid == sid) {
         l.push(Lecteur { sid: sid.into(), nom: if nom.is_empty() { sid.into() } else { nom.clone() } });
-        let _ = commun::ecrire("lecteurs.json", &l);
+        // Non enregistré (S-04) : les droits seraient retirés au passage suivant, rien n'est posé
+        commun::ecrire_suivi(nom_fichier, chemin, &l).map_err(|e| format!("liste des comptes autorisés non enregistrée ({e}) : droits inchangés"))?;
     }
-    appliquer(&l).map_err(|e| format!("pose des droits refusée par Windows ({e})"))?;
+    poser(Some(&l)).map_err(|e| format!("pose des droits refusée par Windows ({e})"))?;
     commun::journal(&format!("protection des données : accès en lecture accordé à {}", if nom.is_empty() { sid } else { &nom }));
     Ok(if nom.is_empty() { sid.into() } else { nom })
+}
+
+/// Un passage de la boucle sur le fichier `chemin`, suivi sous le nom `nom` : comptes autorisés, le compte de la console
+/// s'il n'y en a aucun, puis pose des droits ; console et pose fournies (tests : dossier de travail). Comptes non chargés
+/// (D-8) : rien n'est réécrit, liste rendue vide (nouvel essai dans une minute) ; pas lus : rien n'est posé, mal formés :
+/// droits posés sans lecteur
+pub fn passage_lecteurs(nom: &str, chemin: &Path, console: &dyn Fn() -> Option<Lecteur>,
+                        poser: &dyn Fn(Option<&[Lecteur]>) -> Result<(), String>) -> (Vec<Lecteur>, Result<(), String>) {
+    let mut l = match lecteurs_de(nom, chemin, true) {
+        Lecteurs::Lus(l) => l,
+        non_charges => return (Vec::new(), poser(non_charges.a_servir())),
+    };
+    if l.is_empty() {
+        if let Some(u) = console() {
+            l.push(u);
+            let _ = commun::ecrire_suivi(nom, chemin, &l);
+        }
+    }
+    let resultat = poser(Some(&l));
+    (l, resultat)
 }
 
 pub fn demarrer(alertes: std::sync::Arc<std::sync::Mutex<Vec<commun::Alerte>>>) {
@@ -1954,15 +2112,8 @@ pub fn demarrer(alertes: std::sync::Arc<std::sync::Mutex<Vec<commun::Alerte>>>) 
         let mut annonce = false;
         let mut en_echec = false;
         loop {
-            let mut l = lecteurs();
-            if l.is_empty() {
-                if let Some(u) = utilisateur_console() {
-                    l.push(u);
-                    let _ = commun::ecrire("lecteurs.json", &l);
-                }
-            }
             // Par le handle de la racine (C-1) ; une racine qui ne s'ouvre plus sans lien arrête toute écriture dessous
-            let resultat = appliquer(&l);
+            let (l, resultat) = passage_lecteurs(LECTEURS, &commun::dossier().join(LECTEURS), &utilisateur_console, &poser_lecteurs);
             commun::definir_racine_verifiee(resultat.is_ok());
             if !l.is_empty() && !annonce && resultat.is_ok() {
                 commun::journal(&format!("protection des données : lecture réservée à SYSTEM, aux administrateurs et à {}",
@@ -1975,8 +2126,14 @@ pub fn demarrer(alertes: std::sync::Arc<std::sync::Mutex<Vec<commun::Alerte>>>) 
                 alertes.lock().unwrap().push(alerte_echec(e));
             }
             en_echec = echec.is_some();
-            // Personne n'est encore connecté (démarrage du PC) : on réessaie bientôt
-            std::thread::sleep(Duration::from_secs(if l.is_empty() { 60 } else { 3600 }));
+            // Personne n'est encore connecté (démarrage du PC), ou liste non chargée (D-8) : on réessaie bientôt. Liste lue
+            // mal formée entre-temps (fil « chronologies ») : lecture retirée sans attendre l'heure
+            for _ in 0..if l.is_empty() { 1 } else { 60 } {
+                std::thread::sleep(Duration::from_secs(60));
+                if commun::mal_forme(LECTEURS) {
+                    break;
+                }
+            }
         }
     }).unwrap();
 }

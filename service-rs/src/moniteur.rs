@@ -101,6 +101,22 @@ pub fn vider_a_l_arret(en_cours: &AtomicBool, persistance: &Mutex<Vec<Alerte>>, 
     (sans_cle, avec_cle)
 }
 
+/// Attente avant de retenter une écriture d'alertes.json qui n'a pas abouti, sans alerte neuve (un essai en échec peut
+/// durer au moins 250 ms, sous le verrou du moniteur)
+const CADENCE_ALERTES: Duration = Duration::from_secs(30);
+
+/// Décision pure (S-02) : alertes.json à écrire à ce cycle ? Alerte neuve : aussitôt ; écriture précédente qui n'a pas
+/// abouti : de nouveau après CADENCE_ALERTES
+pub fn essai_alertes_du(modifiees: bool, a_ecrire: bool, depuis_essai: Duration) -> bool {
+    modifiees || (a_ecrire && depuis_essai >= CADENCE_ALERTES)
+}
+
+/// Décision pure (B-3) : reprise (suivi pas encore lu ou mis de côté) ou écriture (précédente en échec) du suivi des incidents
+/// à tenter à ce cycle, sans alerte neuve, pas plus souvent que CADENCE_ALERTES ?
+pub fn essai_suivi_du(permise: bool, modifie: bool, depuis_essai: Duration) -> bool {
+    (!permise || modifie) && depuis_essai >= CADENCE_ALERTES
+}
+
 pub struct Moniteur {
     partage: Arc<Partage>,
     console: bool,
@@ -113,10 +129,15 @@ pub struct Moniteur {
     executables_vus: HashSet<String>,
     apprentissage: bool,
     alertes: Vec<Alerte>,
+    /// Dernière écriture d'alertes.json retenue ou en échec : retentée (S-02)
+    alertes_a_ecrire: bool,
+    dernier_essai_alertes: Instant,
     /// Suivi des incidents (phase 4, PR 4.2), écrit avec alertes.json ; jamais réécrit s'il était illisible au démarrage
     suivis: Vec<crate::incidents::IncidentSuivi>,
     suivi_modifie: bool,
     suivi_ecriture_permise: bool,
+    /// Dernier essai de relecture d'un suivi dont l'écriture n'est pas permise
+    dernier_essai_suivi: Instant,
     /// Dernière ligne au SIEM pour une action retenue, par cible et par motif (phase 6, PR 6.2)
     retenues_siem: HashMap<String, u64>,
     /// Alertes non suivies faute de place (500 incidents non clos) depuis le démarrage (SAN-012, PR 4.4)
@@ -203,7 +224,7 @@ impl Moniteur {
             processus.demarrer(!console, move |nom, resultats| traiter_dns(&p, nom, resultats));
         }
 
-        let (suivis, suivi_ecriture_permise) = crate::incidents::lire_suivi();
+        let (suivis, suivi_ecriture_permise) = crate::incidents::lire_suivi().unwrap_or_default();
         let m = Moniteur {
             partage: partage.clone(),
             console,
@@ -216,9 +237,13 @@ impl Moniteur {
             apprentissage: exes.is_none(),
             executables_vus: exes.unwrap_or_default().into_iter().map(|e| e.to_lowercase()).collect(),
             alertes: commun::lire_alertes(),
+            // Après lire_alertes : historique pas lu, relu ou mis de côté sans attendre une alerte neuve (R-1)
+            alertes_a_ecrire: commun::alertes_en_attente(),
+            dernier_essai_alertes: Instant::now(),
             suivis,
             suivi_modifie: false,
             suivi_ecriture_permise,
+            dernier_essai_suivi: Instant::now(),
             retenues_siem: HashMap::new(),
             non_suivies: 0,
             blocages: commun::lire("blocages.json").unwrap_or_default(),
@@ -472,13 +497,14 @@ impl Moniteur {
             // Priorité normale : ce fil prend le verrou du Moniteur, qu'un fil en arrière-plan retiendrait sous charge
             std::thread::Builder::new().name("chronologies".into()).spawn(move || {
                 let mut calcules = std::collections::HashMap::new();
+                let mut connus = std::collections::HashSet::new();
                 while !p.arret.load(Ordering::Relaxed) {
                     // Sous le verrou : seulement les incidents à recalculer (50 au plus) et les identifiants suivis
-                    let (a_faire, ids) = {
+                    let (a_faire, ids, charge) = {
                         let g = m.lock().unwrap();
-                        (crate::incidents::a_recalculer(&g.suivis, &calcules, 50), g.suivis.iter().map(|i| i.id.clone()).collect())
+                        (crate::incidents::a_recalculer(&g.suivis, &calcules, 50), g.suivis.iter().map(|i| i.id.clone()).collect(), g.suivi_ecriture_permise)
                     };
-                    crate::incidents::calculer_chronologies(&a_faire, &ids, &mut calcules);
+                    crate::incidents::calculer_chronologies(&a_faire, &ids, charge, &mut connus, &mut calcules);
                     for _ in 0..60 {
                         if p.arret.load(Ordering::Relaxed) {
                             return;
@@ -616,8 +642,16 @@ impl Moniteur {
                     constats.extend(sante.observer_siem(crate::siem::compteurs(), t));
                     // SAN-013 : journal du service incomplet (audit du 2026-11-29, D-22)
                     constats.extend(sante.observer_journal(commun::lignes_non_ecrites(), t));
+                    // SAN-013 : historique des alertes mis de côté (lot A2)
+                    constats.extend(sante.observer_historique(&commun::historiques_mis_de_cote()));
                     // SAN-014 : configuration présente mais non chargée (audit du 2026-11-23, C-3)
                     constats.extend(sante.observer_config(configuration_non_chargee(), t));
+                    // SAN-014 : comptes autorisés mal formés, plus aucun lecteur (lot A2) ; dit aussi hors du dossier de données
+                    let (mal_formes, non_lus) = commun::etat_lecture("lecteurs.json");
+                    if let Some(a) = sante.observer_lecteurs(mal_formes, non_lus, t) {
+                        natif::journal_evenements(crate::sante::LECTEURS_MAL_FORMES, true);
+                        constats.push(a);
+                    }
                     // SAN-016 : sous-catégories d'audit coupées par une version précédente (DL-3)
                     constats.extend(sante.observer_audit(&baseline::sous_categories_notees()));
                     crate::notifications::publier_compteurs(crate::sante::compteurs(&etats, non_clos));
@@ -726,24 +760,22 @@ impl Moniteur {
             let cle = cle_alerte(&a);
             modifiees |= self.ajouter_alerte_brute(a, Some(cle));
         }
-        if modifiees {
+        if modifiees || self.alertes_a_ecrire {
             self.ecrire_alertes();
         }
+        // Suivi relu après coup, ou dont l'écriture précédente a échoué
+        self.reprendre_suivi(true);
+        self.ecrire_suivi();
         let _ = commun::ecrire("dns.json", &*self.partage.dns.lock().unwrap());
         commun::journal("arrêt");
     }
 
     /// alertes.json, borné aux 1000 dernières (cycle et arrêt)
     fn ecrire_alertes(&mut self) {
-        if self.alertes.len() > 1000 {
-            let surplus = self.alertes.len() - 1000;
-            self.alertes.drain(..surplus);
-        }
-        // Mise de côté d'un historique illisible encore en attente : rien n'est réécrit (relecture de #72, S72-02)
-        if !commun::ecriture_alertes_permise() {
-            return;
-        }
-        let _ = commun::ecrire("alertes.json", &self.alertes);
+        // Mise de côté d'un historique illisible encore en attente : rien n'est réécrit (relecture de #72, S72-02). Le suivi
+        // des incidents, lui, s'écrit : un compte qui tient alertes.json ouvert ne doit pas l'empêcher (D-3)
+        self.alertes_a_ecrire = !commun::ecrire_alertes(&mut self.alertes);
+        self.dernier_essai_alertes = Instant::now();
         self.ecrire_suivi();
     }
 
@@ -1084,8 +1116,12 @@ impl Moniteur {
         }
 
         let t = mesure::noter("cycle.chaines", t);
-        if alertes_modifiees {
+        if essai_alertes_du(alertes_modifiees, self.alertes_a_ecrire, self.dernier_essai_alertes.elapsed()) {
             self.ecrire_alertes();
+        }
+        if essai_suivi_du(self.suivi_ecriture_permise, self.suivi_modifie, self.dernier_essai_suivi.elapsed()) {
+            self.ecrire_suivi();
+            self.dernier_essai_suivi = Instant::now();
         }
         if exes_modifies {
             let _ = commun::ecrire("executables.json", &self.executables_vus.iter().collect::<Vec<_>>());
@@ -1280,8 +1316,26 @@ impl Moniteur {
         }
     }
 
+    /// Suivi pas lu, ou pas mis de côté, au démarrage : relu (un essai), puis les incidents ouverts en mémoire entre-temps
+    /// ajoutés. `aussitot` : commande d'administrateur et arrêt ; sinon pas plus souvent que CADENCE_ALERTES (lecture sous
+    /// le verrou du moniteur). Tant que l'écriture n'est pas permise, rien n'est conclu ni écrit (A-2)
+    fn reprendre_suivi(&mut self, aussitot: bool) {
+        if self.suivi_ecriture_permise || !(aussitot || self.dernier_essai_suivi.elapsed() >= CADENCE_ALERTES) {
+            return;
+        }
+        self.dernier_essai_suivi = Instant::now();
+        let Some((lus, true)) = crate::incidents::relire_suivi() else { return };
+        self.suivi_ecriture_permise = true;
+        commun::journal(&format!("suivi des incidents repris : {} incident(s) relu(s)", lus.len()));
+        let (suivis, perdus) = crate::incidents::fusionner_suivi(lus, std::mem::take(&mut self.suivis));
+        self.suivis = suivis;
+        self.non_suivies += perdus;
+        self.suivi_modifie |= !self.suivis.is_empty();
+    }
+
     /// Écrit le suivi s'il a changé et que l'écriture est permise
     fn ecrire_suivi(&mut self) {
+        self.reprendre_suivi(false);
         if self.suivi_modifie && self.suivi_ecriture_permise {
             if commun::ecrire(crate::incidents::FICHIER_SUIVI, &self.suivis).is_ok() {
                 self.suivi_modifie = false;
@@ -1499,8 +1553,9 @@ impl Moniteur {
             "incident" => {
                 let id = c.cible.clone().unwrap_or_default();
                 let Some(vers) = crate::incidents::etat_de(c.valeur.as_deref().unwrap_or("")) else { return Reponse::erreur("état inconnu.") };
+                self.reprendre_suivi(true);
                 if !self.suivi_ecriture_permise {
-                    return Reponse::erreur("Suivi des incidents illisible au démarrage : aucune transition n'est enregistrée.");
+                    return Reponse::erreur("Suivi des incidents illisible au démarrage : aucune transition n'est enregistrée tant qu'il n'a pas été relu ou mis de côté.");
                 }
                 let Some(i) = self.suivis.iter_mut().find(|i| i.id == id) else { return Reponse::erreur("Incident inconnu.") };
                 // Auteur vide (jeton du client illisible) : refusé par incidents::transition (S95-03)
@@ -2358,7 +2413,7 @@ pub(crate) fn cle_flux(niveau: &str, chemin: &str, processus: &str, ip: &str, bl
     format!("{niveau}|{chemin}|{processus}|{ip}{}", if bloquee { "|bloquee" } else { "" })
 }
 
-fn cle_alerte(a: &Alerte) -> String {
+pub(crate) fn cle_alerte(a: &Alerte) -> String {
     format!("{}|{}|{}|{}", a.niveau, a.chemin, a.destination, a.raisons.chars().take(40).collect::<String>())
 }
 

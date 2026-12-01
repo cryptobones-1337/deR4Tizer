@@ -102,8 +102,8 @@ registre! {
     SAN_010 = "SAN-010" : "interface absente d'une session active plus de 15 min" => Aucune;
     SAN_011 = "SAN-011" : "interface arrêtée à répétition (3 fois en une heure)" => Aucune;
     SAN_012 = "SAN-012" : "alertes non suivies (plus de 500 incidents non clos)" => Aucune;
-    SAN_013 = "SAN-013" : "historique du mini-SIEM (événements perdus ou non écrits, plafond du jour, purge par la taille) ou journal du service incomplet" => Aucune;
-    SAN_014 = "SAN-014" : "configuration présente mais non chargée" => Aucune;
+    SAN_013 = "SAN-013" : "historique du mini-SIEM (événements perdus ou non écrits, plafond du jour, purge par la taille), journal du service incomplet, historique des alertes ou suivi des incidents mis de côté" => Aucune;
+    SAN_014 = "SAN-014" : "configuration présente mais non chargée, ou liste des comptes autorisés mal formée" => Aucune;
     SAN_016 = "SAN-016" : "sous-catégories d'audit par défaut de Windows coupées par une version précédente" => Aucune;
     REP_001 = "REP-001" : "action de réponse toujours en cours : relance, jamais une levée" => Aucune;
     REP_002 = "REP-002" : "boucle d'actions arrêtée : actions automatiques retenues par la garde" => Aucune;
