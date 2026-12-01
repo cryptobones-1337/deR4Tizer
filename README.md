@@ -116,9 +116,10 @@ where filtering was turned on; on another network, if they do not answer, filter
 resumes when the upstream answers again. To follow a new network, turn filtering off and on again.
 
 Repair (`msiexec /fa`) stops and restarts the service; it is hidden from "Apps". A silent repair by a standard account is
-refused by Windows itself (elevation of the installer actions; error 1730 observed in a VM), checked by the integration scenario:
-same service process before and after. The launch condition of the package that names administrators refuses nothing:
-Windows Installer sets `AdminUser` for every caller of this per-machine package (finding N-1). A Windows without that
+refused by Windows itself (elevation of the installer actions; error 1730 observed in a VM); the integration scenario checks
+the refusal (same service process before and after), not its cause. The launch condition of the package that names administrators refuses nothing:
+for a repair of this installed per-machine package, Windows Installer sets `AdminUser` whoever asks (seen for a standard
+account and an administrator, finding N-1). A Windows without that
 protection of repairs is not covered, and a repair with an elevation prompt was not tried.
 
 Development: `.\construire-msi.ps1` builds the package (WiX 3.14, MS-RL licence, royalty-free); `.\mettre-a-jour.ps1`
