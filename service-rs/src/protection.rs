@@ -1907,17 +1907,11 @@ pub fn vider_racine() -> Result<(String, bool), String> {
     let racine = commun::dossier();
     let preuve = CleMachine.lire()?;
     // Sans preuve de création (S-05) : refus, ou racine tenue jusqu'à la fin
-    let tenue = controler_vidage(racine, &CleMachine, &preuve, &|f| controler_racine_44(f, racine))?;
-    let mut lien_retire = false;
-    if let Ok(m) = fs::symlink_metadata(racine) {
-        if est_lien(&m) {
-            supprimer_lien(racine);
-            if fs::symlink_metadata(racine).is_ok() {
-                return Err(format!("{} est un lien impossible à supprimer : rien n'est supprimé sous lui", racine.display()));
-            }
-            lien_retire = true;
-        }
-    }
+    let tenue = match controler_vidage(racine, &CleMachine, &preuve, &|f| controler_racine_44(f, racine))? {
+        Vidage::Suite(t) => t,
+        Vidage::Lien => None,
+    };
+    let lien_retire = retirer_lien_racine(racine)?;
     let absente = fs::symlink_metadata(racine).is_err();
     if absente && !crate::natif::creer_dossier_protege(racine, SDDL_DOSSIER) {
         return Err(format!("{} : racine vide et protégée impossible à créer", racine.display()));
@@ -1939,9 +1933,8 @@ pub fn vider_racine() -> Result<(String, bool), String> {
     let neufs = preuve.attente.iter().map(|a| (&a.nom, a.id)).chain(preuve.preparation.iter().map(|(n, i)| (n, *i)));
     let neufs_restes: Vec<String> = neufs.filter(|(_, id)| Some(*id) != identite)
         .filter_map(|(nom, id)| supprimer_neuf(&racine.with_file_name(nom), id).err()).collect();
-    let reconnue = absente || racine_reconnue(&preuve, identite);
-    if reconnue && neufs_restes.is_empty() && (absente || preuve.attente.is_some() || preuve.preparation.is_some()) {
-        CleMachine.ecrire(&Preuve { enregistree: true, identite, ecartee: preuve.ecartee.clone(), ..Preuve::default() })?;
+    if let Some(p) = preuve_apres_vidage(&preuve, identite, absente, !neufs_restes.is_empty()) {
+        CleMachine.ecrire(&p)?;
     }
     // Droits de la racine gardée, par le handle : SYSTEM et administrateurs seulement
     crate::natif::poser_droits_handle(&f, SDDL_DOSSIER).map_err(|e| format!("droits de la racine gardée refusés ({e})"))?;
@@ -2053,12 +2046,51 @@ pub fn annuler_a_la_desinstallation(annuler: &dyn Fn() -> Result<(String, bool),
     annuler_sous_tenue(racine, &CleMachine, &|f| controler_racine_44(f, racine), &commun::definir_racine_verifiee, annuler)
 }
 
+/// Racine tenue pour le nettoyage de la désinstallation, jusqu'à ce que cette valeur soit relâchée
+pub struct RacineTenue<'a> {
+    _f: Option<fs::File>,
+    _drapeau: Option<&'a dyn Fn(bool)>,
+}
+
+/// Racine lisible et modifiable par le nettoyage de la désinstallation
+pub fn tenir_pour_nettoyer<'a>(_racine: &Path, _registre: &dyn RegistrePreuve, _controle: &dyn Fn(&fs::File) -> Result<(), String>,
+                               _drapeau: &'a dyn Fn(bool)) -> Result<Option<RacineTenue<'a>>, String> {
+    Ok(Some(RacineTenue { _f: None, _drapeau: None }))
+}
+
+/// Ce que la désinstallation fait de la racine : `Suite` (tenue, ou reconnue ou absente), ou lien à retirer
+pub enum Vidage {
+    Suite(Option<fs::File>),
+    Lien,
+}
+
+/// Retire le lien mis à la place de la racine, jamais sa cible ; rend vrai s'il y en avait un
+pub fn retirer_lien_racine(racine: &Path) -> Result<bool, String> {
+    if let Ok(m) = fs::symlink_metadata(racine) {
+        if est_lien(&m) {
+            supprimer_lien(racine);
+            if fs::symlink_metadata(racine).is_ok() {
+                return Err(format!("{} est un lien impossible à supprimer : rien n'est supprimé sous lui", racine.display()));
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Preuve à écrire après un vidage (pur) : la racine gardée, et l'attente et la préparation oubliées ; None : rien à écrire
+pub fn preuve_apres_vidage(preuve: &Preuve, identite: Option<IdentiteRacine>, absente: bool, restes: bool) -> Option<Preuve> {
+    let reconnue = absente || racine_reconnue(preuve, identite);
+    (reconnue && !restes && (absente || preuve.attente.is_some() || preuve.preparation.is_some()))
+        .then(|| Preuve { enregistree: true, identite, ecartee: preuve.ecartee.clone(), ..Preuve::default() })
+}
+
 /// Contrôle de la racine avant de la vider à la désinstallation (S-05) : refus, ou racine tenue à garder jusqu'à la fin. Lien :
-/// Ok(None), il est retiré par l'appelant, jamais sa cible (J-06) ; un refus d'annuler vaut pour toute racine présente (J-03)
-pub fn controler_vidage(racine: &Path, registre: &dyn RegistrePreuve, preuve: &Preuve, controle: &dyn Fn(&fs::File) -> Result<(), String>) -> Result<Option<fs::File>, String> {
+/// il est retiré par l'appelant, jamais sa cible (J-06) ; un refus d'annuler vaut pour toute racine présente (J-03)
+pub fn controler_vidage(racine: &Path, registre: &dyn RegistrePreuve, preuve: &Preuve, controle: &dyn Fn(&fs::File) -> Result<(), String>) -> Result<Vidage, String> {
     let m = fs::symlink_metadata(racine);
     if m.as_ref().is_ok_and(est_lien) {
-        return Ok(None);
+        return Ok(Vidage::Lien);
     }
     let tenue = tenir_racine(racine, preuve, controle)?;
     let absente = m.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
@@ -2067,7 +2099,7 @@ pub fn controler_vidage(racine: &Path, registre: &dyn RegistrePreuve, preuve: &P
         noter_refus(registre, preuve, false)?;
         return Err(format!("{} : annulation de la baseline refusée juste avant, contenu laissé", racine.display()));
     }
-    Ok(tenue)
+    Ok(Vidage::Suite(tenue))
 }
 
 /// Racine ouverte telle qu'une 4.4 la laisse : propriétaire et DACL lus sur ce handle ; lecteurs.json n'est lu que si la DACL a

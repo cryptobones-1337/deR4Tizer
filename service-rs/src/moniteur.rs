@@ -3230,11 +3230,22 @@ pub fn nettoyer() {
             }
         }
     }
-    let marqueur = commun::dossier().join("journal-dns-active-par-deR4Tizer");
-    if marqueur.exists() && evenements::activer_journal(JOURNAL_DNS, false) {
-        let _ = fs::remove_file(marqueur);
-        println!("Journal DNS de Windows désactivé (il l'était avant deR4Tizer).");
+    if let Some(ligne) = nettoyer_marqueur_dns(commun::dossier(), true, &|| evenements::activer_journal(JOURNAL_DNS, false)) {
+        println!("{ligne}");
     }
+}
+
+const MARQUEUR_DNS: &str = "journal-dns-active-par-deR4Tizer";
+
+/// Journal DNS de Windows rendu à son état d'avant deR4Tizer (`couper`) si `racine` a le marqueur, puis marqueur retiré ;
+/// ligne à dire. `_permis` : racine lisible par le nettoyage
+pub fn nettoyer_marqueur_dns(racine: &Path, _permis: bool, couper: &dyn Fn() -> bool) -> Option<String> {
+    let marqueur = racine.join(MARQUEUR_DNS);
+    if marqueur.exists() && couper() {
+        let _ = fs::remove_file(marqueur);
+        return Some("Journal DNS de Windows désactivé (il l'était avant deR4Tizer).".into());
+    }
+    None
 }
 
 /// Décision du blocage automatique d'une adresse des listes de menaces : source du niveau 3 (Spamhaus DROP, Feodo

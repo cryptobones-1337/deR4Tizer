@@ -1252,8 +1252,23 @@ pub fn desactiver_panique(pf: &dyn PareFeuPanique, effacer_drapeau: &dyn Fn() ->
     effacer_drapeau()
 }
 
+const DRAPEAU_PANIQUE: &str = "panique-active";
+
 fn drapeau_panique() -> PathBuf {
-    commun::dossier().join("panique-active")
+    commun::dossier().join(DRAPEAU_PANIQUE)
+}
+
+/// Drapeau du mode panique présent dans `racine`
+pub fn drapeau_present_dans(racine: &Path) -> bool {
+    racine.join(DRAPEAU_PANIQUE).exists()
+}
+
+/// Efface le drapeau du mode panique de `racine`
+pub fn effacer_drapeau_dans(racine: &Path) -> Result<(), String> {
+    match fs::remove_file(racine.join(DRAPEAU_PANIQUE)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("drapeau du mode panique non effacé : {e}")),
+        _ => Ok(()),
+    }
 }
 
 /// Une commande du mode panique pose ou retire ses règles : l'état est un instant « incertain », sans que ce soit un
@@ -1339,11 +1354,11 @@ pub fn etat_provisoire(drapeau: bool) -> EtatPanique {
 
 /// Au démarrage du service : aucune requête au pare-feu
 pub fn etat_provisoire_panique() {
-    ETAT_PANIQUE.store(etat_provisoire(drapeau_panique().exists()) as u8, std::sync::atomic::Ordering::Relaxed);
+    ETAT_PANIQUE.store(etat_provisoire(drapeau_present_dans(commun::dossier())) as u8, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn lire_etat_panique() -> EtatPanique {
-    let drapeau = drapeau_panique().exists();
+    let drapeau = drapeau_present_dans(commun::dossier());
     match politique() {
         Ok(p) => etat_panique_de(&PareFeuWindows(p), drapeau),
         // Règles illisibles : avec le drapeau, rien ne dit qu'elles sont là
@@ -1378,12 +1393,9 @@ pub fn panique(activer: bool, epargnees: &[std::net::Ipv4Addr]) -> Result<String
     let p = politique().map_err(|e| e.to_string())?;
     let pf = PareFeuWindows(p);
     let resultat = if !activer {
-        desactiver_panique(&pf, &|| match fs::remove_file(drapeau_panique()) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("drapeau du mode panique non effacé : {e}")),
-            _ => Ok(()),
-        })
+        desactiver_panique(&pf, &|| effacer_drapeau_dans(commun::dossier()))
         .map(|_| "Mode panique désactivé : Internet de nouveau accessible.".to_string())
-    } else if etat_panique_de(&pf, drapeau_panique().exists()) == EtatPanique::Active {
+    } else if etat_panique_de(&pf, drapeau_present_dans(commun::dossier())) == EtatPanique::Active {
         Ok("Mode panique déjà actif.".to_string())
     } else {
         let mut adresses = plages_internet(epargnees);

@@ -5525,6 +5525,8 @@ fn donnees_indicateur_de_racine_ecartee() {
     // La désinstallation ne retire pas l'indicateur
     let p = include_str!("protection.rs").replace("\r\n", "\n");
     let v = &p[p.find("pub fn vider_racine()").unwrap()..];
+    assert!(v[..v.find("\n}\n").unwrap()].contains("preuve_apres_vidage(&preuve, identite, absente, "));
+    let v = &p[p.find("pub fn preuve_apres_vidage(").unwrap()..];
     assert!(v[..v.find("\n}\n").unwrap()].contains("ecartee: preuve.ecartee.clone()"));
 }
 
@@ -5610,7 +5612,7 @@ fn donnees_s05_desinstallation_sans_preuve_cablage() {
     assert!(c.contains("tenir_racine(racine, preuve, ") && c.contains("preuve.refus"), "annulation refusée juste avant : rien n'est vidé");
     let v = corps("pub fn vider_racine()");
     let tenue = v.find("controler_vidage(racine, &CleMachine, &preuve, ").expect("racine contrôlée avant de vider");
-    assert!(tenue < v.find("supprimer_lien(racine)").unwrap(), "un lien à la racine n'est pas retiré avant le contrôle");
+    assert!(tenue < v.find("retirer_lien_racine(racine)").unwrap() && !v.contains("supprimer_lien("), "un lien à la racine n'est pas retiré avant le contrôle");
     let vider = v.find("vider_contenu(racine").unwrap();
     assert!(tenue < v.find("poser_droits_handle(").unwrap() && vider < v.find("drop(tenue);").expect("tenue jusqu'à la fin"), "aucun handle relâché entre les deux");
 }
@@ -5816,7 +5818,7 @@ fn donnees_j01_annulation_sous_tenue() {
     assert_eq!(*tenue_au_changement.borrow(), vec![(true, true), (false, true)], "vrai puis faux, la racine tenue les deux fois");
     assert!(!tenue(), "relâchée");
     assert!(!e.preuve.lire().unwrap().refus);
-    assert!(matches!(controler_vidage(&e.racine, &e.preuve, &e.preuve.lire().unwrap(), &oui), Ok(Some(_))), "vidage permis");
+    assert!(matches!(controler_vidage(&e.racine, &e.preuve, &e.preuve.lire().unwrap(), &oui), Ok(crate::protection::Vidage::Suite(Some(_)))), "vidage permis");
     // Incomplète (Ok faux, ou Err) : refus noté, vidage refusé une fois
     let incomplete = || Ok(("incomplète".to_string(), false));
     let echec = || Err("échec".to_string());
@@ -5857,9 +5859,9 @@ fn donnees_j03_refus_vaut_pour_une_racine_reconnue() {
     *e.preuve.preuve.borrow_mut() = p.clone();
     assert!(controler_vidage(&e.racine, &e.preuve, &p, &oui).is_err());
     assert_eq!(e.preuve.lire().unwrap(), Preuve { refus: false, ..p.clone() }, "note consommée, preuve intacte");
-    assert!(matches!(controler_vidage(&e.racine, &e.preuve, &Preuve { refus: false, ..p.clone() }, &oui), Ok(None)));
+    assert!(matches!(controler_vidage(&e.racine, &e.preuve, &Preuve { refus: false, ..p.clone() }, &oui), Ok(crate::protection::Vidage::Suite(None))));
     std::fs::remove_dir(&e.racine).unwrap();
-    assert!(matches!(controler_vidage(&e.racine, &e.preuve, &p, &oui), Ok(None)), "absente");
+    assert!(matches!(controler_vidage(&e.racine, &e.preuve, &p, &oui), Ok(crate::protection::Vidage::Suite(None))), "absente");
     let _ = std::fs::remove_dir_all(&e.base);
 }
 
@@ -5876,7 +5878,7 @@ fn donnees_j06_lien_sans_preuve_retire() {
     let oui = |_: &std::fs::File| -> Result<(), String> { panic!("cible contrôlée") };
     let jamais = || -> Result<(String, bool), String> { panic!("annulation derrière un lien") };
     assert!(annuler_sous_tenue(&e.racine, &e.preuve, &oui, &|_| panic!("drapeau"), &jamais).is_err());
-    assert!(matches!(controler_vidage(&e.racine, &e.preuve, &e.preuve.lire().unwrap(), &oui), Ok(None)), "lien à retirer");
+    assert!(matches!(controler_vidage(&e.racine, &e.preuve, &e.preuve.lire().unwrap(), &oui), Ok(crate::protection::Vidage::Lien)), "lien à retirer");
     assert!(std::fs::symlink_metadata(&e.racine).is_ok() && cible.join("temoin").exists());
     std::fs::remove_dir(&e.racine).unwrap();
     let _ = std::fs::remove_dir_all(&e.base);
