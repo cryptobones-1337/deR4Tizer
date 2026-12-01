@@ -10123,6 +10123,58 @@ fn relance_relue_conforme() {
     assert!(!c(&x.replace("<GroupId>S-1-5-32-545</GroupId>", "<GroupId>S-1-5-32-545</GroupId><UserId>x</UserId>"), i), "un compte");
 }
 
+/// La définition relue est lue par éléments, sans dépendre de la mise en forme rendue par schtasks (D-4, suite) : une seule
+/// action, rien d'étranger à ce que `definition_tache` pose
+#[test]
+fn relance_relue_une_seule_action() {
+    use crate::relance::{definition_conforme as c, definition_tache};
+    let i = r"C:\Program Files\deR4Tizer & co\deR4Tizer.exe";
+    let x = definition_tache(i);
+    let avec = |avant: &str, ajout: &str| {
+        assert_eq!(x.matches(avant).count(), 1, "repère unique : {avant}");
+        x.replace(avant, &format!("{ajout}{avant}"))
+    };
+    for ajout in [
+        "<Exec><Command>C:\\autre.exe</Command></Exec>",
+        "<Exec>\r\n <Command >C:\\autre.exe</Command></Exec>",
+        "<t:Exec xmlns:t=\"x\"><t:Command>C:\\autre.exe</t:Command></t:Exec>",
+        "<ComHandler><ClassId>{0}</ClassId></ComHandler>",
+        "<SendEmail/>",
+        "<ShowMessage><Body>x</Body></ShowMessage>",
+    ] {
+        assert!(!c(&avec("</Actions>", ajout), i), "action étrangère acceptée : {ajout}");
+    }
+    for ajout in ["<BootTrigger/>", "<RegistrationTrigger><Enabled>true</Enabled></RegistrationTrigger>", "<EventTrigger/>", "<IdleTrigger/>",
+        "<CalendarTrigger/>", "<SessionStateChangeTrigger/>", "<LogonTrigger/>", "<TimeTrigger/>"] {
+        assert!(!c(&avec("</Triggers>", ajout), i), "déclencheur étranger accepté : {ajout}");
+    }
+    assert!(!c(&avec("<Actions ", "<Data><z/></Data>"), i), "données libres");
+    assert!(!c(&avec("</Principals>", "<Principal id=\"b\"><GroupId>S-1-5-32-544</GroupId></Principal>"), i), "second compte");
+    // Textes attendus présents ailleurs que dans leur élément : commentaire, CDATA, jamais comptés
+    let action = "<Command>C:\\Program Files\\deR4Tizer &amp; co\\deR4Tizer.exe</Command>";
+    assert_eq!(x.matches(action).count(), 1);
+    for (d, f) in [("<!--", "-->"), ("<![CDATA[", "]]>")] {
+        assert!(!c(&x.replace(action, &format!("{d}{action}{f}<Command>C:\\autre.exe</Command>")), i), "texte attendu dans {d}");
+        assert!(!c(&x.replace("</Task>", &format!("{d}</Task>")), i), "{d} jamais fermé");
+    }
+    // Mise en forme différente : toujours conforme
+    assert!(c(&x, i));
+    assert!(c(&x.replace("\n", "\r\n"), i));
+    assert!(c(&format!("<!-- \\deR4Tizer -->{x}"), i), "commentaire sans effet");
+    assert!(c(&x.replace("<Enabled>true</Enabled>", ""), i), "valeurs par défaut omises");
+}
+
+/// La définition ne passe plus par le dossier d'installation (D-4, suite) ; test de structure, `poser` exige SYSTEM
+#[test]
+fn relance_definition_hors_du_dossier_d_installation() {
+    let s = include_str!("relance.rs").replace("\r\n", "\n");
+    let debut = s.find("pub fn poser()").expect("poser");
+    let corps = &s[debut..debut + s[debut..].find("\n}\n").expect("fin de poser")];
+    assert!(!corps.contains("relance-tache.xml"), "définition encore écrite dans le dossier d'installation");
+    assert!(!corps.contains("ecrire_fichier("), "écriture sans descripteur");
+    assert!(corps.contains("avec_definition(&fichier_definition(),"), "fichier neuf, droits dès la création, retiré dans tous les cas");
+}
+
 #[test]
 fn relance_droits_sans_ecriture_de_tiers() {
     use crate::natif::{Ace, Securite};
