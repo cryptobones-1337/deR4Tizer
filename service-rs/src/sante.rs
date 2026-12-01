@@ -275,10 +275,11 @@ impl Sante {
         let nouveaux = mis_de_cote.get(self.historiques_signales..).filter(|n| !n.is_empty())?;
         self.historiques_signales = mis_de_cote.len();
         let noms = nouveaux.iter().take(5).map(String::as_str).collect::<Vec<_>>().join(", ");
-        Some(constat(regles::SAN_013, "Alerte", "historique des alertes",
-            format!("historique des alertes (alertes.json) illisible en entier : mis de côté et pas rechargé, {} fichier(s) : {noms}{}. Des alertes d'avant ne sont \
-                plus dans la liste, elles restent dans ces fichiers du dossier de données (une copie « partiel » : les alertes lisibles restent dans la liste). \
-                Un programme a pu tenir le fichier ouvert ou l'abîmer", nouveaux.len(), if nouveaux.len() > 5 { "…" } else { "" })))
+        Some(constat(regles::SAN_013, "Alerte", "historique mis de côté",
+            format!("historique des alertes ou suivi des incidents mis de côté et pas rechargé, {} fichier(s) : {noms}{}. Raison dans le nom : non-lu (tenu ouvert), \
+                refuse (propriétaire ou lien), illisible, trop-grand, partiel (copie : le reste est dans la liste). Des alertes ou des incidents d'avant ne sont plus \
+                dans la liste, ils restent dans ces fichiers du dossier de données. Un programme a pu tenir le fichier ouvert ou l'abîmer",
+                nouveaux.len(), if nouveaux.len() > 5 { "…" } else { "" })))
     }
 }
 
@@ -301,8 +302,13 @@ impl Sante {
     }
 
     /// SAN-014 pour lecteurs.json mal formé (pure, testée ; décision du mainteneur du 2026-11-30) : plus aucun compte n'a la
-    /// lecture, le fichier n'est pas réparé. Même rythme que `observer_config`
-    pub fn observer_lecteurs(&mut self, mal_formes: bool, _non_lus: bool, t: i64) -> Option<Alerte> {
+    /// lecture, le fichier n'est pas réparé. Même rythme que `observer_config`, mais un nouvel épisode seulement après une
+    /// liste chargée ou vue absente : pas lue (`non_lus`), l'état d'avant est gardé, sinon un compte qui garde un handle ouvert
+    /// lèverait une alerte critique à chaque verrou posé et retiré (audit du lot A2, A-3)
+    pub fn observer_lecteurs(&mut self, mal_formes: bool, non_lus: bool, t: i64) -> Option<Alerte> {
+        if non_lus {
+            return None;
+        }
         if !mal_formes {
             self.san014_lecteurs = None;
             return None;

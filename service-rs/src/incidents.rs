@@ -395,7 +395,7 @@ fn mettre_de_cote(f: &std::path::Path, raison: &str, copier: bool) -> bool {
 fn deplacer_de_cote(f: &std::path::Path, raison: &str, copier: bool) -> Option<String> {
     // Rien tant que la racine n'est pas sûre, renommage compris (comme pour alertes.json, S-06). Fichier refusé (propriétaire,
     // lien) : renommé sans être ouvert ni suivi
-    if commun::garde_racine(f).is_err() || (raison != REFUSE && !commun::lecture_fichier_autorisee(f)) {
+    if commun::garde_racine(f).is_err() || (raison != commun::REFUSE && !commun::lecture_fichier_autorisee(f)) {
         return None;
     }
     let horodatage = commun::filetime(std::time::SystemTime::now());
@@ -409,9 +409,6 @@ fn deplacer_de_cote(f: &std::path::Path, raison: &str, copier: bool) -> Option<S
     };
     fait.then(|| cote.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
 }
-
-/// Raison d'une mise de côté d'un fichier refusé par le contrôle (propriétaire, lien, liens physiques)
-const REFUSE: &str = "refuse";
 
 /// Suivi au démarrage : incidents et écriture permise (`lire_suivi_de`) ; None, ou écriture pas permise : à relire
 pub fn lire_suivi() -> Option<(Vec<IncidentSuivi>, bool)> {
@@ -446,7 +443,7 @@ pub fn lire_suivi_de(f: &std::path::Path, lu: commun::Lecture, relecture: bool) 
         commun::Lecture::Absent => (false, 0, None),
         commun::Lecture::Refusee(commun::REFUS_PROTECTION) => return None,
         commun::Lecture::Refusee(_) if !relecture => return None,
-        commun::Lecture::Refusee(_) => return Some((Vec::new(), mettre_de_cote(f, REFUSE, false))),
+        commun::Lecture::Refusee(_) => return Some((Vec::new(), mettre_de_cote(f, commun::REFUSE, false))),
         commun::Lecture::TropGrand => (true, TAILLE_MAX_SUIVI + 1, None),
         commun::Lecture::Octets(o) => (true, o.len() as u64, String::from_utf8(o).ok()),
     };

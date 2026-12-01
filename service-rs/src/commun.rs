@@ -826,7 +826,7 @@ pub fn lire_alertes_de(f: &Path, lire: &mut dyn FnMut() -> Lecture, attente: &Mi
         Lecture::TropGrand => (true, TAILLE_MAX_ALERTES + 1, None),
         // Refusé (propriétaire, lien) : rien n'en est lu, mais il n'est pas absent, l'écraser perdrait l'historique (S-08)
         Lecture::Refusee(r) => {
-            *attente.lock().unwrap() = Some((NON_LU, false));
+            *attente.lock().unwrap() = Some((REFUSE, false));
             journal(&format!("alertes.json refusé ({r}) : historique repris à vide, fichier mis de côté avant la première écriture"));
             return Vec::new();
         }
@@ -862,6 +862,8 @@ pub type MiseDeCoteEnAttente = Mutex<Option<(&'static str, bool)>>;
 static MISE_DE_COTE_EN_ATTENTE: MiseDeCoteEnAttente = Mutex::new(None);
 /// Raison d'une mise de côté en attente parce que le fichier n'a pas pu être lu (D-3)
 const NON_LU: &str = "non-lu";
+/// Raison d'une mise de côté d'un fichier refusé par le contrôle (propriétaire, lien, liens physiques : S-08)
+pub const REFUSE: &str = "refuse";
 
 /// Mise de côté d'alertes.json en attente : une écriture est à tenter sans attendre une alerte neuve (R-1)
 pub fn alertes_en_attente() -> bool {
@@ -885,7 +887,7 @@ pub fn ecriture_alertes_permise_de(f: &Path, alertes: &mut Vec<Alerte>, lire: &m
     if garde_racine(f).is_err() {
         return false;
     }
-    if raison == NON_LU {
+    if raison == NON_LU || raison == REFUSE {
         if let Lecture::Octets(o) = lire() {
             if let DecisionAlertes::Lire(mut lues, 0) = decision_alertes(true, o.len() as u64, Some(&o)) {
                 let connus: HashSet<&str> = alertes.iter().map(|a| a.id.as_str()).filter(|id| !id.is_empty()).collect();
@@ -1293,15 +1295,29 @@ pub fn raison_mal_forme(raison: &str) -> bool {
     raison.starts_with(MAL_FORME)
 }
 
-/// Contenu mal formé à confirmer par une seconde lecture
-pub fn confirmer_mal_forme<T>(lu: Lu<T>, _relire: &mut dyn FnMut() -> Lu<T>) -> Lu<T> {
-    lu
+/// Décision pure (A-8) : un contenu mal formé n'est conclu qu'après une seconde lecture, qui décide (fichier édité en place,
+/// lu entre la troncature et l'écriture) ; tout autre résultat est rendu tel quel
+pub fn confirmer_mal_forme<T>(lu: Lu<T>, relire: &mut dyn FnMut() -> Lu<T>) -> Lu<T> {
+    match &lu {
+        Lu::NonCharge(raison) if raison_mal_forme(raison) => relire(),
+        _ => lu,
+    }
 }
 
-/// Copie `f` vers `dest`, créé neuf (jamais un fichier ou un lien posé à ce nom)
+/// Attente avant la seconde lecture de `confirmer_mal_forme`
+const DELAI_CONFIRMATION: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Copie `f` vers `dest`, créé neuf (jamais un fichier ou un lien posé à ce nom) ; copie ratée : `dest` ne reste pas, vide ou
+/// tronqué (A-9)
 pub fn copier_neuf(f: &Path, dest: &Path) -> std::io::Result<()> {
-    ouvrir_pour_ecrire(fs::OpenOptions::new().write(true).create_new(true), dest)
-        .and_then(|mut d| fs::File::open(f).and_then(|mut s| std::io::copy(&mut s, &mut d)).map(|_| ()))
+    let mut source = fs::File::open(f)?;
+    let mut d = ouvrir_pour_ecrire(fs::OpenOptions::new().write(true).create_new(true), dest)?;
+    let r = std::io::copy(&mut source, &mut d);
+    drop(d);
+    if r.is_err() {
+        let _ = fs::remove_file(dest);
+    }
+    r.map(|_| ())
 }
 
 /// Fichiers présents mais non chargés à leur dernière lecture par `lire_etat` (C-3), en minuscules, vrai si le contenu a été
@@ -1324,14 +1340,28 @@ pub fn mal_forme(nom: &str) -> bool {
     NON_CHARGES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.get(&cle_fichier(nom)) == Some(&true))
 }
 
-/// `non_charge` : None si le fichier a été chargé ou vu absent, sinon la raison de `lu_de`
-fn noter_lecture(nom: &str, non_charge: Option<&str>) {
+/// Dernière lecture de `nom` : (mal formé, présent mais pas lu) ; (faux, faux) : chargé, vu absent ou jamais lu (A-3)
+pub fn etat_lecture(nom: &str) -> (bool, bool) {
+    match NON_CHARGES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.get(&cle_fichier(nom)).copied()) {
+        None => (false, false),
+        Some(mal_forme) => (mal_forme, !mal_forme),
+    }
+}
+
+/// `non_charge` : None si le fichier a été chargé ou vu absent, sinon la raison de `lu_de` ; mal formé n'est noté que
+/// `confirme` (A-8), sinon l'état d'avant est gardé
+fn noter_lecture(nom: &str, non_charge: Option<&str>, confirme: bool) {
     let mut g = NON_CHARGES.lock().unwrap_or_else(|e| e.into_inner());
     let s = g.get_or_insert_with(HashMap::new);
     match non_charge {
-        None => s.remove(&cle_fichier(nom)),
-        Some(raison) => s.insert(cle_fichier(nom), raison_mal_forme(raison)),
-    };
+        None => {
+            s.remove(&cle_fichier(nom));
+        }
+        Some(raison) => {
+            let avant = s.get(&cle_fichier(nom)) == Some(&true);
+            s.insert(cle_fichier(nom), raison_mal_forme(raison) && (confirme || avant));
+        }
+    }
 }
 
 /// Lecture d'un fichier JSON du dossier de données qui distingue « absent » de « présent mais non chargé » (C-3) ; un
@@ -1342,25 +1372,33 @@ pub fn lire_etat<T: DeserializeOwned>(nom: &str) -> Lu<T> {
 
 /// `lire_etat` du fichier `chemin`, suivi sous le nom `nom` (tests : dossier de travail)
 pub fn lire_etat_de<T: DeserializeOwned>(nom: &str, chemin: &Path) -> Lu<T> {
-    lire_etat_avec(nom, chemin, !lisible_en_echec(nom))
+    lire_etat_avec(nom, chemin, !lisible_en_echec(nom), false)
 }
 
 /// `lire_etat_de` avec le seul contrôle du propriétaire, sans le verrou d'échec de la protection (lecteurs.json, pour
-/// reprendre après un échec ; D-8)
-pub fn lire_etat_proprietaire_de<T: DeserializeOwned>(nom: &str, chemin: &Path) -> Lu<T> {
-    lire_etat_avec(nom, chemin, false)
+/// reprendre après un échec ; D-8). `confirmer` : contenu mal formé relu une fois après DELAI_CONFIRMATION (A-8) ; jamais
+/// sous le verrou du moniteur
+pub fn lire_etat_proprietaire_de<T: DeserializeOwned>(nom: &str, chemin: &Path, confirmer: bool) -> Lu<T> {
+    lire_etat_avec(nom, chemin, false, confirmer)
 }
 
-fn lire_etat_avec<T: DeserializeOwned>(nom: &str, chemin: &Path, avec_verrou: bool) -> Lu<T> {
-    let lu = lu_de(&mut avec_pause(|| lire_controle_detail(chemin, avec_verrou, u64::MAX)));
+fn lire_etat_avec<T: DeserializeOwned>(nom: &str, chemin: &Path, avec_verrou: bool, confirmer: bool) -> Lu<T> {
+    let lire = || lu_de(&mut avec_pause(|| lire_controle_detail(chemin, avec_verrou, u64::MAX)));
+    let mut lu = lire();
+    if confirmer {
+        lu = confirmer_mal_forme(lu, &mut || {
+            std::thread::sleep(DELAI_CONFIRMATION);
+            lire()
+        });
+    }
     match &lu {
         Lu::NonCharge(raison) => {
             if !non_charge(nom) {
                 journal(&format!("{nom} présent mais non chargé ({raison}) : il n'est pas réécrit tant qu'il n'a pas été relu"));
             }
-            noter_lecture(nom, Some(raison));
+            noter_lecture(nom, Some(raison), confirmer);
         }
-        _ => noter_lecture(nom, None),
+        _ => noter_lecture(nom, None, confirmer),
     }
     lu
 }

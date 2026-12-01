@@ -254,12 +254,13 @@ impl Lecteurs {
 /// Comptes autorisés. Lus avec le seul contrôle du propriétaire (pas le verrou d'échec de la protection), pour que la
 /// reprise après un échec retrouve les lecteurs
 fn lecteurs() -> Lecteurs {
-    lecteurs_de(LECTEURS, &commun::dossier().join(LECTEURS))
+    lecteurs_de(LECTEURS, &commun::dossier().join(LECTEURS), true)
 }
 
-/// `lecteurs` du fichier `chemin`, suivi sous le nom `nom` (tests : dossier de travail)
-fn lecteurs_de(nom: &str, chemin: &Path) -> Lecteurs {
-    match commun::lire_etat_proprietaire_de(nom, chemin) {
+/// `lecteurs` du fichier `chemin`, suivi sous le nom `nom` (tests : dossier de travail) ; `confirmer` : mal formé seulement
+/// après une seconde lecture (A-8)
+fn lecteurs_de(nom: &str, chemin: &Path, confirmer: bool) -> Lecteurs {
+    match commun::lire_etat_proprietaire_de(nom, chemin, confirmer) {
         commun::Lu::Valeur(l) => Lecteurs::Lus(l),
         commun::Lu::Absent => Lecteurs::Lus(Vec::new()),
         commun::Lu::NonCharge(raison) if commun::raison_mal_forme(&raison) => Lecteurs::MalFormes,
@@ -565,9 +566,17 @@ pub fn trier_avec(dossier: &Path, racine: &Path, quarantaine: &Path, ecartes: &m
     }
 }
 
-/// Fichier d'historique parmi les éléments écartés par le tri du démarrage
-pub fn historique_ecarte(_element: &str) -> Option<String> {
-    None
+/// Décision pure (A-4) : élément écarté par le tri du démarrage (texte de trier_avec, relatif à la racine) qui est un fichier
+/// d'historique, alertes ou suivi des incidents, déjà mis de côté compris : texte pour SAN-013. Un élément impossible à
+/// écarter n'a pas bougé : INT-001 le dit
+pub fn historique_ecarte(element: &str) -> Option<String> {
+    const LIEN: &str = " (lien supprimé)";
+    let nom = element.strip_suffix(LIEN).unwrap_or(element).to_lowercase();
+    if nom.contains(['\\', '/']) || !nom.ends_with(".json") {
+        return None;
+    }
+    let historique = ["alertes", "suivi-incidents"].iter().any(|h| nom.strip_prefix(h).is_some_and(|r| r == ".json" || r.starts_with('-')));
+    historique.then(|| if element.ends_with(LIEN) { element.to_string() } else { format!("{element} (écarté au démarrage dans ecartes)") })
 }
 
 /// Dossier « ecartes » : lui-même soumis à la règle (un compte standard pourrait l'avoir créé d'avance, ou en
@@ -784,6 +793,7 @@ fn imposer(racine: &Path, messages: &mut Vec<String>) -> Result<(), String> {
         messages.push(format!("{} élément(s) d'un autre propriétaire, à plusieurs liens physiques ou lien(s) écarté(s) vers ecartes : {}", ecartes.len(),
             ecartes.iter().take(20).cloned().collect::<Vec<_>>().join(", ")));
     }
+    ecartes.iter().filter_map(|e| historique_ecarte(e)).for_each(commun::noter_historique_mis_de_cote);
     if ecartes.iter().any(|e| e.contains("IMPOSSIBLE")) {
         return Err("un élément d'un autre propriétaire n'a pas pu être écarté".into());
     }
@@ -1054,7 +1064,8 @@ pub fn autoriser(sid: &str) -> Result<String, String> {
 pub fn autoriser_dans(nom_fichier: &str, chemin: &Path, sid: &str, nom_de: &dyn Fn(&str) -> String,
                       poser: &dyn Fn(Option<&[Lecteur]>) -> Result<(), String>) -> Result<String, String> {
     // Non chargée (D-8) : la compléter écraserait la liste posée par l'administrateur
-    let mut l = match lecteurs_de(nom_fichier, chemin) {
+    // Une seule lecture : la commande tient le verrou du moniteur
+    let mut l = match lecteurs_de(nom_fichier, chemin, false) {
         Lecteurs::Lus(l) => l,
         Lecteurs::NonLus => return Err(format!("{nom_fichier} présent mais illisible : liste des comptes autorisés et droits inchangés (voir journal.txt)")),
         Lecteurs::MalFormes => return Err(format!("{nom_fichier} présent mais mal formé : liste inchangée, aucun compte autorisé n'a la lecture ; corriger ou \
@@ -1077,7 +1088,7 @@ pub fn autoriser_dans(nom_fichier: &str, chemin: &Path, sid: &str, nom_de: &dyn 
 /// droits posés sans lecteur
 pub fn passage_lecteurs(nom: &str, chemin: &Path, console: &dyn Fn() -> Option<Lecteur>,
                         poser: &dyn Fn(Option<&[Lecteur]>) -> Result<(), String>) -> (Vec<Lecteur>, Result<(), String>) {
-    let mut l = match lecteurs_de(nom, chemin) {
+    let mut l = match lecteurs_de(nom, chemin, true) {
         Lecteurs::Lus(l) => l,
         non_charges => return (Vec::new(), poser(non_charges.a_servir())),
     };
