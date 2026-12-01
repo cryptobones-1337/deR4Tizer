@@ -54,7 +54,11 @@ cargo test --release
   held during a cancelling: said not complete, rule kept to be tried again, file removed by a second cancelling once
   released; a third-party line added to the file: file kept, that setting applied, the settings of deR4Tizer given back
   by the uninstall; file held during the uninstall: settings given back, file left, and the ten settings back with the
-  six at 0 after a restart, as on the signed v4.4. Not tried: the removal after a cancelling that only concerns the file, a file changed during the cancelling, a failing `gpupdate`, the 64 KB rounding, another language or build of Windows.
+  six at 0 after a restart, as on the signed v4.4. On 27e6858 (unsigned, 2026-12-01, one pass each): file held during the
+  uninstall: one `deR4Tizer-desinstallation-*.txt` in `C:\Windows\Temp` and the same text in the Application log, ten
+  settings back with the six at 0 after a restart, as before; file held during a cancelling then released, rule cancelled again,
+  uninstall: neither report nor event. Unit tests in a VM: 748 passed, 0 failed (b023527, tests without the fix: 747 and 1 expected failure).
+  Not tried: a held `Registry.pol`, `desinstaller.ps1`, `GARDER_DONNEES=1`, the removal after a cancelling that only concerns the file, a file changed during the cancelling, a failing `gpupdate`, the 64 KB rounding, another language or build of Windows.
 
 ## Build
 
