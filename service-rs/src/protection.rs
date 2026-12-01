@@ -1907,11 +1907,14 @@ pub fn vider_racine() -> Result<(String, bool), String> {
     let racine = commun::dossier();
     let preuve = CleMachine.lire()?;
     // Sans preuve de création (S-05) : refus, ou racine tenue jusqu'à la fin
-    let tenue = match controler_vidage(racine, &CleMachine, &preuve, &|f| controler_racine_44(f, racine))? {
-        Vidage::Suite(t) => t,
-        Vidage::Lien => None,
+    // Lien (K-01) : relu, retiré, et la racine doit alors être absente. Sinon, un lien apparu depuis le contrôle n'est pas retiré
+    let (tenue, lien_retire) = match controler_vidage(racine, &CleMachine, &preuve, &|f| controler_racine_44(f, racine))? {
+        Vidage::Suite(t) => (t, false),
+        Vidage::Lien => {
+            retirer_lien_racine(racine)?;
+            (None, true)
+        }
     };
-    let lien_retire = retirer_lien_racine(racine)?;
     let absente = fs::symlink_metadata(racine).is_err();
     if absente && !crate::natif::creer_dossier_protege(racine, SDDL_DOSSIER) {
         return Err(format!("{} : racine vide et protégée impossible à créer", racine.display()));
@@ -1922,7 +1925,8 @@ pub fn vider_racine() -> Result<(String, bool), String> {
         None => (ouvrir_racine()?, None),
     };
     let identite = identite_racine(&f);
-    if !absente && preuve.enregistree && !racine_reconnue(&preuve, identite) {
+    // Non tenue : absente, ou reconnue ; un dossier apparu depuis le contrôle n'est jamais jugé sur son seul propriétaire (K-01)
+    if !absente && tenue.is_none() && !racine_reconnue(&preuve, identite) {
         return Err(format!("{} n'a pas été créé par le service : contenu laissé, sauvegarde de la baseline comprise (le service le mettra de côté)", racine.display()));
     }
     let s = crate::natif::lire_securite_handle(&f).ok_or_else(|| format!("droits de {} illisibles", racine.display()))?;
@@ -2046,16 +2050,86 @@ pub fn annuler_a_la_desinstallation(annuler: &dyn Fn() -> Result<(String, bool),
     annuler_sous_tenue(racine, &CleMachine, &|f| controler_racine_44(f, racine), &commun::definir_racine_verifiee, annuler)
 }
 
-/// Racine tenue pour le nettoyage de la désinstallation, jusqu'à ce que cette valeur soit relâchée
-pub struct RacineTenue<'a> {
-    _f: Option<fs::File>,
-    _drapeau: Option<&'a dyn Fn(bool)>,
+/// Supprime un fichier du dossier de données par son handle (N-01) : ouvert sans suivre de lien, chemin final vérifié (donc
+/// jamais à travers une racine remplacée par un lien), un seul lien physique, propriétaire de confiance en service. Absent : Ok
+pub fn supprimer_verifie(chemin: &Path) -> Result<(), String> {
+    let erreur = |e: &dyn std::fmt::Display| format!("{} non supprimé ({e})", chemin.display());
+    // DELETE, READ_CONTROL, FILE_READ_ATTRIBUTES
+    let f = match crate::natif::ouvrir_verifie(chemin, 0x0003_0080, 0x7, false) {
+        Ok(f) => f,
+        Err(crate::natif::ErreurOuverture::Absent) => return Ok(()),
+        Err(e) => return Err(erreur(&e)),
+    };
+    if crate::natif::nombre_de_liens(&f) != Some(1) {
+        return Err(erreur(&"plusieurs liens physiques, ou nombre illisible"));
+    }
+    if crate::natif::est_systeme() && !crate::natif::proprietaire_par_handle(&f).is_some_and(|s| proprietaire_acceptable(&s)) {
+        return Err(erreur(&"propriétaire"));
+    }
+    crate::natif::supprimer_nom_par_handle(&f).map_err(|e| erreur(&e))
 }
 
-/// Racine lisible et modifiable par le nettoyage de la désinstallation
-pub fn tenir_pour_nettoyer<'a>(_racine: &Path, _registre: &dyn RegistrePreuve, _controle: &dyn Fn(&fs::File) -> Result<(), String>,
-                               _drapeau: &'a dyn Fn(bool)) -> Result<Option<RacineTenue<'a>>, String> {
-    Ok(Some(RacineTenue { _f: None, _drapeau: None }))
+/// Fichier de marque du dossier de données, par la lecture contrôlée (propriétaire, un lien physique, lien jamais suivi) et à
+/// son chemin final exact : absent (Ok(false)), présent et de confiance (Ok(true)), ou refusé ou illisible (Err)
+pub fn marque_presente(chemin: &Path) -> Result<bool, String> {
+    match crate::natif::ouvrir_verifie(chemin, 0x80, 0x7, false) {
+        Ok(_) => {}
+        Err(crate::natif::ErreurOuverture::Absent) => return Ok(false),
+        Err(e) => return Err(e.to_string()),
+    }
+    match commun::lire_controle_avec(chemin, crate::natif::est_systeme(), false, false, 4096, &proprietaire_acceptable) {
+        commun::Lecture::Octets(_) => Ok(true),
+        commun::Lecture::Absent => Ok(false),
+        commun::Lecture::Refusee(e) => Err(e.into()),
+        commun::Lecture::Erreur(e) => Err(e),
+        commun::Lecture::TropGrand => Err("trop grand".into()),
+    }
+}
+
+/// Racine tenue pour le nettoyage de la désinstallation, jusqu'à ce que cette valeur soit relâchée ; le drapeau est remis à
+/// faux avant (les champs sont relâchés après `drop`)
+pub struct RacineTenue<'a> {
+    _f: fs::File,
+    drapeau: Option<&'a dyn Fn(bool)>,
+}
+
+impl Drop for RacineTenue<'_> {
+    fn drop(&mut self) {
+        if let Some(d) = self.drapeau {
+            d(false);
+        }
+    }
+}
+
+/// Racine lisible et modifiable par le nettoyage de la désinstallation (N-01), avec la règle de S-05 (`tenir_racine`) : Ok(None)
+/// absente ; Err : lien (même avec une preuve), refus ou illisible, rien n'y est lu ni supprimé. Sans preuve mais acceptée :
+/// `drapeau` (racine vérifiée pour ce processus, N-02) vrai tant qu'elle est tenue. Prouvée : rouverte sans lien et reconnue,
+/// tenue si personne n'en empêche
+pub fn tenir_pour_nettoyer<'a>(racine: &Path, registre: &dyn RegistrePreuve, controle: &dyn Fn(&fs::File) -> Result<(), String>,
+                               drapeau: &'a dyn Fn(bool)) -> Result<Option<RacineTenue<'a>>, String> {
+    match fs::symlink_metadata(racine) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{} : {e}", racine.display())),
+        Ok(m) if est_lien(&m) => return Err(format!("{} est un lien", racine.display())),
+        Ok(_) => {}
+    }
+    let preuve = registre.lire()?;
+    if let Some(f) = tenir_racine(racine, &preuve, controle)? {
+        drapeau(true);
+        return Ok(Some(RacineTenue { _f: f, drapeau: Some(drapeau) }));
+    }
+    let f = crate::natif::ouvrir_verifie(racine, ACCES_TENUE, 0x3, true).or_else(|_| crate::natif::ouvrir_verifie(racine, 0x0002_0080, 0x7, true))
+        .map_err(|e| format!("{} : {e}", racine.display()))?;
+    if !racine_reconnue(&preuve, identite_racine(&f)) {
+        return Err(format!("{} n'est plus le dossier créé par le service", racine.display()));
+    }
+    Ok(Some(RacineTenue { _f: f, drapeau: None }))
+}
+
+/// `tenir_pour_nettoyer` du service : clé de la machine, droits exacts d'une 4.4
+pub fn tenir_racine_nettoyage() -> Result<Option<RacineTenue<'static>>, String> {
+    let racine = commun::dossier();
+    tenir_pour_nettoyer(racine, &CleMachine, &|f| controler_racine_44(f, racine), &commun::definir_racine_verifiee)
 }
 
 /// Ce que la désinstallation fait de la racine : `Suite` (tenue, ou reconnue ou absente), ou lien à retirer
@@ -2064,25 +2138,31 @@ pub enum Vidage {
     Lien,
 }
 
-/// Retire le lien mis à la place de la racine, jamais sa cible ; rend vrai s'il y en avait un
-pub fn retirer_lien_racine(racine: &Path) -> Result<bool, String> {
-    if let Ok(m) = fs::symlink_metadata(racine) {
-        if est_lien(&m) {
-            supprimer_lien(racine);
-            if fs::symlink_metadata(racine).is_ok() {
-                return Err(format!("{} est un lien impossible à supprimer : rien n'est supprimé sous lui", racine.display()));
-            }
-            return Ok(true);
-        }
+/// Retire le lien vu à la place de la racine, jamais sa cible (K-01) : plus un lien à la relecture, ou racine encore présente
+/// après le retrait : Err, rien d'autre n'est fait
+pub fn retirer_lien_racine(racine: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(racine) {
+        Ok(m) if est_lien(&m) => {}
+        _ => return Err(format!("{} était un lien et ne l'est plus : rien n'est supprimé", racine.display())),
     }
-    Ok(false)
+    supprimer_lien(racine);
+    match fs::symlink_metadata(racine) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(format!("{} est un lien impossible à supprimer, ou remplacé aussitôt : rien n'est supprimé sous lui", racine.display())),
+    }
 }
 
-/// Preuve à écrire après un vidage (pur) : la racine gardée, et l'attente et la préparation oubliées ; None : rien à écrire
+/// Preuve à écrire après un vidage (pur) : la racine gardée, et l'attente et la préparation oubliées dès que leurs dossiers sont
+/// absents ; racine non reconnue (4.4 tenue) : oubliées aussi, sans preuve de création pour autant. None : rien à écrire
 pub fn preuve_apres_vidage(preuve: &Preuve, identite: Option<IdentiteRacine>, absente: bool, restes: bool) -> Option<Preuve> {
-    let reconnue = absente || racine_reconnue(preuve, identite);
-    (reconnue && !restes && (absente || preuve.attente.is_some() || preuve.preparation.is_some()))
-        .then(|| Preuve { enregistree: true, identite, ecartee: preuve.ecartee.clone(), ..Preuve::default() })
+    if restes || !(absente || preuve.attente.is_some() || preuve.preparation.is_some()) {
+        return None;
+    }
+    Some(if absente || racine_reconnue(preuve, identite) {
+        Preuve { enregistree: true, identite, ecartee: preuve.ecartee.clone(), ..Preuve::default() }
+    } else {
+        Preuve { attente: None, preparation: None, ..preuve.clone() }
+    })
 }
 
 /// Contrôle de la racine avant de la vider à la désinstallation (S-05) : refus, ou racine tenue à garder jusqu'à la fin. Lien :
@@ -2162,23 +2242,34 @@ pub fn racine_laissee_par_44(s: &crate::natif::Securite, sddl: &str, liste: &dyn
     if lecteurs == attendus { Ok(()) } else { Err("comptes lecteurs autres que ceux de la liste".into()) }
 }
 
-/// Dossiers écartés restés à côté de la racine, pour un compte rendu : vide s'il n'y en a pas
+/// Dossiers écartés et dossiers neufs restés à côté de la racine, pour un compte rendu : vide s'il n'y en a pas
 pub fn texte_ecartes(racine: &Path) -> String {
     let Some(parent) = racine.parent() else { return String::new() };
     let lecture = match fs::read_dir(parent) {
         Ok(l) => l,
-        Err(e) => return format!(" ; dossiers {PREFIXE_ECARTE}* non relevés ({e})"),
+        Err(e) => return format!(" ; dossiers {PREFIXE_ECARTE}* et {PREFIXE_NEUF}* non relevés ({e})"),
     };
-    let mut noms: Vec<String> = lecture.flatten().map(|e| e.file_name().to_string_lossy().to_string())
-        .filter(|n| n.get(..PREFIXE_ECARTE.len()).is_some_and(|p| p.eq_ignore_ascii_case(PREFIXE_ECARTE))).collect();
-    if noms.is_empty() {
-        return String::new();
+    let tous: Vec<String> = lecture.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    // Nombre et dix premiers noms au plus
+    let choisir = |prefixe: &str| {
+        let mut noms: Vec<String> = tous.iter().filter(|n| n.get(..prefixe.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefixe))).cloned().collect();
+        noms.sort();
+        let n = noms.len();
+        noms.truncate(10);
+        (n, noms.iter().map(|n| commun::borner_texte(&commun::ligne_de_journal(n), 120)).collect::<Vec<_>>().join(", "))
+    };
+    let mut texte = String::new();
+    let (n, noms) = choisir(PREFIXE_NEUF);
+    if n > 0 {
+        texte.push_str(&format!(" ; {n} dossier(s) {PREFIXE_NEUF}* laissé(s) dans {}, peut-être avec une copie des données, à supprimer en administrateur : {noms}", parent.display()));
     }
-    noms.sort();
-    let n = noms.len();
-    noms.truncate(10);
-    format!(" ; {n} ancien(s) dossier(s) de données laissé(s) dans {}, jamais supprimé(s) ni relu(s), peut-être avec secrets, quarantaine et \
-        sauvegarde de la baseline : {}", parent.display(), noms.iter().map(|n| commun::borner_texte(&commun::ligne_de_journal(n), 120)).collect::<Vec<_>>().join(", "))
+    let (n, noms) = choisir(PREFIXE_ECARTE);
+    if n == 0 {
+        return texte;
+    }
+    texte.push_str(&format!(" ; {n} ancien(s) dossier(s) de données laissé(s) dans {}, jamais supprimé(s) ni relu(s), peut-être avec secrets, quarantaine et \
+        sauvegarde de la baseline : {noms}", parent.display()));
+    texte
 }
 
 /// Décision pure (audit du 2026-11-23, A-4-3) : élément gardé à la désinstallation réservé à SYSTEM et aux

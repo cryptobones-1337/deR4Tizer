@@ -2890,7 +2890,7 @@ fn mettre_a_jour_menaces(p: &Arc<Partage>, forcer: bool) {
 fn demarrer_dns(partage: &Arc<Partage>) -> bool {
     let mut actif = evenements::journal_actif(JOURNAL_DNS).unwrap_or(false);
     if !actif && evenements::activer_journal(JOURNAL_DNS, true) {
-        let _ = crate::commun::ecrire_fichier(commun::dossier().join("journal-dns-active-par-deR4Tizer"), commun::maintenant());
+        let _ = crate::commun::ecrire_fichier(commun::dossier().join(MARQUEUR_DNS), commun::maintenant());
         actif = true;
     }
     if !actif {
@@ -3168,12 +3168,21 @@ pub fn nettoyer() {
     // ceux de cette désinstallation (arrêt du service juste avant, nettoyage écrit plus bas) restent à lire
     let (retires, laisses) = natif::retirer_comptes_rendus_systeme();
     println!("Comptes rendus deR4Tizer de %SystemRoot%\\Temp : {retires} retiré(s), {laisses} laissé(s) (récents, ou propriétaire ou nature non vérifiés).");
+    // Dossier de données (N-01) : tenu jusqu'à la fin, avec la règle de S-05 ; refusé (ou lien) : rien n'y est lu ni supprimé, c'est
+    // dit, et ce qui n'en dépend pas est fait quand même
+    let tenue = crate::protection::tenir_racine_nettoyage();
+    let permis = matches!(tenue, Ok(Some(_)));
+    if !permis {
+        reponse::ignorer_drapeau_panique();
+    }
     // Filtrage (PR 7.4) : cartes rendues à leur état d'origine (le service est arrêté : il les a normalement déjà rendues)
-    if let Some(o) = crate::filtrage_cartes::lire_origine() {
+    if let Some(o) = permis.then(crate::filtrage_cartes::lire_origine).flatten() {
         match crate::filtrage_cartes::restaurer_toutes(&o) {
             Ok(()) => {
-                crate::filtrage_cartes::effacer_origine();
                 println!("Cartes réseau rendues à leur état d'origine (filtrage).");
+                if let Err(e) = crate::filtrage_cartes::effacer_origine_dans(commun::dossier()) {
+                    println!("Origine des cartes réseau : {e}");
+                }
             }
             Err(e) => println!("Cartes réseau non rendues ({e}) : voir la procédure manuelle du README."),
         }
@@ -3185,7 +3194,7 @@ pub fn nettoyer() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => println!("Dossier de mise à jour : {e}"),
     }
-    let blocages: Vec<Blocage> = commun::lire("blocages.json").unwrap_or_default();
+    let blocages: Vec<Blocage> = permis.then(|| commun::lire("blocages.json")).flatten().unwrap_or_default();
     let cibles: Vec<String> = blocages.iter().filter(|b| b.type_ == "parefeu").map(|b| b.cible.clone()).collect();
     // Retrait des règles à échéance : un pare-feu figé ne bloque pas la désinstallation (relecture de #123, D1)
     let texte = match reponse::avec_echeance(&NETTOYAGE_REGLES, Duration::from_secs(60), move || {
@@ -3200,20 +3209,35 @@ pub fn nettoyer() {
     let audit = crate::vol_donnees::retirer_audit();
     println!("{audit}");
     let texte = format!("{texte}\r\n{audit}");
+    let texte = match &tenue {
+        Err(e) => {
+            let refus = texte_racine_refusee(e);
+            println!("{refus}");
+            format!("{texte}\r\n{refus}")
+        }
+        Ok(_) => texte,
+    };
     // L'action du MSI ignore la sortie : une règle restée, peut-être celle du mode panique, est écrite là où elle se lit
     // (audit de #124, S124-02)
     compte_rendu_nettoyage(&texte);
     match blocage::lignes_hors_bloc() {
         Ok((_, bloc)) if !bloc.is_empty() => match blocage::ecrire_bloc_hosts(&[]) {
             Ok(()) => println!("Bloc deR4Tizer retiré du fichier hosts."),
-            Err(e) => println!("Fichier hosts : {e}"),
+            // Dit là où il se lit (N-02) : racine non vérifiée, la sauvegarde du fichier hosts ne s'écrit pas
+            Err(e) => {
+                println!("Fichier hosts : {e}");
+                compte_rendu_nettoyage(&format!("Fichier hosts : bloc deR4Tizer laissé ({e}), domaines encore bloqués : à retirer à la main."));
+            }
         },
         Ok(_) => println!("Aucun bloc deR4Tizer dans le fichier hosts."),
-        Err(e) => println!("Fichier hosts : {e}"),
+        Err(e) => {
+            println!("Fichier hosts : {e}");
+            compte_rendu_nettoyage(&format!("Fichier hosts illisible ({e}) : un bloc deR4Tizer peut y rester, à retirer à la main."));
+        }
     }
     // Leurres anti-rançongiciel et mode panique
-    let mut leurres: Vec<hygiene::Leurre> = commun::lire(hygiene::FICHIER_LEURRES).unwrap_or_default();
-    leurres.extend(commun::lire::<Vec<hygiene::Leurre>>("leurres.json").unwrap_or_default());
+    let mut leurres: Vec<hygiene::Leurre> = permis.then(|| commun::lire(hygiene::FICHIER_LEURRES)).flatten().unwrap_or_default();
+    leurres.extend(permis.then(|| commun::lire::<Vec<hygiene::Leurre>>("leurres.json")).flatten().unwrap_or_default());
     // Par handle, sans suivre de lien, sous l'identité du propriétaire du profil quand il a une session
     // Dossiers redirigés (OneDrive, A-7-2) compris : chaque leurre garde le SID de son propriétaire
     let n = hygiene::retirer_leurres(&leurres);
@@ -3230,22 +3254,36 @@ pub fn nettoyer() {
             }
         }
     }
-    if let Some(ligne) = nettoyer_marqueur_dns(commun::dossier(), true, &|| evenements::activer_journal(JOURNAL_DNS, false)) {
+    if let Some(ligne) = nettoyer_marqueur_dns(commun::dossier(), permis, &|| evenements::activer_journal(JOURNAL_DNS, false)) {
         println!("{ligne}");
     }
+    drop(tenue);
+}
+
+/// Dossier de données refusé au nettoyage : ce qui n'a pas pu être fait (pur)
+pub fn texte_racine_refusee(raison: &str) -> String {
+    format!("Dossier de données : rien n'y a été lu ni supprimé par ce nettoyage ({raison}). Restent, s'il y en avait : fichiers leurres, réglages DNS des \
+        cartes posés par le filtrage, journal DNS de Windows activé par deR4Tizer, marque du mode panique.")
 }
 
 const MARQUEUR_DNS: &str = "journal-dns-active-par-deR4Tizer";
 
 /// Journal DNS de Windows rendu à son état d'avant deR4Tizer (`couper`) si `racine` a le marqueur, puis marqueur retiré ;
-/// ligne à dire. `_permis` : racine lisible par le nettoyage
-pub fn nettoyer_marqueur_dns(racine: &Path, _permis: bool, couper: &dyn Fn() -> bool) -> Option<String> {
-    let marqueur = racine.join(MARQUEUR_DNS);
-    if marqueur.exists() && couper() {
-        let _ = fs::remove_file(marqueur);
-        return Some("Journal DNS de Windows désactivé (il l'était avant deR4Tizer).".into());
+/// ligne à dire. `permis` : racine lisible par le nettoyage ; sinon rien n'est lu. Marqueur lu par la lecture contrôlée, retiré par
+/// son handle vérifié (N-01)
+pub fn nettoyer_marqueur_dns(racine: &Path, permis: bool, couper: &dyn Fn() -> bool) -> Option<String> {
+    if !permis {
+        return Some("Journal DNS de Windows : marqueur non lu, réglage laissé tel quel.".into());
     }
-    None
+    let marqueur = racine.join(MARQUEUR_DNS);
+    match crate::protection::marque_presente(&marqueur) {
+        Ok(true) if couper() => Some(match crate::protection::supprimer_verifie(&marqueur) {
+            Ok(()) => "Journal DNS de Windows désactivé (il l'était avant deR4Tizer).".into(),
+            Err(e) => format!("Journal DNS de Windows désactivé (il l'était avant deR4Tizer) ; marqueur : {e}"),
+        }),
+        Ok(_) => None,
+        Err(e) => Some(format!("Journal DNS de Windows : marqueur refusé ({e}), réglage laissé tel quel.")),
+    }
 }
 
 /// Décision du blocage automatique d'une adresse des listes de menaces : source du niveau 3 (Spamhaus DROP, Feodo

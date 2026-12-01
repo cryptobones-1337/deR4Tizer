@@ -1896,6 +1896,21 @@ pub fn supprimer_par_handle(f: &std::fs::File) -> Result<(), String> {
     }.map_err(|e| e.to_string())
 }
 
+/// `supprimer_par_handle` qui libère le nom tout de suite, comme DeleteFile (un autre handle encore ouvert ne le retient pas) ;
+/// système de fichiers qui ne le sait pas : à la fermeture du dernier handle
+pub fn supprimer_nom_par_handle(f: &std::fs::File) -> Result<(), String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Storage::FileSystem::{
+        FileDispositionInfoEx, SetFileInformationByHandle, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS,
+    };
+    let info = FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_INFO_EX_FLAGS(FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0) };
+    let r = unsafe {
+        SetFileInformationByHandle(HANDLE(f.as_raw_handle()), FileDispositionInfoEx, &info as *const _ as *const c_void,
+            std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32)
+    };
+    r.or_else(|_| supprimer_par_handle(f))
+}
+
 /// Ajoute des attributs (caché, système…) au fichier ouvert, par son handle (accès FILE_WRITE_ATTRIBUTES requis)
 pub fn ajouter_attributs(f: &std::fs::File, attributs: u32) -> Result<(), String> {
     use std::os::windows::io::AsRawHandle;

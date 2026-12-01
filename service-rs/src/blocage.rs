@@ -165,7 +165,7 @@ pub fn ecrire_bloc_hosts(domaines: &[String]) -> std::io::Result<()> {
     if !original.is_empty() {
         // Fichier d'origine : gardé à part, hors rotation (sinon effacé après 20 écritures)
         let origine = sauvegardes.join("origine-hosts.bak");
-        if !origine.exists() {
+        if fs::symlink_metadata(&origine).is_err() {
             crate::commun::ecrire_fichier(&origine, &original)?;
         }
         // Nom unique : deux écritures dans la même seconde ne s'écrasent pas
@@ -173,7 +173,7 @@ pub fn ecrire_bloc_hosts(domaines: &[String]) -> std::io::Result<()> {
         // Suffixe toujours présent (-00, -01…) : l'ordre alphabétique reste l'ordre chronologique dans une même seconde
         let mut nom = sauvegardes.join(format!("hosts-{horodatage}-00.bak"));
         let mut n = 1;
-        while nom.exists() {
+        while fs::symlink_metadata(&nom).is_ok() {
             nom = sauvegardes.join(format!("hosts-{horodatage}-{n:02}.bak"));
             n += 1;
         }
@@ -183,7 +183,7 @@ pub fn ecrire_bloc_hosts(domaines: &[String]) -> std::io::Result<()> {
         anciennes.sort();
         let surplus = anciennes.len().saturating_sub(SAUVEGARDES_HOSTS);
         for a in anciennes.into_iter().take(surplus) {
-            let _ = fs::remove_file(a);
+            let _ = crate::protection::supprimer_verifie(&a);
         }
     }
     let tmp = hosts.with_file_name("hosts.deR4Tizer.tmp");
