@@ -154,7 +154,7 @@ as the service on the channel.
   `Signaux` tell reader accounts, and so any program running under the console account, what the detection sees:
   why a chain was cut at its head (`pid-reutilise`, `parent-termine`, `parent-service`...) and which rule codes fired
   on which process. This helps an attacker tune an evasion (check which command line stops raising a code; since
-  D-13, on main after v4.4, unit tests added, not run yet, a reused parent PID no longer cuts the chain of a child already
+  D-13, on main after v4.4, unit tests green in the build VM, a reused parent PID no longer cuts the chain of a child already
   followed, within one hour after the parent was last seen and 4,096 previous holders; beyond, or when an ended process has
   no followed child, its signals are still lost); it opens no new evasion, since the rule itself is public in the repository and
   unchanged. Same category as the published blind spots (collections), accepted on the same basis. The SIEM also keeps 400 characters of the command line of each process creation (4688),

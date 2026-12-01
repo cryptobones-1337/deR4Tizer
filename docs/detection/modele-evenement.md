@@ -444,7 +444,7 @@ Limits (from the mock-up file):
   (a) parent: a child of Y can be drawn under X, and "Launched by" can name X (`VueChainesFluent.Graphe`, `parPid`;
   `LancePar`), or the reverse; (b) selection: choosing Y can open the detail of X, and so offer the file actions of X
   (`CaseDe`, `PidChoisi`, text view): the question names the path it acts on. To be fixed in the interface follow-ups,
-  after part 1 of the tasks of 2026-11-29 (no interface PR before). Kill and suspend are refused on a process whose `Fin`
+  after part 1 of the tasks of 2026-11-29 (no interface PR before, except the refusal below, accepted by the maintainer on 2026-11-30). Kill and suspend are refused on a process whose `Fin`
   is set (`AgirSur`); `Vivant` alone is not the criterion there (also false for a process created since the last list).
 - A process published as living can end, and its PID be taken over, before the click: the interface then acts on the PID
   as it is at the click (its creation time is read at that moment). Not closed; the elevated confirmation shows the

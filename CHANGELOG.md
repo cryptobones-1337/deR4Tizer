@@ -66,7 +66,7 @@
   keeps its extension in the chains (`x.scr`). The interface refuses to kill or suspend a chain process whose end is
   published. Remaining: an ended process without a followed child still loses its signals; two processes of a chain can
   have the same process ID, which the interface does not tell apart; a process ID taken over between the display and the
-  click is still acted on; cost not measured; not tried in a VM. (#@@PR@@)
+  click is still acted on; cost not measured; not tried in a VM. (#357)
 - Process chains (CHA-001): an unreadable process list no longer ends every process of the chains (D-14), and a chain
   keeps one identity and one incident entity from its first alert, while its head is kept (D-15). Unit tests only, not
   yet tried with an installed service. (#343)
