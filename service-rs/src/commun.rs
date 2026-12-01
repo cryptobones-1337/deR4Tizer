@@ -1245,6 +1245,18 @@ fn avec_pause(mut lire: impl FnMut() -> Lecture) -> impl FnMut() -> Lecture {
     }
 }
 
+/// Lecture contrôlée du fichier `nom` du dossier de données, `max` octets au plus ; `reessayer` : comme `lire_etat`, une
+/// erreur est réessayée (sinon un seul essai, pour un appel sous le verrou du moniteur)
+pub fn lecture_suivie(nom: &str, max: u64, reessayer: bool) -> Lecture {
+    let f = dossier().join(nom);
+    let mut lire = avec_pause(|| lire_controle_detail(&f, !lisible_en_echec(nom), max));
+    if reessayer {
+        lecture_reessayee(&mut lire)
+    } else {
+        lire()
+    }
+}
+
 /// Décision pure (C-3) à partir de `lecture_reessayee`. Contenu mal formé : non chargé, sans nouvel essai
 pub fn lu_de<T: DeserializeOwned>(lire: &mut dyn FnMut() -> Lecture) -> Lu<T> {
     match lecture_reessayee(lire) {
