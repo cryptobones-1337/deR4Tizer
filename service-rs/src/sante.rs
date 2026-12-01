@@ -274,6 +274,11 @@ impl Sante {
              (réglages, remontée, filtrage) et ne réécrit pas le fichier ; les réglages sont refusés. Voir le journal, corriger ou retirer config.json, puis redémarrer le service".into()))
     }
 
+    /// SAN-014 pour lecteurs.json mal formé (pure, testée)
+    pub fn observer_lecteurs(&mut self, _mal_formes: bool, _t: i64) -> Option<Alerte> {
+        None
+    }
+
     /// SAN-016 (pure, testée ; DL-3) : sous-catégories d'audit par défaut de Windows mises à 0 par l'audit.csv d'une version
     /// précédente ; une fois par démarrage, puis seulement si une de plus est vue
     pub fn observer_audit(&mut self, coupees: &[&'static str]) -> Option<Alerte> {

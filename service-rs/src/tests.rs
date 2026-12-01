@@ -3947,7 +3947,7 @@ fn d8_lecteurs_retires_des_chronologies_au_demarrage() {
     let p = include_str!("protection.rs").replace("\r\n", "\n");
     let i = &p[p.find("fn imposer(").unwrap()..];
     let i = &i[..i.find("\n}\n").unwrap()];
-    assert!(i.contains("let lecteurs = lecteurs();\n    if lecteurs.is_none() {\n        retirer_lecteurs(racine, crate::incidents::DOSSIER_CHRONOLOGIES)?;\n    }\n    poser_lecteurs(lecteurs.as_deref())"), "{i}");
+    assert!(i.contains("let lecteurs = lecteurs();\n    if "), "{i}");
     assert_eq!(p.matches("retirer_lecteurs(racine, ").count(), 1);
 }
 
@@ -3968,10 +3968,11 @@ fn lecteur_test(n: u32) -> crate::protection::Lecteur {
 }
 
 /// D-8 : lecteurs.json de deux comptes rendu illisible (tenu sans partage, puis mal formé) : le passage de la boucle et la
-/// commande autoriser ne réécrivent rien et ne posent aucun droit (None : droits en place gardés)
+/// commande autoriser ne réécrivent rien. Tenu : aucun droit posé (None : droits en place gardés). Mal formé (décision du
+/// 2026-11-30) : échec fermé, droits posés sans aucun lecteur
 #[test]
 fn d8_lecteurs_non_charges_jamais_reecrits() {
-    use crate::commun::non_charge;
+    use crate::commun::{mal_forme, non_charge};
     use crate::protection::{autoriser_dans, passage_lecteurs, Lecteur};
     use std::cell::{Cell, RefCell};
     use std::os::windows::fs::OpenOptionsExt;
@@ -4010,29 +4011,65 @@ fn d8_lecteurs_non_charges_jamais_reecrits() {
         assert_eq!(poses.take(), [None], "tenu : droits en place gardés");
         assert!(l.is_empty() && r.is_ok(), "liste inconnue : nouvel essai bientôt");
         assert_eq!(console_lue.get(), 0, "tenu : le compte de la console n'est pas ajouté");
-        assert!(non_charge(nom), "noté non chargé");
+        assert!(non_charge(nom) && !mal_forme(nom), "noté non chargé, pas mal formé");
         assert!(autoriser_dans(nom, &f, &lecteur_test(3).sid, &compte, &poser).is_err(), "tenu : commande refusée");
         assert!(poses.take().is_empty(), "tenu : aucun droit posé par la commande");
     }
     assert_eq!(std::fs::read(&f).unwrap(), deux, "deux comptes gardés");
     // Mal formé
-    let abime = b"[{\"Sid\":\"S-1-5-21-1-2-3-1\"},{\"Sid\":";
-    std::fs::write(&f, abime).unwrap();
-    let (l, r) = passage_lecteurs(nom, &f, &console, &poser);
-    assert_eq!(poses.take(), [None], "mal formé : droits en place gardés");
-    assert!(l.is_empty() && r.is_ok() && console_lue.get() == 0);
-    assert!(autoriser_dans(nom, &f, &lecteur_test(3).sid, &compte, &poser).is_err(), "mal formé : commande refusée");
-    assert!(poses.take().is_empty());
-    assert_eq!(std::fs::read(&f).unwrap(), abime, "fichier intact");
+    for abime in [&b"[{\"Sid\":\"S-1-5-21-1-2-3-1\"},{\"Sid\":"[..], b"", b"null", b"{}", b"[1]", b"\xff\xfe[\0]\0"] {
+        std::fs::write(&f, abime).unwrap();
+        let (l, r) = passage_lecteurs(nom, &f, &console, &poser);
+        assert_eq!(poses.take(), [Some(Vec::new())], "mal formé : aucun lecteur ({abime:?})");
+        assert!(l.is_empty() && r.is_ok(), "mal formé : nouvel essai bientôt");
+        assert_eq!(console_lue.get(), 0, "mal formé : le compte de la console n'est pas ajouté");
+        assert!(non_charge(nom) && mal_forme(nom), "noté mal formé ({abime:?})");
+        assert!(autoriser_dans(nom, &f, &lecteur_test(3).sid, &compte, &poser).is_err(), "mal formé : commande refusée");
+        assert!(poses.take().is_empty(), "mal formé : aucun droit posé par la commande");
+        assert_eq!(std::fs::read(&f).unwrap(), abime, "fichier intact, jamais réparé");
+    }
+    // Un échec de la pose sans lecteur reste un échec (la protection le dit, INT-001)
+    assert!(passage_lecteurs(nom, &f, &console, &|_| Err("refus".into())).1.is_err());
     // De nouveau lisible : les deux comptes et la commande, comme avant
     std::fs::write(&f, &deux).unwrap();
     assert_eq!(autoriser_dans(nom, &f, &lecteur_test(3).sid, &compte, &poser), Ok("compte3".into()));
+    assert!(!mal_forme(nom), "corrigé par l'administrateur");
     assert_eq!(lus(), sids(&[1, 2, 3]));
     assert_eq!(poses.take(), [Some(sids(&[1, 2, 3]))]);
     // Un échec de la pose reste un échec
     let (_, r) = passage_lecteurs(nom, &f, &console, &|_| Err("refus".into()));
     assert!(r.is_err());
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// lecteurs.json mal formé (décision du 2026-11-30) : SAN-014 aussitôt puis une fois par 24 h au plus, dit aussi au journal
+/// Application (plus aucun compte n'a la lecture : la liste des alertes n'est visible qu'en administrateur) ; au démarrage,
+/// chronologies fermées comme la racine ; en marche, droits sans lecteur pour les deux. Câblage
+#[test]
+fn d8_lecteurs_mal_formes_dits_et_fermes() {
+    let mut s = crate::sante::Sante::default();
+    assert!(s.observer_lecteurs(false, 0).is_none());
+    let a = s.observer_lecteurs(true, 10).expect("constat dès l'état vu");
+    assert_eq!(sante_regles(&[a.clone()]), [("SAN-014".to_string(), "Critique".to_string(), "comptes autorisés".to_string())]);
+    assert!(a.raisons.contains("lecteurs.json") && a.raisons.contains("aucun compte") && a.raisons.contains("administrateur"), "{}", a.raisons);
+    assert!(s.observer_lecteurs(true, 100).is_none(), "pas avant 24 h");
+    assert!(s.observer_lecteurs(true, 10 + crate::sante::RAPPEL_S).is_some(), "rappel après 24 h");
+    assert!(s.observer_lecteurs(false, 200_000).is_none());
+    assert!(s.observer_lecteurs(true, 200_010).is_some(), "nouvel épisode aussitôt");
+    // Indépendant du constat sur config.json
+    assert!(s.observer_config(true, 200_010).is_some());
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let corps = |debut: &str| {
+        let c = &p[p.find(debut).unwrap_or_else(|| panic!("{debut}"))..];
+        c[..c.find("\n}\n").unwrap()].to_string()
+    };
+    let i = corps("fn imposer(");
+    assert!(i.contains("if !matches!(lecteurs, Lecteurs::Lus(_)) {\n        retirer_lecteurs(racine, crate::incidents::DOSSIER_CHRONOLOGIES)?;\n    }\n    poser_lecteurs(lecteurs.a_servir())"), "{i}");
+    assert!(corps("pub fn droits_lecture(").contains("droits_lecture_de(lecteurs().a_servir())"), "chronologies : aucun lecteur aussi");
+    // Liste lue mal formée entre deux passages horaires (fil « chronologies », chaque minute) : passage sans attendre l'heure
+    assert!(corps("pub fn demarrer(").contains("if commun::mal_forme(LECTEURS) {"));
+    let m = include_str!("moniteur.rs").replace("\r\n", "\n");
+    assert!(m.contains("if let Some(a) = sante.observer_lecteurs(commun::mal_forme(\"lecteurs.json\"), t) {\n                        natif::journal_evenements(crate::sante::LECTEURS_MAL_FORMES, true);"));
 }
 
 /// R-3 (essai VM du 2026-11-30) : des droits sans la lecture d'un compte autorisé ne sont pas conformes, sinon un

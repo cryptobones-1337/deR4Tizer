@@ -1263,6 +1263,11 @@ pub fn non_charge(nom: &str) -> bool {
     NON_CHARGES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains(&cle_fichier(nom)))
 }
 
+/// Le fichier `nom` a-t-il été lu avec un contenu mal formé à sa dernière lecture ? (pas un verrou, pas un refus)
+pub fn mal_forme(_nom: &str) -> bool {
+    false
+}
+
 fn noter_lecture(nom: &str, charge_ou_absent: bool) {
     let mut g = NON_CHARGES.lock().unwrap_or_else(|e| e.into_inner());
     let s = g.get_or_insert_with(HashSet::new);
