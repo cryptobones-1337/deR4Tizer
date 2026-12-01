@@ -1746,7 +1746,7 @@ pub fn compte_rendu_desinstallation(message: &str) -> String {
         restants sont à remettre à la main. Détail : {}", commun::borner_texte(&commun::masquer_secrets(&commun::ligne_de_journal(message)), 4000))
 }
 
-/// Rend aussi vrai si rien n'est resté en place de ce que deR4Tizer a écrit (audit.csv réécrit faute de retrait : faux)
+/// Rend aussi vrai si aucun audit.csv écrit par deR4Tizer n'est resté en place (réécrit faute de retrait : faux)
 pub fn annuler(regles: &[&Regle]) -> Result<(String, bool), String> {
     let mut sauvegarde = lire_sauvegarde()?;
     if !regles.iter().any(|r| sauvegarde.regles.contains_key(r.id)) && !fichier_a_nous_reste(&sauvegarde) {

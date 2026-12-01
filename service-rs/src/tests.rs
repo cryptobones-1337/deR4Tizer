@@ -11949,7 +11949,9 @@ fn pare_feu_muet_alerte_et_nettoyage_a_echeance() {
     let arret = &b[b.find("pub fn terminer_powershell_regles").unwrap()..];
     let arret = &arret[..arret.find("\n}\n").unwrap()];
     assert!(arret.contains("let pids = PIDS_REGLES.lock()") && !arret.contains(".clone()"), "S125-02 : verrou tenu pendant l'arrêt");
-    assert!(principal.contains("natif::compte_rendu_systeme(\"deR4Tizer-desinstallation\", &texte);"), "R2 : --supprimer-donnees aussi");
+    let i = principal.find("\"--supprimer-donnees\"").unwrap();
+    assert!(principal[i..i + principal[i..].find("return;").unwrap()].contains("natif::compte_rendu_systeme(\"deR4Tizer-desinstallation\", &texte);"),
+        "R2 : --supprimer-donnees aussi");
     // Suite de DL (F7) : annulation de la baseline incomplète à la désinstallation, dite hors du dossier de données (effacé
     // ensuite) ; l'action du MSI ignore le code de retour et la sortie
     let i = principal.find("\"--annuler-baseline\"").unwrap();

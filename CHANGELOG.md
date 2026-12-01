@@ -2,11 +2,13 @@
 
 ## Unreleased
 
-- Uninstall: when the cancelling of the security baseline fails, or leaves `audit.csv` in place, a report in
+- Uninstall: when the cancelling of the security baseline fails, or leaves in place the `audit.csv` that deR4Tizer wrote, a report in
   `C:\Windows\Temp` and an event in the Application log say it, with the fact that the rollback backup is deleted
   afterwards (unless `GARDER_DONNEES=1`). Up to v4.4 `msiexec` ended in success and nothing was said. The settings are
   not given back by this change. Tried once in a VM with an unsigned build (file held: report and event;
-  complete cancelling: neither). Not reported: a crash, and what an accepted cancelling leaves in its message. (#350)
+  complete cancelling: neither); the case where `audit.csv` cannot be removed but can be rewritten was not
+  tried: code and a unit test of its wiring only. Not reported: a crash, a missing backup and other cases
+  listed in the README. (#350)
 - Process rules: a Sysmon that does not record process creations no longer silences them. Up to v4.4, as soon as the log
   of Sysmon was readable, the audit (4688) and WMI were not listened to, and the Health page said Sysmon active: 0
   detections out of 5 in a VM. All three are now listened to, duplicates merged (5 out of 5, unsigned build); a Critical
