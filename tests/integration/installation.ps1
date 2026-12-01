@@ -2229,7 +2229,11 @@ if ($null -ne (Get-ItemProperty $cleRun -Name deR4Tizer -ErrorAction SilentlyCon
 
 # ---------------------------------------------------------------- mise à niveau depuis une version plus ancienne
 # Poste qui n'a jamais eu cette version : ni racine, ni preuve de création (celles des scénarios précédents sont retirées)
-if (Test-Path -LiteralPath $script:Donnees) { [void](En-TantQueSysteme "Remove-Item -LiteralPath '$script:Donnees' -Recurse -Force") }
+# La 4.1.0 (avant 328230e) laisse vivre son curl de GeoIP (--max-time 300), qui tient geoip\*.tmp : attendu, jamais arrêté.
+# Un curl d'une autre version n'est pas attendu : il ferait échouer le contrôle
+$finCurl = (Get-Date).AddSeconds(350)
+while (@(Get-CimInstance Win32_Process -Filter "Name='curl.exe'" | Where-Object { $_.CommandLine -match 'deR4Tizer/4\.1[^0-9]' -and $_.CommandLine -match 'geoip' }).Count -and (Get-Date) -lt $finCurl) { Start-Sleep 2 }
+if (Test-Path -LiteralPath $script:Donnees) { Write-Host "  retrait par SYSTEM : $(En-TantQueSysteme "Remove-Item -LiteralPath '$script:Donnees' -Recurse -Force")" }
 Remove-Item -LiteralPath 'HKLM:\SOFTWARE\deR4Tizer' -Recurse -Force -ErrorAction SilentlyContinue
 Verifier 'Avant la version plus ancienne : ni dossier de données, ni preuve de création' {
     if (Test-Path -LiteralPath $script:Donnees) { return 'dossier encore là' }
