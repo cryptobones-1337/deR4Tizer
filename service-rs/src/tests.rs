@@ -5010,6 +5010,8 @@ struct EssaiPrise {
     dits: std::cell::RefCell<Vec<String>>,
     echecs: std::sync::atomic::AtomicU32,
     collision: std::sync::atomic::AtomicBool,
+    /// Le compte du test n'est pas de confiance (propriétaire de ce qu'il a créé d'avance)
+    tiers: std::cell::Cell<bool>,
 }
 
 impl EssaiPrise {
@@ -5018,7 +5020,7 @@ impl EssaiPrise {
         let moi = crate::natif::lire_securite(&base).unwrap().proprietaire;
         let sddl = format!("O:{moi}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{moi})");
         EssaiPrise { racine: base.join("deR4Tizer"), base, moi, sddl, preuve: PreuveEssai::default(), prete: Default::default(),
-            libre: std::cell::Cell::new(Some(u64::MAX)), dits: Default::default(), echecs: Default::default(), collision: Default::default() }
+            libre: std::cell::Cell::new(Some(u64::MAX)), dits: Default::default(), echecs: Default::default(), collision: Default::default(), tiers: Default::default() }
     }
 
     fn prendre(&self, ancienne: bool, avant: &dyn Fn()) -> (Result<crate::protection::IdentiteRacine, String>, Vec<String>) {
@@ -5044,7 +5046,7 @@ impl EssaiPrise {
             registre: &self.preuve,
             sddl: &self.sddl,
             conforme: &conforme,
-            proprietaire_ok: &ok,
+            proprietaire_ok: &|sid: &str| ok(sid) && !(self.tiers.get() && sid == self.moi),
             ancienne_version: ancienne,
             prete: &self.prete,
             avant_mise_en_place: avant,
@@ -5703,6 +5705,78 @@ fn donnees_s05_racine_tenue_ou_refusee() {
     noter_refus(&e.preuve, &p, true).unwrap();
     assert!(e.prendre(false, &|| {}).0.is_ok());
     assert!(!e.preuve.preuve.borrow().refus && e.preuve.preuve.borrow().ecartee == ecartee);
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// Oplock exclusif (batch) tenu par le test sur `f`, comme un autre programme pourrait en tenir un ; rend vrai si une
+/// ouverture l'a rompu. Rompu, il est relâché aussitôt : l'ouverture qui attend n'est pas bloquée
+fn oplock_rompu(f: &std::path::Path, pendant: impl FnOnce()) -> bool {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    #[repr(C)]
+    struct Attente {
+        interne: usize,
+        interne_haut: usize,
+        decalage: u64,
+        evenement: usize,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn DeviceIoControl(h: isize, code: u32, entree: usize, n: u32, sortie: usize, m: u32, rendus: usize, attente: *mut Attente) -> i32;
+    }
+    // FILE_FLAG_OVERLAPPED ; FSCTL_REQUEST_BATCH_OPLOCK
+    let h = std::fs::OpenOptions::new().read(true).share_mode(0x7).custom_flags(0x4000_0000).open(f).unwrap();
+    // Jamais libérée : le système y écrit tant que la demande est en cours
+    let a: *mut Attente = Box::into_raw(Box::new(Attente { interne: 0, interne_haut: 0, decalage: 0, evenement: 0 }));
+    let r = unsafe { DeviceIoControl(h.as_raw_handle() as isize, 0x0009_0008, 0, 0, 0, 0, 0, a) };
+    assert!(r == 0 && std::io::Error::last_os_error().raw_os_error() == Some(997), "témoin : oplock accordé");
+    let (fin, adresse) = (AtomicBool::new(false), a as usize);
+    std::thread::scope(|s| {
+        let veille = s.spawn(|| {
+            let h = h;
+            loop {
+                // STATUS_PENDING tant que personne ne l'a rompu
+                let etat = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*(adresse as *const Attente)).interne)) };
+                if etat != 0x103 || fin.load(Ordering::SeqCst) {
+                    drop(h);
+                    return etat != 0x103;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        });
+        pendant();
+        fin.store(true, Ordering::SeqCst);
+        veille.join().unwrap()
+    })
+}
+
+/// I-01 : dossier précréé par un tiers, rien n'y est ouvert avant de l'écarter (un fichier tenu bloquerait la prise de la
+/// racine sans échéance ni message) ; racine d'un propriétaire de confiance aux droits changés : l'indicateur reste posé
+#[test]
+fn donnees_i01_rien_d_ouvert_dans_le_dossier_d_un_tiers() {
+    const F: &str = "baseline-sauvegarde.json";
+    let e = EssaiPrise::nouveau("i01-tiers");
+    std::fs::create_dir(&e.racine).unwrap();
+    std::fs::write(e.racine.join(F), b"{}").unwrap();
+    // Témoin : lire les droits de ce fichier rompt l'oplock
+    assert!(oplock_rompu(&e.racine.join(F), || drop(crate::natif::ouvrir_droits(&e.racine.join(F)))), "témoin");
+    // L'essai s'arrête à la première écriture dans la clé, avant tout renommage (qui romprait aussi l'oplock)
+    e.preuve.refus.set(true);
+    for tiers in [true, false] {
+        e.tiers.set(tiers);
+        assert!(!oplock_rompu(&e.racine.join(F), || assert!(e.prendre(false, &|| {}).0.is_err())), "fichier ouvert, tiers : {tiers}");
+    }
+    e.preuve.refus.set(false);
+    // Aucun indicateur pour le dossier d'un tiers ; posé pour une racine de confiance aux droits changés
+    e.tiers.set(true);
+    assert!(e.prendre(false, &|| {}).0.is_ok());
+    assert_eq!(e.preuve.preuve.borrow().ecartee, None);
+    let _ = std::fs::remove_dir_all(&e.base);
+    let e = EssaiPrise::nouveau("i01-confiance");
+    std::fs::create_dir(&e.racine).unwrap();
+    std::fs::write(e.racine.join(F), b"{}").unwrap();
+    assert!(e.prendre(false, &|| {}).0.is_ok());
+    assert!(e.preuve.preuve.borrow().ecartee.is_some());
     let _ = std::fs::remove_dir_all(&e.base);
 }
 
