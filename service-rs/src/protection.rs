@@ -707,7 +707,8 @@ const VALEUR_RACINE: &str = "Racine";
 const VALEUR_ATTENTE: &str = "RacineEnAttente";
 const VALEUR_PREPARATION: &str = "RacineEnPreparation";
 /// Indicateur : racine écartée alors que sa sauvegarde de la baseline n'est pas reprise (Ecartee). Seul un administrateur le
-/// retire (reg delete), une fois les réglages remis à la main : ni le service ni la désinstallation ne le font
+/// retire (reg delete), une fois les réglages remis à la main : ni le service ni la désinstallation par le paquet ne le font ;
+/// desinstaller.ps1 sans -GarderDonnees supprime toute la clé, indicateur compris
 const VALEUR_ECARTEE: &str = "RacineEcartee";
 /// Annulation de la baseline refusée par la désinstallation en cours (S-05) : la suppression des données, action suivante du
 /// paquet dans un autre processus, est alors refusée aussi
@@ -946,7 +947,7 @@ pub enum EtatRacine {
     Lien,
     /// Fichier
     Autre,
-    Dossier { conforme: bool, identite: IdentiteRacine },
+    Dossier { conforme: bool, identite: IdentiteRacine, proprietaire_ok: bool },
 }
 
 /// Décision sur la racine
@@ -966,7 +967,7 @@ pub enum Prise {
 /// renommages) ; sinon refait, l'ancien dossier ayant pu changer depuis (retour à la version précédente)
 pub fn decider_prise(etat: &EtatRacine, preuve: &Preuve, attente_valide: bool, ancien_ecarte: bool, decision_prete: Option<bool>, ancienne_version: bool) -> Prise {
     let conforme = match etat {
-        EtatRacine::Dossier { conforme, identite } => {
+        EtatRacine::Dossier { conforme, identite, .. } => {
             if *conforme && racine_reconnue(preuve, Some(*identite)) {
                 return Prise::Garder;
             }
@@ -1082,7 +1083,7 @@ fn examiner_racine(racine: &Path, o: &OutilsPrise) -> Result<EtatRacine, String>
         Ok(f) => {
             let s = crate::natif::lire_securite_handle(&f).ok_or("droits du dossier de données illisibles")?;
             let identite = identite_racine(&f).ok_or("identité du dossier de données illisible")?;
-            Ok(EtatRacine::Dossier { conforme: (o.conforme)(&s).is_ok(), identite })
+            Ok(EtatRacine::Dossier { conforme: (o.conforme)(&s).is_ok(), identite, proprietaire_ok: (o.proprietaire_ok)(&s.proprietaire) })
         }
         Err(ErreurOuverture::Absent) => Ok(EtatRacine::Absente),
         Err(ErreurOuverture::Lien) => Ok(EtatRacine::Lien),
@@ -1097,16 +1098,12 @@ fn neuf_valide(neuf: &Path, id: IdentiteRacine, o: &OutilsPrise) -> bool {
     })
 }
 
-/// Sauvegarde de la baseline dans l'ancien dossier : présente, ou impossible à examiner. `stricte` (dossier ni reconnu ni aux
-/// droits conformes, peut-être créé par un compte standard) : seulement d'un propriétaire de confiance
-fn sauvegarde_presente(racine: &Path, stricte: bool, o: &OutilsPrise) -> bool {
-    use crate::natif::ErreurOuverture;
-    match crate::natif::ouvrir_droits(&racine.join(SAUVEGARDE_BASELINE)) {
-        Ok(f) => !stricte || crate::natif::lire_securite_handle(&f).is_some_and(|s| (o.proprietaire_ok)(&s.proprietaire)),
-        Err(ErreurOuverture::Absent) => false,
-        Err(ErreurOuverture::Lien) => !stricte,
-        Err(_) => true,
-    }
+/// Sauvegarde de la baseline dans l'ancien dossier : présente, ou impossible à examiner. `de_confiance` : propriétaire de la
+/// racine lu sur son handle (examiner_racine), de confiance, ou racine reconnue ou aux droits conformes ; sinon, dossier d'un
+/// tiers, rien n'y est examiné. Le fichier lui-même n'est jamais ouvert pour ses droits ni son contenu : tenu par un autre
+/// programme, il bloquerait la prise de la racine sans échéance (I-01)
+fn sauvegarde_presente(racine: &Path, de_confiance: bool) -> bool {
+    de_confiance && !fs::symlink_metadata(racine.join(SAUVEGARDE_BASELINE)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Supprime un dossier neuf devenu inutile, s'il est bien celui de cette identité (les liens ne sont pas suivis). Absent, ou
@@ -1462,7 +1459,7 @@ pub fn prendre_racine_avec(racine: &Path, o: &OutilsPrise, messages: &mut Vec<St
     // absente et la décision se prend comme telle
     let intrus = match &etat {
         EtatRacine::Autre => true,
-        EtatRacine::Dossier { conforme, identite } => !conforme && !racine_reconnue(&preuve, Some(*identite)),
+        EtatRacine::Dossier { conforme, identite, .. } => !conforme && !racine_reconnue(&preuve, Some(*identite)),
         _ => false,
     };
     let mut neuf_ouvert = None;
@@ -1476,7 +1473,7 @@ pub fn prendre_racine_avec(racine: &Path, o: &OutilsPrise, messages: &mut Vec<St
     }
     let prete = o.prete.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|p| attente.as_ref().is_some_and(|a| a.id == p.id));
     let ancienne = match &etat {
-        EtatRacine::Dossier { conforme: true, identite } if !preuve.enregistree && !racine_reconnue(&preuve, Some(*identite)) => (o.ancienne_version)(racine)?,
+        EtatRacine::Dossier { conforme: true, identite, .. } if !preuve.enregistree && !racine_reconnue(&preuve, Some(*identite)) => (o.ancienne_version)(racine)?,
         _ => false,
     };
     // Ancien dossier à écarter : son nom d'écart et son identité sont notés avant
@@ -1525,11 +1522,11 @@ pub fn prendre_racine_avec(racine: &Path, o: &OutilsPrise, messages: &mut Vec<St
                 }
             }
             // Jugé avant d'écarter : droits lus avant toute pose
-            let stricte = match &etat {
-                EtatRacine::Dossier { conforme, identite } => !conforme && !racine_reconnue(&preuve, Some(*identite)),
-                _ => true,
+            let de_confiance = match &etat {
+                EtatRacine::Dossier { conforme, identite, proprietaire_ok } => *conforme || *proprietaire_ok || racine_reconnue(&preuve, Some(*identite)),
+                _ => false,
             };
-            let presente = a_ecarter.is_some() && sauvegarde_presente(racine, stricte, o);
+            let presente = a_ecarter.is_some() && sauvegarde_presente(racine, de_confiance);
             let (p, id) = creer_neuf(racine, o)?;
             let nom = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             // Noté avant la copie (en préparation : jamais mis en place), puis en attente avant de toucher à l'ancien dossier

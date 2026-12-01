@@ -4805,7 +4805,7 @@ fn donnees_decision_de_prise_de_la_racine() {
     let a = IdentiteRacine { volume: 1, id: [1; 16] };
     let b = IdentiteRacine { volume: 1, id: [2; 16] };
     let autre_volume = IdentiteRacine { volume: 2, id: [1; 16] };
-    let d = |conforme: bool, identite: IdentiteRacine| EtatRacine::Dossier { conforme, identite };
+    let d = |conforme: bool, identite: IdentiteRacine| EtatRacine::Dossier { conforme, identite, proprietaire_ok: true };
     let vide = Preuve::default();
     let connue = Preuve { enregistree: true, identite: Some(a), ..Preuve::default() };
     let illisible = Preuve { enregistree: true, ..Preuve::default() };
