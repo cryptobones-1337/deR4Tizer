@@ -770,7 +770,8 @@ pub fn lire_alertes_texte(texte: &str) -> Option<(Vec<Alerte>, usize)> {
 
 /// Ce que le service fait d'alertes.json au démarrage (décision pure, testée ; relecture de #72)
 pub enum DecisionAlertes {
-    /// Lecture refusée (propriétaire, lien, protection) ou fichier absent : rien n'est lu, rien n'est déplacé
+    /// Lecture refusée (propriétaire, lien, protection) ou fichier absent : rien n'est lu, rien n'est déplacé (au démarrage,
+    /// lire_alertes_de retient la réécriture d'un fichier refusé avant d'en venir là : S-08)
     Rien,
     /// Fichier gardé à part sous ce nom de raison, historique repris à vide (jamais écrasé)
     MettreDeCote(&'static str),
@@ -822,8 +823,13 @@ pub fn lire_alertes_de(f: &Path, lire: &mut dyn FnMut() -> Lecture, attente: &Mi
     // Absent à l'ouverture : rien n'est lu
     let (autorisee, taille, contenu) = match lecture_reessayee(lire) {
         Lecture::Absent => return Vec::new(),
-        Lecture::Refusee(_) => (false, 0, None),
         Lecture::TropGrand => (true, TAILLE_MAX_ALERTES + 1, None),
+        // Refusé (propriétaire, lien) : rien n'en est lu, mais il n'est pas absent, l'écraser perdrait l'historique (S-08)
+        Lecture::Refusee(r) => {
+            *attente.lock().unwrap() = Some((NON_LU, false));
+            journal(&format!("alertes.json refusé ({r}) : historique repris à vide, fichier mis de côté avant la première écriture"));
+            return Vec::new();
+        }
         Lecture::Erreur(e) => {
             *attente.lock().unwrap() = Some((NON_LU, false));
             journal(&format!("alertes.json présent mais illisible ({e}) : historique repris à vide, fichier jamais réécrit avant d'avoir été relu ou mis de côté"));
