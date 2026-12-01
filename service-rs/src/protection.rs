@@ -1837,12 +1837,7 @@ pub fn vider_racine() -> Result<(String, bool), String> {
     let racine = commun::dossier();
     let preuve = CleMachine.lire()?;
     // Sans preuve de création (S-05) : refus, ou racine tenue jusqu'à la fin
-    let tenue = tenir_racine(racine, &preuve, &|f| controler_racine_44(f, racine))?;
-    if tenue.is_some() && preuve.refus {
-        // Ne vaut que pour cette désinstallation
-        noter_refus(&CleMachine, &preuve, false)?;
-        return Err(format!("{} : annulation de la baseline refusée juste avant, contenu laissé", racine.display()));
-    }
+    let tenue = controler_vidage(racine, &CleMachine, &preuve, &|f| controler_racine_44(f, racine))?;
     if let Ok(m) = fs::symlink_metadata(racine) {
         if est_lien(&m) {
             supprimer_lien(racine);
@@ -1942,17 +1937,38 @@ pub fn noter_refus(registre: &dyn RegistrePreuve, preuve: &Preuve, refus: bool) 
     if preuve.refus == refus { Ok(()) } else { registre.ecrire(&Preuve { refus, ..preuve.clone() }) }
 }
 
-/// `tenir_racine` pour l'annulation de la baseline à la désinstallation ; un refus est noté dans la clé
-pub fn tenir_racine_desinstallation() -> Result<Option<fs::File>, String> {
-    let racine = commun::dossier();
-    let preuve = CleMachine.lire()?;
-    match tenir_racine(racine, &preuve, &|f| controler_racine_44(f, racine)) {
-        Ok(f) => noter_refus(&CleMachine, &preuve, false).map(|()| f),
-        Err(e) => Err(match noter_refus(&CleMachine, &preuve, true) {
+/// Annulation de la baseline à la désinstallation : `annuler` n'est appelé que si `tenir_racine` le permet, et la racine reste
+/// tenue jusqu'à sa fin ; un refus est noté dans la clé. `drapeau` : racine vérifiée ou non pour ce processus
+pub fn annuler_sous_tenue(racine: &Path, registre: &dyn RegistrePreuve, controle: &dyn Fn(&fs::File) -> Result<(), String>,
+                          _drapeau: &dyn Fn(bool), annuler: &dyn Fn() -> Result<(String, bool), String>) -> Result<(String, bool), String> {
+    let preuve = registre.lire()?;
+    let tenue = match tenir_racine(racine, &preuve, controle) {
+        Ok(f) => noter_refus(registre, &preuve, false).map(|()| f)?,
+        Err(e) => return Err(match noter_refus(registre, &preuve, true) {
             Ok(()) => e,
             Err(x) => format!("{e} ; refus non noté ({x})"),
         }),
+    };
+    let r = annuler();
+    drop(tenue);
+    r
+}
+
+/// `annuler_sous_tenue` du service : clé de la machine, droits exacts d'une 4.4
+pub fn annuler_a_la_desinstallation(annuler: &dyn Fn() -> Result<(String, bool), String>) -> Result<(String, bool), String> {
+    let racine = commun::dossier();
+    annuler_sous_tenue(racine, &CleMachine, &|f| controler_racine_44(f, racine), &commun::definir_racine_verifiee, annuler)
+}
+
+/// Contrôle de la racine avant de la vider à la désinstallation (S-05) : refus, ou racine tenue à garder jusqu'à la fin
+pub fn controler_vidage(racine: &Path, registre: &dyn RegistrePreuve, preuve: &Preuve, controle: &dyn Fn(&fs::File) -> Result<(), String>) -> Result<Option<fs::File>, String> {
+    let tenue = tenir_racine(racine, preuve, controle)?;
+    if tenue.is_some() && preuve.refus {
+        // Ne vaut que pour cette désinstallation
+        noter_refus(registre, preuve, false)?;
+        return Err(format!("{} : annulation de la baseline refusée juste avant, contenu laissé", racine.display()));
     }
+    Ok(tenue)
 }
 
 /// Racine ouverte telle qu'une 4.4 la laisse : propriétaire et DACL lus sur ce handle ; lecteurs.json n'est lu que si la DACL a

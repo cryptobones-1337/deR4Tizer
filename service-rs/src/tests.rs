@@ -5595,19 +5595,24 @@ fn donnees_s05_desinstallation_sans_preuve_cablage() {
         c[..c.find("return;").unwrap()].to_string()
     };
     let a = bloc("if args.iter().any(|a| a == \"--annuler-baseline\")");
-    let tenue = a.find("protection::tenir_racine_desinstallation()").expect("racine contrôlée avant l'annulation");
-    let annuler = a.find("baseline::annuler(&toutes)").unwrap();
-    assert!(tenue < annuler && annuler < a.find("drop(tenue);").expect("tenue jusqu'à la fin de l'annulation"));
+    assert!(a.contains("protection::annuler_a_la_desinstallation(&|| baseline::annuler(&toutes))") && a.matches("baseline::annuler(").count() == 1, "seulement sous tenue");
     let s = bloc("if args.iter().any(|a| a == \"--supprimer-donnees\")");
     assert!(s[s.find("Err(e) =>").unwrap()..].contains("natif::journal_evenements(&texte, true);"), "refus dit au journal d'événements aussi");
     let p = include_str!("protection.rs").replace("\r\n", "\n");
-    let v = &p[p.find("pub fn vider_racine()").unwrap()..];
-    let v = &v[..v.find("\n}\n").unwrap()];
-    let tenue = v.find("tenir_racine(racine, &preuve, ").expect("racine contrôlée avant de vider");
+    let corps = |debut: &str| {
+        let c = &p[p.find(debut).unwrap()..];
+        c[..c.find("\n}\n").unwrap()].to_string()
+    };
+    let a = corps("pub fn annuler_sous_tenue(");
+    let (tenue, annuler) = (a.find("tenir_racine(racine, &preuve, ").unwrap(), a.find("= annuler();").unwrap());
+    assert!(tenue < annuler && annuler < a.find("drop(tenue);").expect("tenue jusqu'à la fin de l'annulation"));
+    let c = corps("pub fn controler_vidage(");
+    assert!(c.contains("tenir_racine(racine, preuve, ") && c.contains("preuve.refus"), "annulation refusée juste avant : rien n'est vidé");
+    let v = corps("pub fn vider_racine()");
+    let tenue = v.find("controler_vidage(racine, &CleMachine, &preuve, ").expect("racine contrôlée avant de vider");
     assert!(tenue < v.find("supprimer_lien(racine)").unwrap(), "un lien à la racine n'est pas retiré avant le contrôle");
     let vider = v.find("vider_contenu(racine").unwrap();
     assert!(tenue < v.find("poser_droits_handle(").unwrap() && vider < v.find("drop(tenue);").expect("tenue jusqu'à la fin"), "aucun handle relâché entre les deux");
-    assert!(v.find("preuve.refus").expect("annulation refusée juste avant : rien n'est vidé") < vider);
 }
 
 /// S-05 : propriétaire et droits exacts qu'une 4.4 laisse ; tout écart est refusé

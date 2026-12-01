@@ -347,12 +347,10 @@ fn main() {
         initialiser_com();
         let toutes: Vec<&baseline::Regle> = baseline::REGLES.iter().collect();
         // Racine sans preuve de création : refus avant toute modification, ou racine tenue jusqu'à la fin (S-05)
-        let tenue = protection::tenir_racine_desinstallation();
-        let (texte, complet) = match tenue.as_ref().map_err(String::clone).and_then(|_| baseline::annuler(&toutes)) {
+        let (texte, complet) = match protection::annuler_a_la_desinstallation(&|| baseline::annuler(&toutes)) {
             Ok(r) => r,
             Err(e) => (e, false),
         };
-        drop(tenue);
         println!("Baseline : {texte}");
         // L'action du MSI ignore code de retour et sortie, et le dossier de données (journal, sauvegarde) est effacé ensuite :
         // dit dans %SystemRoot%\Temp et au journal d'événements (suite de DL, F7)
