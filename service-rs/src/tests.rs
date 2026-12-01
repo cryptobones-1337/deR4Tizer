@@ -5560,6 +5560,17 @@ fn donnees_desinstallation_textes_exacts() {
     assert!(m[i..i + m[i..].find(';').unwrap()].contains("texte_ecartes("));
 }
 
+/// Intégration A1 et A2 (S-04) : liste des comptes non chargée, rien n'est posé ; la racine relue doit quand même être celle
+/// prise au démarrage, sinon un dossier aux droits conformes mis à sa place serait tenu pour vérifié
+#[test]
+fn donnees_s04_racine_relue_est_celle_prise_au_demarrage() {
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let c = &p[p.find("fn relire_racine(").unwrap()..];
+    let c = &c[..c.find("\n}\n").unwrap()];
+    let prise = c.find("controler_racine_prise(&f, ").expect("identité de la racine relue");
+    assert!(c.contains("RACINE_PRISE") && prise < c.find("racine_conforme(&s)").unwrap(), "avant de juger ses droits");
+}
+
 /// Câblage de la reprise : lecture qui distingue absent et illisible, examen qui échoue au lieu de remplacer, reprise dite à
 /// son début, essais espacés, dossier maj recréé
 #[test]
