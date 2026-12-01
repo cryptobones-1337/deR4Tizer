@@ -266,6 +266,13 @@ impl Sante {
 }
 
 impl Sante {
+    /// SAN-013 pour l'historique des alertes (pure, testée)
+    pub fn observer_historique(&mut self, _mis_de_cote: &[String]) -> Option<Alerte> {
+        None
+    }
+}
+
+impl Sante {
     /// SAN-014 (pure, testée ; audit du 2026-11-23, C-3) : config.json présent mais non chargé (illisible, refusé ou mal
     /// formé) : le service tourne avec la configuration par défaut et ne la réécrit pas. Constat dès que l'état est vu, puis
     /// une fois par 24 h au plus tant qu'il dure ; revenu à la normale, un nouvel épisode est signalé aussitôt

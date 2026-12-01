@@ -3787,6 +3787,40 @@ fn d3_alertes_tenues_au_demarrage_jamais_perdues() {
     }
 }
 
+/// Historique des alertes mis de côté (décision du 2026-11-30) : jamais rechargé, mais dit à l'utilisateur par SAN-013 dans la
+/// liste des alertes, avec le nom du fichier gardé. Déplacement et copie partielle ; une fois par fichier
+#[test]
+fn d3_historique_mis_de_cote_dit() {
+    use crate::commun::{historiques_mis_de_cote, lire_alertes_de, Lecture, MiseDeCoteEnAttente};
+    // Mise de côté réelle : son nom est retenu (dossier de travail ; d'autres tests peuvent en ajouter)
+    for (cas, contenu) in [("illisible", &b"{"[..]), ("partiel", &br#"[{"Id":"a"},{"Score":"x"}]"#[..])] {
+        let d = dossier_test(&format!("d3-dit-{cas}"));
+        let f = d.join("alertes.json");
+        std::fs::write(&f, contenu).unwrap();
+        lire_alertes_de(&f, &mut || Lecture::Octets(contenu.to_vec()), &MiseDeCoteEnAttente::default());
+        let cote = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).find(|n| n != "alertes.json").expect("mis de côté");
+        assert!(cote.contains(cas) && historiques_mis_de_cote().contains(&cote), "{cas} : {cote}");
+        assert_eq!(std::fs::read(d.join(&cote)).unwrap(), contenu, "{cas} : gardé tel quel");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    // Constat
+    let mut s = crate::sante::Sante::default();
+    assert!(s.observer_historique(&[]).is_none());
+    let un = ["alertes-non-lu-20261201000000.json".to_string()];
+    let a = s.observer_historique(&un).expect("dit dès qu'il est vu");
+    assert_eq!(sante_regles(&[a.clone()]), [("SAN-013".to_string(), "Alerte".to_string(), "historique des alertes".to_string())]);
+    assert!(a.raisons.contains(&un[0]) && a.raisons.contains("ne sont plus dans la liste") && a.raisons.contains("pas rechargé"), "{}", a.raisons);
+    assert!(s.observer_historique(&un).is_none(), "une fois par fichier");
+    let deux = [un[0].clone(), "alertes-partiel-20261201000001.json".to_string()];
+    let a = s.observer_historique(&deux).expect("fichier de plus");
+    assert!(a.raisons.contains(&deux[1]) && !a.raisons.contains(&deux[0]), "{}", a.raisons);
+    // Liste longue : texte borné, le compte reste exact
+    let beaucoup: Vec<String> = (0..40).map(|i| format!("alertes-illisible-{i}.json")).collect();
+    let a = crate::sante::Sante::default().observer_historique(&beaucoup).unwrap();
+    assert!(a.raisons.contains("40 fichier(s)") && a.raisons.chars().count() < 1000, "{}", a.raisons);
+    assert!(include_str!("moniteur.rs").contains("constats.extend(sante.observer_historique(&commun::historiques_mis_de_cote()));"));
+}
+
 /// S-03 : l'historique relu ne dépasse pas la borne de 1000 (les plus anciennes partent) ; sans attente, aucune relecture
 #[test]
 fn d3_historique_relu_borne() {

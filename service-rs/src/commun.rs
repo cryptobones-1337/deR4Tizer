@@ -919,6 +919,11 @@ pub fn ecrire_alertes_de(f: &Path, alertes: &mut Vec<Alerte>, lire: &mut dyn FnM
     permise && ecrire_suivi("alertes.json", f, alertes).is_ok()
 }
 
+/// Fichiers d'historique des alertes mis de côté depuis le démarrage
+pub fn historiques_mis_de_cote() -> Vec<String> {
+    Vec::new()
+}
+
 /// Lecture d'alertes.json sans aucun effet (API) : lecture contrôlée et tolérante, rien n'est déplacé
 pub fn lire_alertes_sans_effet() -> Vec<Alerte> {
     lire_fichier(&dossier().join("alertes.json"))
