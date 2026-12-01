@@ -97,6 +97,8 @@
   .btn.primary:hover{background:color-mix(in srgb, var(--accent) 88%, #fff)}
   .btn svg{width:17px; height:17px}
   .fine{font-size:13.5px; color:var(--faint); margin:0}
+  .mascot{display:block; width:256px; max-width:100%; height:auto; margin:28px auto 0; image-rendering:pixelated}
+  @media (min-width:1100px){ .mascot{position:absolute; right:0; top:40px; margin:0} }
   .fine a{color:var(--muted)}
 
   /* Application window frame around real screenshots */
@@ -312,6 +314,11 @@
         <a class="btn" href="#product">See the interface</a>
       </div>
       <p class="fine">Windows 10 and 11. Latest signed release: <a href="https://github.com/cryptobones-1337/deR4Tizer/releases/tag/v4.4" target="_blank" rel="noopener">v4.4</a> (29 November 2026). <a href="#status">See where the project stands</a>.</p>
+
+      <picture>
+        <source srcset="images/rat-ecrase-fixe.png" media="(prefers-reduced-motion: reduce)">
+        <img class="mascot" src="images/rat-ecrase.gif" width="256" height="144" alt="Pixel-art animation: a rat walks in, a wooden mallet flattens it, and the text DER4TIZED! appears.">
+      </picture>
 
       <div class="hero-shot">
         <button class="win" type="button" data-zoom="images/interface-en-vue-d-ensemble.png" aria-label="Enlarge the Overview screenshot">
