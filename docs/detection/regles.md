@@ -739,8 +739,8 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   is not told from a whole one. Once its head is no longer kept, a chain still followed through a child is a new chain,
   with a new identity and entity. After an alert raised without the path of its head, the chain keeps the entity
   `chaine:…` even once the path is known: its incident is then not that of the other alerts of this program.
-- **Fixed false negatives, ancestors only** (audit of 2026-11-29, done by Claude, D-13; on main after v4.4; unit tests added,
-  not run yet; to be tried in a VM): the takeover of the PID of an ended ancestor erased its signals and cut the chain (a
+- **Fixed false negatives, ancestors only** (audit of 2026-11-29, done by Claude, D-13; on main after v4.4; unit tests green in
+  the build VM; to be tried in a VM): the takeover of the PID of an ended ancestor erased its signals and cut the chain (a
   standard account could provoke it); the previous holder that is the parent of a followed process now keeps its place
   and its signals under a key of its own (`chaines::Cle`), its children point to that key, never to the new holder; it is
   forgotten one hour after it was last seen, or when no followed process descends from it any more; 4,096 previous
@@ -753,7 +753,9 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   nothing else, so `x.scr` is published as `x.scr` from the 4688 too), and for a remaining difference (elevated program,
   chosen parent, short name) the creation time of the present holder of the PID is read: not after the 4688 of the
   entry (20 ms allowed, clock resolution), and at most 10 s before it, it is the same process and the entry takes the name and parent of the list
-  (`chaines::meme_porteur`; `s13_01_meme_nom_dans_le_4688_et_la_liste`, `s13_01_porteur_vivant_jamais_archive`). Tests: `d13_ancetre_termine_garde_ses_signaux_pid_repris`,
+  (`chaines::meme_porteur`; `s13_01_meme_nom_dans_le_4688_et_la_liste`, `s13_01_porteur_vivant_jamais_archive`); the same 4688 read again is ignored
+  (same PID, same exact time). The same name rule changes the names read by `processus_lu` for an extension in another
+  case (`X.Exe`): a new false positive is possible there, not measured. Tests: `d13_ancetre_termine_garde_ses_signaux_pid_repris`,
   `d13_maillon_sans_signal_repris_deux_fois`, `d13_alerte_sans_pid_repris`, `d13_anciens_porteurs_bornes`,
   `d13_temoins_t1_repreneur_sans_heritage` (the new holder and its children inherit nothing; an ended process without a
   child still loses its signals) and `d13_interface_refuse_un_processus_termine` (source check: the interface refuses to
@@ -767,9 +769,11 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   stays with the previous one, and a new holder of the same name and parent that arrives between two lists is taken for
   the previous one (S13-06); the time of a signal comes from the elapsed time and the system clock: a clock change in
   between moves it; a signal with the same reason as an earlier one of the same PID is merged with it and keeps the time
-  of the first; a living process with an approximate time (no dated 4688), whose creation time cannot be read, or whose
+  of the first; a living process with an approximate time (no dated 4688), whose creation time cannot be read
+  (ended between the list and the reading, most often), or whose
   4688 is dated more than 10 s after its creation or before it (clock change), is still archived when its name or parent
-  differs (S13-01, remaining); an entry corrected to the parent of the list takes the parent that Windows
+  differs (S13-01, remaining), as is a living process given an end by mistake after a clock change; a process that takes
+  over a PID between the list and the reading of the 4688 has the name and parent of the previous one for one round, and a T1134.004 signal attached meanwhile stays for one hour; an entry corrected to the parent of the list takes the parent that Windows
   inherited, which the creator can choose (T1134.004), and loses its link to a previous holder of that PID; a chain
   without the path of its head is now `chaine:x.scr#…` from the 4688 too, while the SIEM events name the program without
   its extension, so the timeline of its incident does not join them by name; a child learned by the service only after the takeover of the PID of
