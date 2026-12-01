@@ -5949,6 +5949,208 @@ fn donnees_j02_fil_de_garde() {
     assert!(crate::protection::DELAI_ARRET_PRISE < Duration::from_secs(30));
 }
 
+/// N-01 : actions du paquet (nettoyage, annulation, relance) : aucune suppression par chemin sous le dossier de données
+#[test]
+fn n01_aucune_suppression_par_chemin_dans_les_actions_du_msi() {
+    fn corps(source: &str, debut: &str) -> String {
+        let s = source.replace("\r\n", "\n");
+        let c = &s[s.find(debut).unwrap_or_else(|| panic!("{debut}"))..];
+        c[..c.find("\n}\n").unwrap()].to_string()
+    }
+    let supprime = |c: &str| ["remove_file(", "remove_dir(", "remove_dir_all(", "fs::rename("].iter().any(|m| c.contains(m));
+    let moniteur = include_str!("moniteur.rs");
+    // Seul retrait par chemin de nettoyer : le dossier de travail de la mise à jour, dans Program Files
+    let net = corps(moniteur, "pub fn nettoyer() {");
+    let reste = net.replace("fs::remove_dir_all(crate::maj::dossier_travail())", "");
+    assert!(net.contains("crate::maj::dossier_travail()") && !supprime(&reste), "nettoyer : {reste}");
+    for (source, debut) in [(moniteur, "pub fn nettoyer_marqueur_dns("), (include_str!("reponse.rs"), "pub fn effacer_drapeau_dans("),
+        (include_str!("reponse.rs"), "pub fn desactiver_panique("), (include_str!("reponse.rs"), "pub fn panique("),
+        (include_str!("filtrage_cartes.rs"), "pub fn effacer_origine_dans("), (include_str!("filtrage_cartes.rs"), "pub fn restaurer_toutes("),
+        (include_str!("hygiene.rs"), "pub fn retirer_leurres("), (include_str!("baseline.rs"), "pub fn annuler("),
+        (include_str!("baseline.rs"), "pub fn retirer_audit_en("), (include_str!("protection.rs"), "pub fn annuler_sous_tenue(")] {
+        assert!(!supprime(&corps(source, debut)), "{debut}");
+    }
+    // Fichier hosts : seul son fichier temporaire, à côté de lui
+    let hosts = corps(include_str!("blocage.rs"), "pub fn ecrire_bloc_hosts(").replace("fs::remove_file(&tmp)", "");
+    assert!(!supprime(&hosts), "{hosts}");
+    // Présence lue par la lecture contrôlée, sans suivre de lien
+    for (source, debut) in [(moniteur, "pub fn nettoyer_marqueur_dns("), (include_str!("reponse.rs"), "pub fn drapeau_present_dans("),
+        (include_str!("blocage.rs"), "pub fn ecrire_bloc_hosts(")] {
+        assert!(!corps(source, debut).contains(".exists()"), "{debut}");
+    }
+    assert!(!include_str!("relance.rs").contains("commun::dossier()"), "la relance ne touche pas au dossier de données");
+    // Racine contrôlée avant toute lecture, relâchée à la fin, refus dit
+    let tenir = net.find("protection::tenir_racine_nettoyage()").expect("racine tenue");
+    for lecture in ["lire_origine()", "commun::lire(", "rafraichir_etat_panique()", "nettoyer_marqueur_dns("] {
+        assert!(net.match_indices(lecture).all(|(i, _)| i > tenir), "{lecture} avant le contrôle");
+    }
+    assert!(net.contains("texte_racine_refusee(") && net.trim_end().ends_with("drop(tenue);"), "tenue jusqu'à la fin, refus dit");
+}
+
+/// N-01 : racine de test remplacée par une jonction vers un dossier témoin qui a un fichier de chaque nom : rien n'y est lu ni
+/// supprimé. Tout est dans le dossier temporaire du test
+#[test]
+fn n01_racine_jonction_le_temoin_reste() {
+    let e = EssaiPrise::nouveau("n01-jonction");
+    let temoin = e.base.join("temoin");
+    std::fs::create_dir(&temoin).unwrap();
+    let noms = ["journal-dns-active-par-deR4Tizer", "filtrage-origine.json", "panique-active"];
+    for n in noms {
+        std::fs::write(temoin.join(n), b"temoin").unwrap();
+    }
+    jonction(&e.racine, &temoin);
+    let coupes = std::cell::Cell::new(0);
+    let _ = crate::moniteur::nettoyer_marqueur_dns(&e.racine, true, &|| { coupes.set(coupes.get() + 1); true });
+    let _ = crate::filtrage_cartes::effacer_origine_dans(&e.racine);
+    let _ = crate::reponse::effacer_drapeau_dans(&e.racine);
+    let restes: Vec<&str> = noms.into_iter().filter(|n| temoin.join(n).exists()).collect();
+    let oui = |_: &std::fs::File| -> Result<(), String> { Ok(()) };
+    let refuse = crate::protection::tenir_pour_nettoyer(&e.racine, &e.preuve, &oui, &|_| ()).is_err();
+    std::fs::remove_dir(&e.racine).unwrap();
+    assert_eq!(restes, noms, "fichiers témoins supprimés à travers la jonction");
+    assert_eq!(coupes.get(), 0, "marqueur lu à travers la jonction");
+    assert!(refuse, "lien à la racine : refus");
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// N-01 : lien à la place du fichier lui-même, ou plusieurs liens physiques : ni lu comme marqueur, ni supprimé
+#[test]
+fn n01_fichier_a_plusieurs_liens_laisse() {
+    let e = EssaiPrise::nouveau("n01-liens");
+    std::fs::create_dir(&e.racine).unwrap();
+    let dehors = e.base.join("dehors");
+    std::fs::write(&dehors, b"temoin").unwrap();
+    for n in ["filtrage-origine.json", "panique-active"] {
+        std::fs::hard_link(&dehors, e.racine.join(n)).unwrap();
+    }
+    assert!(crate::filtrage_cartes::effacer_origine_dans(&e.racine).is_err() && crate::reponse::effacer_drapeau_dans(&e.racine).is_err());
+    for n in ["filtrage-origine.json", "panique-active"] {
+        assert!(e.racine.join(n).exists(), "{n} supprimé");
+    }
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// N-01 : racine sans preuve, ordinaire : marqueur intact, journal DNS intact, et c'est dit ; tenue ou prouvée : marqueur retiré
+#[test]
+fn n01_nettoyage_selon_la_racine() {
+    use crate::moniteur::nettoyer_marqueur_dns;
+    use crate::protection::{tenir_pour_nettoyer, Preuve};
+    let e = EssaiPrise::nouveau("n01-racine");
+    let marqueur = e.racine.join("journal-dns-active-par-deR4Tizer");
+    let oui = |_: &std::fs::File| -> Result<(), String> { Ok(()) };
+    let non = |_: &std::fs::File| -> Result<(), String> { Err("écart".into()) };
+    let coupes = std::cell::Cell::new(0);
+    let couper = || { coupes.set(coupes.get() + 1); true };
+    // Sans preuve, droits qui ne conviennent pas
+    std::fs::create_dir(&e.racine).unwrap();
+    std::fs::write(&marqueur, b"x").unwrap();
+    let acces = tenir_pour_nettoyer(&e.racine, &e.preuve, &non, &|_| ());
+    let refus = acces.as_ref().err().cloned();
+    let dit = nettoyer_marqueur_dns(&e.racine, matches!(acces, Ok(Some(_))), &couper);
+    drop(acces);
+    assert!(refus.is_some_and(|r| r.contains("écart")), "refus");
+    assert!(marqueur.exists() && coupes.get() == 0, "marqueur et journal intacts");
+    assert!(dit.is_some_and(|d| d.contains("laissé")), "dit");
+    // Autre dossier que celui de la preuve : refus
+    *e.preuve.preuve.borrow_mut() = Preuve { enregistree: true, identite: Some(crate::protection::IdentiteRacine { volume: 1, id: [1; 16] }), ..Preuve::default() };
+    assert!(tenir_pour_nettoyer(&e.racine, &e.preuve, &oui, &|_| ()).is_err(), "autre dossier");
+    *e.preuve.preuve.borrow_mut() = Preuve::default();
+    std::fs::remove_dir_all(&e.racine).unwrap();
+    // Sans preuve mais acceptée (S-05) : tenue ; vérifiée pour ce processus tant qu'elle l'est, plus après
+    e.ancienne();
+    std::fs::write(&marqueur, b"x").unwrap();
+    let vus = std::cell::RefCell::new(Vec::new());
+    let ailleurs = e.base.join("ailleurs");
+    let tenue = || {
+        let r = std::fs::rename(&e.racine, &ailleurs);
+        if r.is_ok() {
+            std::fs::rename(&ailleurs, &e.racine).unwrap();
+        }
+        r.is_err()
+    };
+    let drapeau = |v: bool| vus.borrow_mut().push((v, tenue()));
+    let acces = tenir_pour_nettoyer(&e.racine, &e.preuve, &oui, &drapeau);
+    let dit = nettoyer_marqueur_dns(&e.racine, matches!(acces, Ok(Some(_))), &couper);
+    drop(acces);
+    assert_eq!(*vus.borrow(), vec![(true, true), (false, true)], "vrai puis faux, racine tenue les deux fois");
+    assert!(!tenue(), "relâchée");
+    assert!(!marqueur.exists() && coupes.get() == 1 && dit.is_some_and(|d| d.contains("désactivé")));
+    // Prouvée : comme avant, sans drapeau
+    *e.preuve.preuve.borrow_mut() = Preuve { enregistree: true, identite: e.identite(), ..Preuve::default() };
+    std::fs::write(&marqueur, b"x").unwrap();
+    vus.borrow_mut().clear();
+    let acces = tenir_pour_nettoyer(&e.racine, &e.preuve, &non, &drapeau);
+    assert!(nettoyer_marqueur_dns(&e.racine, matches!(acces, Ok(Some(_))), &couper).is_some());
+    drop(acces);
+    assert!(!marqueur.exists() && vus.borrow().is_empty());
+    // Journal non coupé : marqueur gardé
+    std::fs::write(&marqueur, b"x").unwrap();
+    let _ = nettoyer_marqueur_dns(&e.racine, true, &|| false);
+    assert!(marqueur.exists());
+    // Absente : rien à lire, rien à dire
+    std::fs::remove_dir_all(&e.racine).unwrap();
+    assert!(matches!(tenir_pour_nettoyer(&e.racine, &e.preuve, &non, &drapeau), Ok(None)));
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// K-01 : lien à la racine : s'il n'est plus là à la relecture, rien n'est fait ; après retrait, la racine doit être absente
+#[test]
+fn k01_lien_disparu_rien_n_est_fait() {
+    use crate::protection::retirer_lien_racine;
+    let e = EssaiPrise::nouveau("k01");
+    let cible = e.base.join("cible");
+    std::fs::create_dir(&cible).unwrap();
+    std::fs::write(cible.join("temoin"), b"1").unwrap();
+    jonction(&e.racine, &cible);
+    assert!(retirer_lien_racine(&e.racine).is_ok());
+    assert!(std::fs::symlink_metadata(&e.racine).is_err() && cible.join("temoin").exists(), "lien seul retiré");
+    assert!(retirer_lien_racine(&e.racine).is_err(), "absent à la relecture");
+    std::fs::create_dir(&e.racine).unwrap();
+    std::fs::write(e.racine.join("a"), b"1").unwrap();
+    assert!(retirer_lien_racine(&e.racine).is_err(), "dossier mis à la place du lien");
+    assert!(e.racine.join("a").exists());
+    let _ = std::fs::remove_dir_all(&e.base);
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let v = &p[p.find("pub fn vider_racine()").unwrap()..];
+    let v = &v[..v.find("\n}\n").unwrap()];
+    let lien = &v[v.find("Vidage::Lien =>").unwrap()..];
+    assert!(lien.find("retirer_lien_racine(racine)?").is_some_and(|i| i < lien.find("};").unwrap()), "seulement dans l'état « lien »");
+    assert_eq!(v.matches("retirer_lien_racine(").count(), 1);
+    assert!(v.contains("if !absente && tenue.is_none() && !racine_reconnue(&preuve, identite)"), "dossier apparu : jamais jugé sur son seul propriétaire");
+}
+
+/// N-02 : attente et préparation oubliées dès que leurs dossiers sont absents, racine reconnue ou non ; un dossier neuf resté est cité
+#[test]
+fn n02_attente_oubliee_et_neuf_cite() {
+    use crate::protection::{preuve_apres_vidage, texte_ecartes, Attente, Ecartee, IdentiteRacine, Preuve};
+    let id = |n: u8| IdentiteRacine { volume: 1, id: [n; 16] };
+    let attente = Some(Attente { nom: "deR4Tizer.neuf-x".into(), id: id(2), ancien: None });
+    let ecartee = Some(Ecartee { nom: "deR4Tizer.ecarte-x".into(), id: Some(id(3)) });
+    let p = Preuve { attente: attente.clone(), preparation: Some(("deR4Tizer.neuf-y".into(), id(4))), ecartee: ecartee.clone(), ..Preuve::default() };
+    // Racine d'une 4.4 tenue, non reconnue : oubliées, sans preuve de création pour autant
+    assert_eq!(preuve_apres_vidage(&p, Some(id(1)), false, false), Some(Preuve { ecartee: ecartee.clone(), ..Preuve::default() }));
+    assert_eq!(preuve_apres_vidage(&p, Some(id(1)), false, true), None, "dossier neuf resté : gardées");
+    assert_eq!(preuve_apres_vidage(&Preuve::default(), Some(id(1)), false, false), None, "rien à oublier");
+    // Reconnue ou absente : comme avant
+    let prouvee = Preuve { enregistree: true, identite: Some(id(1)), attente, ..Preuve::default() };
+    let gardee = Preuve { enregistree: true, identite: Some(id(1)), ..Preuve::default() };
+    assert_eq!(preuve_apres_vidage(&prouvee, Some(id(1)), false, false), Some(gardee.clone()));
+    assert_eq!(preuve_apres_vidage(&Preuve::default(), Some(id(1)), true, false), Some(gardee.clone()));
+    assert_eq!(preuve_apres_vidage(&gardee, Some(id(1)), false, false), None);
+    // Dossier neuf resté à côté de la racine
+    let d = dossier_test("n02-neuf");
+    std::fs::create_dir(d.join("deR4Tizer.neuf-abc")).unwrap();
+    let t = texte_ecartes(&d.join("deR4Tizer"));
+    assert!(t.contains("deR4Tizer.neuf-abc") && t.contains("copie des données"), "{t}");
+    let _ = std::fs::remove_dir_all(&d);
+    // Échec du bloc hosts dit dans un compte rendu
+    let m = include_str!("moniteur.rs").replace("\r\n", "\n");
+    let net = &m[m.find("pub fn nettoyer() {").unwrap()..];
+    let net = &net[..net.find("\n}\n").unwrap()];
+    let hosts = &net[net.find("ecrire_bloc_hosts(&[])").unwrap()..];
+    assert!(hosts[..hosts.find("\n    }").unwrap()].matches("compte_rendu_nettoyage(").count() == 2, "les deux échecs du fichier hosts sont dits");
+}
+
 /// Câblage de la reprise : lecture qui distingue absent et illisible, examen qui échoue au lieu de remplacer, reprise dite à
 /// son début, essais espacés, dossier maj recréé
 #[test]
