@@ -1838,12 +1838,14 @@ pub fn vider_racine() -> Result<(String, bool), String> {
     let preuve = CleMachine.lire()?;
     // Sans preuve de création (S-05) : refus, ou racine tenue jusqu'à la fin
     let tenue = controler_vidage(racine, &CleMachine, &preuve, &|f| controler_racine_44(f, racine))?;
+    let mut lien_retire = false;
     if let Ok(m) = fs::symlink_metadata(racine) {
         if est_lien(&m) {
             supprimer_lien(racine);
             if fs::symlink_metadata(racine).is_ok() {
                 return Err(format!("{} est un lien impossible à supprimer : rien n'est supprimé sous lui", racine.display()));
             }
+            lien_retire = true;
         }
     }
     let absente = fs::symlink_metadata(racine).is_err();
@@ -1892,13 +1894,20 @@ pub fn vider_racine() -> Result<(String, bool), String> {
     if !restes.is_empty() {
         return Err(format!("suppression du contenu de {} incomplète : {}", racine.display(), restes.into_iter().take(10).collect::<Vec<_>>().join(" ; ")));
     }
-    let mut texte = texte_desinstallation(&racine.display().to_string(), &garde);
+    // Sans preuve, l'annulation a été refusée à cause du lien : rien d'autre n'a été fait
+    let lien_sans_preuve = lien_retire && !preuve.enregistree;
+    let mut texte = if lien_sans_preuve {
+        format!("lien retiré à la place de la racine (sa cible n'a pas été touchée) ; baseline non annulée, aucune donnée supprimée ; racine {} recréée, \
+            vide, réservée à SYSTEM et aux administrateurs", racine.display())
+    } else {
+        texte_desinstallation(&racine.display().to_string(), &garde)
+    };
     for n in &neufs_restes {
         texte.push_str(&format!(" ; ATTENTION : {n}"));
     }
     let a_cote = texte_ecartes(racine);
     texte.push_str(&a_cote);
-    Ok((texte, garde != Ok(QuarantaineGardee::default()) || !neufs_restes.is_empty() || !a_cote.is_empty()))
+    Ok((texte, garde != Ok(QuarantaineGardee::default()) || !neufs_restes.is_empty() || !a_cote.is_empty() || lien_sans_preuve))
 }
 
 /// Accès de la racine tenue pendant une désinstallation : ceux d'ACCES_RACINE, et FILE_LIST_DIRECTORY (sans lui, le partage
@@ -1938,18 +1947,32 @@ pub fn noter_refus(registre: &dyn RegistrePreuve, preuve: &Preuve, refus: bool) 
 }
 
 /// Annulation de la baseline à la désinstallation : `annuler` n'est appelé que si `tenir_racine` le permet, et la racine reste
-/// tenue jusqu'à sa fin ; un refus est noté dans la clé. `drapeau` : racine vérifiée ou non pour ce processus
+/// tenue jusqu'à sa fin ; un refus est noté dans la clé. Sans preuve de création (J-01) : `drapeau` (racine vérifiée pour ce
+/// processus, sinon la sauvegarde ne s'écrit pas) vrai seulement tant qu'elle est tenue ; refus noté avant de commencer et
+/// retiré seulement si l'annulation est complète, pour que rien ne soit vidé après une annulation incomplète ou interrompue
 pub fn annuler_sous_tenue(racine: &Path, registre: &dyn RegistrePreuve, controle: &dyn Fn(&fs::File) -> Result<(), String>,
-                          _drapeau: &dyn Fn(bool), annuler: &dyn Fn() -> Result<(String, bool), String>) -> Result<(String, bool), String> {
+                          drapeau: &dyn Fn(bool), annuler: &dyn Fn() -> Result<(String, bool), String>) -> Result<(String, bool), String> {
     let preuve = registre.lire()?;
     let tenue = match tenir_racine(racine, &preuve, controle) {
-        Ok(f) => noter_refus(registre, &preuve, false).map(|()| f)?,
+        Ok(f) => noter_refus(registre, &preuve, f.is_some()).map(|()| f)?,
         Err(e) => return Err(match noter_refus(registre, &preuve, true) {
             Ok(()) => e,
             Err(x) => format!("{e} ; refus non noté ({x})"),
         }),
     };
+    if tenue.is_none() {
+        return annuler();
+    }
+    drapeau(true);
     let r = annuler();
+    drapeau(false);
+    let r = match r {
+        Ok((texte, true)) => Ok(match noter_refus(registre, &Preuve { refus: true, ..preuve }, false) {
+            Ok(()) => (texte, true),
+            Err(x) => (format!("{texte} ; suppression des données refusée ensuite ({x})"), false),
+        }),
+        r => r,
+    };
     drop(tenue);
     r
 }
@@ -1960,10 +1983,16 @@ pub fn annuler_a_la_desinstallation(annuler: &dyn Fn() -> Result<(String, bool),
     annuler_sous_tenue(racine, &CleMachine, &|f| controler_racine_44(f, racine), &commun::definir_racine_verifiee, annuler)
 }
 
-/// Contrôle de la racine avant de la vider à la désinstallation (S-05) : refus, ou racine tenue à garder jusqu'à la fin
+/// Contrôle de la racine avant de la vider à la désinstallation (S-05) : refus, ou racine tenue à garder jusqu'à la fin. Lien :
+/// Ok(None), il est retiré par l'appelant, jamais sa cible (J-06) ; un refus d'annuler vaut pour toute racine présente (J-03)
 pub fn controler_vidage(racine: &Path, registre: &dyn RegistrePreuve, preuve: &Preuve, controle: &dyn Fn(&fs::File) -> Result<(), String>) -> Result<Option<fs::File>, String> {
+    let m = fs::symlink_metadata(racine);
+    if m.as_ref().is_ok_and(est_lien) {
+        return Ok(None);
+    }
     let tenue = tenir_racine(racine, preuve, controle)?;
-    if tenue.is_some() && preuve.refus {
+    let absente = m.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    if preuve.refus && !absente {
         // Ne vaut que pour cette désinstallation
         noter_refus(registre, preuve, false)?;
         return Err(format!("{} : annulation de la baseline refusée juste avant, contenu laissé", racine.display()));
