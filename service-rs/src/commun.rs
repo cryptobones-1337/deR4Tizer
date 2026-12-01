@@ -933,6 +933,11 @@ pub fn historiques_mis_de_cote() -> Vec<String> {
     HISTORIQUES_MIS_DE_COTE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// Fichier d'historique (alertes ou suivi des incidents) mis de côté sous ce nom
+pub fn noter_historique_mis_de_cote(nom: String) {
+    HISTORIQUES_MIS_DE_COTE.lock().unwrap_or_else(|e| e.into_inner()).push(nom);
+}
+
 /// Lecture d'alertes.json sans aucun effet (API) : lecture contrôlée et tolérante, rien n'est déplacé
 pub fn lire_alertes_sans_effet() -> Vec<Alerte> {
     lire_fichier(&dossier().join("alertes.json"))
@@ -965,7 +970,7 @@ fn mettre_alertes_de_cote(f: &Path, raison: &str, copie: bool) -> bool {
         Ok(()) => {
             journal(&format!("alertes.json {raison} : {} ({})", if copie { "copie gardée" } else { "mis de côté, historique repris à vide" }, dest.display()));
             if let Some(n) = dest.file_name() {
-                HISTORIQUES_MIS_DE_COTE.lock().unwrap_or_else(|e| e.into_inner()).push(n.to_string_lossy().to_string());
+                noter_historique_mis_de_cote(n.to_string_lossy().to_string());
             }
             ECHEC_SIGNALE.store(false, std::sync::atomic::Ordering::Relaxed);
             true
