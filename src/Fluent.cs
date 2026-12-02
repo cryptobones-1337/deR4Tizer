@@ -159,6 +159,8 @@ namespace DeR4Tizer
         string AucuneAlerte();
         bool CollectesEnAlarme();
         string Collectes();
+        // Alertes gardées seulement en mémoire par le service, pas encore dans alertes.json (R-4) : texte du bandeau, vide sinon
+        string AlertesNonEcrites();
         string DerniereLue();
         void MarquerAlertesLues();
         void AgirAlerte(Alerte a, string action);
@@ -1394,6 +1396,8 @@ namespace DeR4Tizer
         readonly StackPanel liste = new StackPanel();
         readonly ContentControl detail = new ContentControl();
         readonly TextBlock bandeau = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 0, 0, 12) };
+        // Alertes pas encore dans la liste (R-4), au-dessus du bandeau des collectes
+        readonly TextBlock nonEcrites = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 0, 0, 12) };
         readonly StackPanel filtres = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 12) };
         string niveau;          // null : toutes
         string choisie;         // identifiant de l'alerte affichée dans le panneau
@@ -1411,7 +1415,10 @@ namespace DeR4Tizer
             ColumnDefinitions.Add(new ColumnDefinition());
             ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(340) });
             Grid.SetColumnSpan(filtres, 2); Children.Add(filtres);
-            Grid.SetRow(bandeau, 1); Grid.SetColumnSpan(bandeau, 2); Children.Add(bandeau);
+            var bandeaux = new StackPanel();
+            bandeaux.Children.Add(nonEcrites);
+            bandeaux.Children.Add(bandeau);
+            Grid.SetRow(bandeaux, 1); Grid.SetColumnSpan(bandeaux, 2); Children.Add(bandeaux);
             var defile = new ScrollViewer { Content = liste, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 0, 16, 0) };
             Grid.SetRow(defile, 2); Children.Add(defile);
             var panneau = new Border { Background = Jetons.Pinceau(Jetons.Carte), CornerRadius = new CornerRadius(8), Padding = new Thickness(20) };
@@ -1430,7 +1437,8 @@ namespace DeR4Tizer
         internal void Rafraichir()
         {
             var toutes = source.Alertes() ?? new List<Alerte>();
-            string signature = toutes.Count + "|" + (toutes.Count > 0 ? toutes[toutes.Count - 1].Id : "") + "|" + source.DerniereLue() + "|" + source.Collectes() + "|" + niveau + "|" + choisie;
+            string texteNonEcrites = source.AlertesNonEcrites() ?? "";
+            string signature = toutes.Count + "|" + (toutes.Count > 0 ? toutes[toutes.Count - 1].Id : "") + "|" + source.DerniereLue() + "|" + source.Collectes() + "|" + texteNonEcrites + "|" + niveau + "|" + choisie;
             if (signature == vu) return;
             vu = signature;
             filtres.Children.Clear();
@@ -1449,6 +1457,9 @@ namespace DeR4Tizer
                 b.Click += (s, e) => { niveau = cle; Rafraichir(); };
                 filtres.Children.Add(b);
             }
+            nonEcrites.Text = texteNonEcrites;
+            nonEcrites.Visibility = texteNonEcrites == "" ? Visibility.Collapsed : Visibility.Visible;
+            nonEcrites.Foreground = Jetons.Pinceau(Jetons.Attention);
             string collectes = source.Collectes();
             bandeau.Text = collectes ?? "";
             bandeau.Visibility = string.IsNullOrEmpty(collectes) ? Visibility.Collapsed : Visibility.Visible;

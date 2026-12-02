@@ -3961,6 +3961,111 @@ fn d3_alertes_non_ecrites_retentees() {
     assert_eq!(m.matches("self.alertes_a_ecrire = ").count(), 1);
 }
 
+/// R-4 : alertes gardées seulement en mémoire (alertes.json tenu ouvert, ou écriture retenue par une mise de côté en
+/// attente) : comptées depuis le premier essai non abouti, avec son heure ; remis à zéro à la première écriture réussie
+#[test]
+fn r4_alertes_non_ecrites_comptees() {
+    use crate::commun::{ecrire_alertes_de, suivre_alertes_non_ecrites, Alerte, AlertesNonEcrites, Lecture, MiseDeCoteEnAttente};
+    use std::os::windows::fs::OpenOptionsExt;
+    let t0 = 1_000_000;
+    let mut s = AlertesNonEcrites::default();
+    suivre_alertes_non_ecrites(&mut s, true, 3, 10, t0);
+    assert_eq!(s, AlertesNonEcrites::default(), "témoin : écrite, rien à dire");
+    suivre_alertes_non_ecrites(&mut s, false, 2, 12, t0);
+    assert_eq!(s, AlertesNonEcrites { nombre: 2, depuis: Some(t0) }, "premier échec : son heure");
+    suivre_alertes_non_ecrites(&mut s, false, 0, 12, t0 + 30);
+    suivre_alertes_non_ecrites(&mut s, false, 1, 13, t0 + 31);
+    assert_eq!(s, AlertesNonEcrites { nombre: 3, depuis: Some(t0) }, "échecs suivants : l'heure du premier est gardée");
+    suivre_alertes_non_ecrites(&mut s, false, 5000, 1000, t0 + 60);
+    assert_eq!(s.nombre, 1000, "jamais plus que les alertes en mémoire (borne de 1000)");
+    suivre_alertes_non_ecrites(&mut s, true, 1, 1000, t0 + 90);
+    assert_eq!(s, AlertesNonEcrites::default(), "première écriture réussie : remis à zéro");
+    suivre_alertes_non_ecrites(&mut s, false, 0, 1000, t0 + 120);
+    assert_eq!(s, AlertesNonEcrites { nombre: 0, depuis: Some(t0 + 120) }, "échec sans alerte neuve : rien en mémoire seulement");
+    suivre_alertes_non_ecrites(&mut s, false, 1, 1000, t0 + 150);
+    assert_eq!(s, AlertesNonEcrites { nombre: 1, depuis: Some(t0 + 120) }, "nouvel épisode : heure de son premier échec");
+    // Issues réelles d'ecrire_alertes_de : fichier tenu en lecture (partage lecture seule), puis écriture retenue par une mise
+    // de côté en attente que le même verrou empêche ; relâché, écrite
+    let d = dossier_test("r4-non-ecrites");
+    let f = d.join("alertes.json");
+    std::fs::write(&f, b"[]").unwrap();
+    let attente = MiseDeCoteEnAttente::default();
+    let mut alertes = vec![Alerte { id: "a".into(), ..Default::default() }];
+    let mut s = AlertesNonEcrites::default();
+    {
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(&f).unwrap();
+        let ecrite = ecrire_alertes_de(&f, &mut alertes, &mut || Lecture::Absent, &attente);
+        suivre_alertes_non_ecrites(&mut s, ecrite, 1, alertes.len(), t0);
+        assert_eq!(s, AlertesNonEcrites { nombre: 1, depuis: Some(t0) }, "fichier tenu : comptée");
+        *attente.lock().unwrap() = Some(("non-lu", false));
+        alertes.push(Alerte { id: "b".into(), ..Default::default() });
+        let ecrite = ecrire_alertes_de(&f, &mut alertes, &mut || Lecture::Erreur("verrou".into()), &attente);
+        assert!(!ecrite && attente.lock().unwrap().is_some(), "écriture retenue");
+        suivre_alertes_non_ecrites(&mut s, ecrite, 1, alertes.len(), t0 + 30);
+        assert_eq!(s, AlertesNonEcrites { nombre: 2, depuis: Some(t0) }, "écriture retenue : comptée aussi");
+    }
+    let ecrite = ecrire_alertes_de(&f, &mut alertes, &mut || Lecture::Erreur("verrou".into()), &attente);
+    suivre_alertes_non_ecrites(&mut s, ecrite, 0, alertes.len(), t0 + 60);
+    assert!(ecrite && s == AlertesNonEcrites::default(), "relâché : écrite, remis à zéro");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// R-4 : etat.json publie `AlertesNonEcrites { Nombre, Depuis }` (heure locale), vide sans alerte en mémoire seulement
+#[test]
+fn r4_alertes_non_ecrites_publiees() {
+    use crate::commun::{publier_alertes_non_ecrites, AlertesNonEcrites, Etat, EtatAlertesNonEcrites};
+    assert_eq!(publier_alertes_non_ecrites(AlertesNonEcrites::default()), EtatAlertesNonEcrites::default());
+    assert_eq!(publier_alertes_non_ecrites(AlertesNonEcrites { nombre: 0, depuis: Some(1_700_000_000) }), EtatAlertesNonEcrites::default(),
+        "échec sans alerte en mémoire seulement : rien à dire");
+    let p = publier_alertes_non_ecrites(AlertesNonEcrites { nombre: 4, depuis: Some(1_700_000_000) });
+    assert_eq!(p.nombre, 4);
+    assert!(p.depuis.len() == 19 && p.depuis.starts_with("2023-11-1"), "{}", p.depuis);
+    let v = serde_json::to_value(Etat { alertes_non_ecrites: p, ..Default::default() }).unwrap();
+    assert_eq!(v["AlertesNonEcrites"]["Nombre"], 4);
+    assert!(v["AlertesNonEcrites"]["Depuis"].is_string());
+}
+
+/// R-4 : SAN-013 « historique des alertes » au-delà de 60 s d'alertes gardées seulement en mémoire, une fois par épisode,
+/// rappel au plus une fois par 24 h ; numéroté, pour qu'un nouvel épisode du même jour ne soit pas pris pour un doublon
+#[test]
+fn r4_san013_alertes_non_ecrites() {
+    use crate::commun::AlertesNonEcrites;
+    let mut s = crate::sante::Sante::default();
+    let t0 = 1_000_000;
+    let n = |nombre, depuis| AlertesNonEcrites { nombre, depuis };
+    assert!(s.observer_alertes(n(0, None), t0).is_none(), "témoin : tout est écrit");
+    assert!(s.observer_alertes(n(0, Some(t0 - 600)), t0).is_none(), "échec sans alerte en mémoire seulement : rien");
+    assert!(s.observer_alertes(n(2, Some(t0)), t0 + 59).is_none(), "verrou bref (antivirus, indexation) : rien");
+    let a = s.observer_alertes(n(2, Some(t0)), t0 + 60).expect("60 s : constat");
+    assert_eq!(sante_regles(&[a.clone()]), [("SAN-013".to_string(), "Alerte".to_string(), "historique des alertes".to_string())]);
+    assert!(a.raisons.starts_with("constat n° 1 : 2 alerte(s)") && a.raisons.contains("depuis 1 min"), "{}", a.raisons);
+    assert!(s.observer_alertes(n(5, Some(t0)), t0 + 90).is_none(), "une fois par épisode");
+    assert!(s.observer_alertes(n(5, Some(t0)), t0 + 60 + 86_399).is_none(), "pas de rappel avant 24 h");
+    let b = s.observer_alertes(n(5, Some(t0)), t0 + 60 + 86_400).expect("rappel après 24 h");
+    assert!(b.raisons.starts_with("constat n° 2 : 5 alerte(s)"), "{}", b.raisons);
+    assert!(s.observer_alertes(n(0, None), t0 + 90_000).is_none(), "écrite : fin de l'épisode");
+    let c = s.observer_alertes(n(1, Some(t0 + 90_100)), t0 + 90_160).expect("nouvel épisode, même dans les 24 h du rappel");
+    assert_ne!(crate::moniteur::cle_alerte(&a), crate::moniteur::cle_alerte(&c), "pas pris pour un doublon de 24 h");
+}
+
+/// R-4 : câblage : compté à chaque essai d'écriture d'alertes.json, publié dans etat.json, lu par le fil « sante » (SAN-013
+/// vers la liste, donc la remontée, et vers le journal Application)
+#[test]
+fn r4_alertes_non_ecrites_cablage() {
+    let m = include_str!("moniteur.rs").replace("\r\n", "\n");
+    let corps = |debut: &str| {
+        let c = &m[m.find(debut).unwrap_or_else(|| panic!("{debut}"))..];
+        c[..c.find("\n    }\n").unwrap()].to_string()
+    };
+    let e = corps("    fn ecrire_alertes(&mut self) {");
+    assert!(e.contains("self.dernier_essai_alertes = Instant::now();\n        commun::noter_ecriture_alertes(!self.alertes_a_ecrire, std::mem::take(&mut self.ajoutees_depuis_essai), self.alertes.len());"), "{e}");
+    let a = corps("    fn ajouter_alerte_brute(&mut self, mut a: Alerte, cle: Option<String>) -> bool {");
+    assert!(a.contains("self.ajoutees_depuis_essai += 1;\n        self.alertes.push(a);"), "compté à chaque alerte gardée");
+    assert_eq!(m.matches("self.alertes.push(").count(), 1, "aucun autre ajout non compté");
+    assert!(m.contains("alertes_non_ecrites: commun::publier_alertes_non_ecrites(commun::alertes_non_ecrites()),"), "etat.json");
+    assert!(m.contains("if let Some(a) = sante.observer_alertes(commun::alertes_non_ecrites(), t) {\n                        natif::journal_evenements(&format!(\"deR4Tizer : {}\", a.raisons), false);\n                        constats.push(a);"), "fil « sante »");
+}
+
 /// R-1 : historique pas lu au démarrage : une écriture est à tenter sans alerte neuve, qui le relit et l'écrit
 #[test]
 fn d3_historique_non_lu_repris_sans_alerte_neuve() {

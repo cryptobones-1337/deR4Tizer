@@ -8,6 +8,13 @@
   baseline backup comes with them, so `RacineEcartee` no longer blocks the baseline in that case (finding R-1 of the
   review of the 4.5, seen in a VM). A folder created by a standard account is set aside with nothing copied as long as
   its permissions stay its own (a restore tool that rewrites them makes it conforming; limits in the README). Unit tests (decision table and real folders); not yet tried in a VM.
+- Alerts kept in memory only are now said (R-4). An account allowed to read the data could hold `alertes.json` open: the
+  service kept the new alerts in memory and forwarded them, but the file, read by the interface, stayed as it was and
+  nothing said so. `etat.json` now publishes their number and the time of the first write that did not succeed (a write
+  held back by a pending set-aside counts too); the interface shows a banner above the list of alerts and a line on the
+  Health page; after 60 seconds SAN-013 ("history of alerts") is raised once per episode, then once per 24 h at most,
+  and goes to the Windows Application log. The alerts themselves are still not shown until the file is written. Unit
+  tests only; trial in a VM still to be done.
 - Known limits: six low findings of the review of the 4.5 (2026-12-02) are written in the README, without a code
   change: the folder hold at uninstall does not stop a permission change through an older handle (R-2), a folder
   created between the two renames of a set-aside (R-3), PRC-002 cut by four line breaks (R-7), a second alert for a

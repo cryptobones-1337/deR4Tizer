@@ -132,6 +132,8 @@ pub struct Moniteur {
     /// Dernière écriture d'alertes.json retenue ou en échec : retentée (S-02)
     alertes_a_ecrire: bool,
     dernier_essai_alertes: Instant,
+    /// Alertes ajoutées depuis le dernier essai d'écriture d'alertes.json : comptées en mémoire seulement s'il n'aboutit pas (R-4)
+    ajoutees_depuis_essai: u64,
     /// Suivi des incidents (phase 4, PR 4.2), écrit avec alertes.json ; jamais réécrit s'il était illisible au démarrage
     suivis: Vec<crate::incidents::IncidentSuivi>,
     suivi_modifie: bool,
@@ -240,6 +242,7 @@ impl Moniteur {
             // Après lire_alertes : historique pas lu, relu ou mis de côté sans attendre une alerte neuve (R-1)
             alertes_a_ecrire: commun::alertes_en_attente(),
             dernier_essai_alertes: Instant::now(),
+            ajoutees_depuis_essai: 0,
             suivis,
             suivi_modifie: false,
             suivi_ecriture_permise,
@@ -644,6 +647,12 @@ impl Moniteur {
                     constats.extend(sante.observer_journal(commun::lignes_non_ecrites(), t));
                     // SAN-013 : historique des alertes mis de côté (lot A2)
                     constats.extend(sante.observer_historique(&commun::historiques_mis_de_cote()));
+                    // SAN-013 : alertes gardées seulement en mémoire, alertes.json pas écrit (R-4) ; dit aussi au journal Application,
+                    // l'interface ne voyant pas ces alertes
+                    if let Some(a) = sante.observer_alertes(commun::alertes_non_ecrites(), t) {
+                        natif::journal_evenements(&format!("deR4Tizer : {}", a.raisons), false);
+                        constats.push(a);
+                    }
                     // SAN-014 : configuration présente mais non chargée (audit du 2026-11-23, C-3)
                     constats.extend(sante.observer_config(configuration_non_chargee(), t));
                     // SAN-014 : comptes autorisés mal formés, plus aucun lecteur (lot A2) ; dit aussi hors du dossier de données
@@ -776,6 +785,7 @@ impl Moniteur {
         // des incidents, lui, s'écrit : un compte qui tient alertes.json ouvert ne doit pas l'empêcher (D-3)
         self.alertes_a_ecrire = !commun::ecrire_alertes(&mut self.alertes);
         self.dernier_essai_alertes = Instant::now();
+        commun::noter_ecriture_alertes(!self.alertes_a_ecrire, std::mem::take(&mut self.ajoutees_depuis_essai), self.alertes.len());
         self.ecrire_suivi();
     }
 
@@ -1194,6 +1204,7 @@ impl Moniteur {
                 reponses_auto,
                 syslog: crate::export::etat_publie(self.config.syslog.actif),
                 api: crate::api::etat_publie(self.config.api.actif),
+                alertes_non_ecrites: commun::publier_alertes_non_ecrites(commun::alertes_non_ecrites()),
             });
             self.derniere_signature_etat = signature_etat;
             self.dernier_etat_ecrit = Instant::now();
@@ -1297,6 +1308,7 @@ impl Moniteur {
         crate::notifications::alerte(&a);
         crate::siem::depuis_alerte(&a);
         self.suivre(&a);
+        self.ajoutees_depuis_essai += 1;
         self.alertes.push(a);
         true
     }

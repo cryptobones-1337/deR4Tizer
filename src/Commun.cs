@@ -70,6 +70,16 @@ namespace DeR4Tizer
         public EtatReponsesAuto ReponsesAuto { get; set; }
         public EtatSortie Syslog { get; set; }
         public EtatSortie Api { get; set; }
+        // Alertes gardées seulement en mémoire par le service, pas encore dans alertes.json (R-4) : null pour un service plus
+        // ancien, aucun bandeau
+        public EtatAlertesNonEcrites AlertesNonEcrites { get; set; }
+    }
+
+    // Nombre d'alertes gardées seulement en mémoire et heure locale du premier essai d'écriture non abouti (R-4)
+    public class EtatAlertesNonEcrites
+    {
+        public long Nombre { get; set; }
+        public string Depuis { get; set; }
     }
 
     // Réponses automatiques : codes « Desactive », « Actif », « Partiel », « SansEffet », « NonVerifiable » (T-18) ; vide :
