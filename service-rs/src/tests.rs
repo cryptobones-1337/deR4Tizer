@@ -6833,6 +6833,14 @@ fn eicar() -> Vec<u8> {
     DECALES.iter().map(|o| o - 1).collect()
 }
 
+/// Nonce d'une copie : les 16 premiers octets de SHA-256 de son nom, inchangés par la réécriture de nonce_de (alerte CodeQL
+/// n° 5) ; une autre valeur rendrait illisibles les copies déjà en quarantaine
+#[test]
+fn nonce_de_copie_premiers_octets_du_sha256_du_nom() {
+    assert_eq!(crate::reponse::nonce_de("test.quarantaine"),
+        [230, 148, 26, 98, 24, 32, 223, 242, 147, 130, 251, 46, 182, 253, 170, 139]);
+}
+
 #[test]
 fn lot1bis_copie_encodee_jamais_en_clair() {
     use crate::reponse::{encoder_flux, entete_encodage, est_encodee, nonce_de, quarantaine_transaction};
