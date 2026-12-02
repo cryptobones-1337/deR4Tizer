@@ -971,11 +971,16 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   moved under the root keeps it; and the root of the system drive lets a standard account create a folder and modify what
   it creates, so when `$WINDOWS.~BT` or `$WINDOWS.~WS` does not exist, a standard account can create it. Such a root is
   owned by that account and does not count. A root owned by SYSTEM that inherits "Authenticated Users: modify" from the
-  root of the drive would still let a standard account create a folder under it: it does not count either. Owner and
+  root of the drive would still let a standard account create a folder under it: it does not count either. **Limit**
+  (S6, counter-audit of #366): only the root is checked, not the folders under it, and any program is tolerated there,
+  not only `SetupHost.exe`. If the profile copies under `NewOS\Users\<account>` keep each user's write right on their own
+  copy (not measured), a standard account can, during a feature update only, create there a hard link with the decoy's
+  name to a real decoy it can write to, and write through it without suspension or alert. Owner and
   permissions are read only for a file with a decoy's name under one of these roots, on one handle opened without
   following a reparse point, within the time limit of the other file reads. A negative answer (root refused, unreadable)
-  is kept 5 minutes per root; an admitted root is read again every time, so a root deleted and created again is never
-  believed on an old answer. Owner outside the list, permissions open or unreadable, root missing, root that is a reparse
+  is kept 5 minutes per root; an admitted root is read again every time, so a root deleted and created again is not
+  believed on an old answer, except once: an admitted answer that comes back after the time limit is kept by the reader and
+  given to the next event under that root, after which the root is read again (S7, counter-audit of #366). Owner outside the list, permissions open or unreadable, root missing, root that is a reparse
   point, or reading out of time: treated as the decoy (suspension, cautious direction; a reading out of time during a
   real feature update would suspend `SetupHost.exe` again). Whether the root left by Windows Setup passes this check is to
   be verified in a VM. A backup or tool copy elsewhere, a renamed folder or `Windows.old` (an old profile may keep an ACL of the user)
