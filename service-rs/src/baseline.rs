@@ -355,6 +355,8 @@ pub struct EtatBaseline {
     pub regles: Vec<EtatRegle>,
     pub scores: HashMap<String, u32>,
     pub message: String,
+    /// Sous-catégories citées par SAN-016 (R-5) : la page Baseline montre la remise aux valeurs par défaut de Windows
+    pub audit_coupees: Vec<String>,
 }
 
 /// Valeurs d'origine sauvegardées avant application, pour le retour en arrière
@@ -788,7 +790,8 @@ pub fn evaluer() -> EtatBaseline {
     let scores = totaux.into_iter().map(|(p, (ok, n))| (p.to_string(), if n == 0 { 0 } else { ok * 100 / n })).collect();
     noter_sous_categories(&sauvegarde);
     noter_audit_fichiers(regles.iter().find(|r| r.id == "audit.fichiers").map_or("inconnu", |r| r.etat.as_str()));
-    EtatBaseline { mis_a_jour: commun::maintenant(), regles, scores, message: gestion().unwrap_or_default() }
+    let audit_coupees = sous_categories_notees().iter().map(|s| s.to_string()).collect();
+    EtatBaseline { mis_a_jour: commun::maintenant(), regles, scores, message: gestion().unwrap_or_default(), audit_coupees }
 }
 
 /// Dernier état évalué de la règle `audit.fichiers` (sous-catégorie « Système de fichiers », 0CCE921D), en mémoire : 0
@@ -1179,7 +1182,8 @@ pub const SIX_SOUS_CATEGORIES: [(&str, &str); 6] = [
 ];
 
 /// Décision pure (DL-3) : sous-catégories à citer : audit.csv écrit par deR4Tizer et réglage à 0 ; illisible : pas citée.
-/// Jamais remises : les valeurs d'avant ne sont pas connues
+/// Jamais remises d'office : les valeurs d'avant ne sont pas connues ; un administrateur peut les remettre aux valeurs par
+/// défaut de Windows depuis la page Baseline (R-5, `remettre_defauts`)
 pub fn sous_categories_coupees(ecrit: bool, lues: &[(&'static str, Option<u32>)]) -> Vec<&'static str> {
     lues.iter().filter(|(_, v)| ecrit && *v == Some(0)).map(|(n, _)| *n).collect()
 }
@@ -1205,6 +1209,142 @@ fn noter_sous_categories(sauvegarde: &Sauvegarde) {
 
 pub fn sous_categories_notees() -> Vec<&'static str> {
     COUPEES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+// ------------------------------------------------------------ R-5 : valeurs par défaut de Windows des six sous-catégories
+
+/// Valeurs par défaut de Windows 11 des six sous-catégories de SAN-016, mesurées en VM sur un seul build (26300, DL-3) :
+/// 1 succès, 3 succès et échec. Posées seulement à la demande d'un administrateur, depuis la page Baseline, après un
+/// aperçu (R-5, accord du mainteneur du 2026-12-02) ; jamais au démarrage ni à la montée, jamais annulées par deR4Tizer
+pub const DEFAUTS_WINDOWS: [(&str, u32); 6] = [
+    ("{0CCE9212-69AE-11D9-BED3-505054503030}", 3),
+    ("{0CCE9214-69AE-11D9-BED3-505054503030}", 3),
+    ("{0CCE9216-69AE-11D9-BED3-505054503030}", 1),
+    ("{0CCE9217-69AE-11D9-BED3-505054503030}", 1),
+    ("{0CCE9230-69AE-11D9-BED3-505054503030}", 1),
+    ("{0CCE9243-69AE-11D9-BED3-505054503030}", 3),
+];
+
+/// Sous-catégorie à remettre (R-5) : lue à 0, et valeur par défaut de Windows qui sera posée
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "PascalCase")]
+pub struct DefautAudit {
+    pub nom: &'static str,
+    pub guid: &'static str,
+    pub lue: u32,
+    pub posee: u32,
+}
+
+/// État lu avant de proposer ou de poser les valeurs par défaut de Windows (R-5)
+pub struct LectureDefauts {
+    pub build: Option<u32>,
+    /// Échec de la protection du dossier de données
+    pub protection: Option<String>,
+    /// Poste géré, ou gestion illisible : message de lecture seule de la baseline
+    pub gestion: Option<String>,
+    /// audit.csv présent dans la GPO locale ; Err : illisible
+    pub audit_csv: Result<bool, String>,
+    /// Un audit.csv écrit par deR4Tizer a été retiré (sauvegarde du retour arrière) ; Err : sauvegarde refusée
+    pub audit_ecrit: Result<bool, String>,
+    /// Réglage effectif lu, par GUID ; None : illisible
+    pub lues: Vec<(&'static str, Option<u32>)>,
+}
+
+/// Décision pure (R-5) : sous-catégories à remettre. Seulement les six GUID de SAN-016, chacun seulement lu à 0 (une autre
+/// valeur, posée par un tiers ou l'utilisateur, ou illisible, n'est ni citée ni touchée), et seulement si deR4Tizer a écrit
+/// puis retiré un audit.csv (sinon SAN-016 ne cite rien). Refus : protection du dossier en échec, poste géré, Windows
+/// d'avant le 11 ou build illisible, audit.csv encore en place (la prochaine mise à jour des stratégies remettrait 0) ou
+/// illisible, sauvegarde refusée
+pub fn defauts_a_remettre(l: &LectureDefauts) -> Result<Vec<DefautAudit>, String> {
+    if let Some(e) = &l.protection {
+        return Err(format!("protection du dossier de données en échec ({e}) : rien n'est posé."));
+    }
+    if let Some(g) = &l.gestion {
+        return Err(g.clone());
+    }
+    if !l.build.is_some_and(|b| b >= 22000) {
+        return Err("valeurs par défaut mesurées sur Windows 11 seulement (build 22000 ou plus, ou build illisible) : rien n'est posé.".into());
+    }
+    match &l.audit_csv {
+        Ok(false) => {}
+        Ok(true) => return Err("un audit.csv est encore en place dans la GPO locale : la prochaine mise à jour des stratégies remettrait ces \
+            sous-catégories à 0. Retirez-le d'abord par la page Baseline (annulez ou appliquez une règle d'audit), puis relancez l'aperçu. Rien n'est posé.".into()),
+        Err(e) => return Err(format!("audit.csv de la GPO locale illisible ({e}) : rien n'est posé.")),
+    }
+    if !l.audit_ecrit.clone()? {
+        return Ok(Vec::new());
+    }
+    Ok(l.lues.iter().filter(|(_, v)| *v == Some(0)).filter_map(|(g, _)| {
+        let (guid, posee) = DEFAUTS_WINDOWS.iter().find(|(d, _)| d == g)?;
+        let nom = SIX_SOUS_CATEGORIES.iter().find(|(d, _)| d == guid)?.1;
+        Some(DefautAudit { nom, guid, lue: 0, posee: *posee })
+    }).collect())
+}
+
+/// Décision pure (R-5) : la liste renvoyée par l'interface est exactement celle recalculée (mêmes noms, même ordre),
+/// sinon rien n'est posé
+pub fn liste_inchangee(envoyee: &str, calculee: &[DefautAudit]) -> Result<(), String> {
+    if calculee.is_empty() {
+        return Err("aucune sous-catégorie n'est plus à remettre (aucune n'est lue à 0) : rien n'est posé.".into());
+    }
+    if envoyee != calculee.iter().map(|d| d.nom).collect::<Vec<_>>().join(",") {
+        return Err("la situation a changé depuis l'aperçu : rien n'est posé, relancez l'aperçu.".into());
+    }
+    Ok(())
+}
+
+/// Réglage d'audit en clair (0..3)
+pub fn texte_audit(v: u32) -> &'static str {
+    match v {
+        0 => "aucun",
+        1 => "succès",
+        2 => "échec",
+        3 => "succès et échec",
+        _ => "inconnu",
+    }
+}
+
+/// État lu pour R-5, sans aucune écriture
+fn lire_defauts(gestion: Option<String>) -> LectureDefauts {
+    LectureDefauts {
+        build: build_windows(),
+        protection: commun::echec_protection(),
+        gestion,
+        audit_csv: gpo::lire_ou_absent(&gpo::fichier_audit()).map(|o| o.is_some()),
+        audit_ecrit: lire_sauvegarde().map(|s| s.audit_ecrit),
+        lues: SIX_SOUS_CATEGORIES.iter().map(|(g, _)| (*g, gpo::audit_effectif(g))).collect(),
+    }
+}
+
+/// Aperçu (R-5) : relu, rien n'est posé ; appelé hors du verrou du moniteur (moniteur::preparer), gestion du poste gardée
+/// 10 minutes
+pub fn apercu_defauts() -> Result<Vec<DefautAudit>, String> {
+    defauts_a_remettre(&lire_defauts(gestion()))
+}
+
+/// Remise demandée par un administrateur (R-5) : gestion relue à l'instant, liste recalculée et refusée si elle diffère de
+/// celle montrée ; chaque sous-catégorie posée par auditpol (chemin complet, par GUID) puis relue ; une ligne de journal par
+/// sous-catégorie. Pas d'annulation automatique : ce sont les valeurs de Windows, auditpol /set les change
+pub fn remettre_defauts(envoyee: &str) -> Result<String, String> {
+    let liste = defauts_a_remettre(&lire_defauts(gestion_fraiche()))?;
+    liste_inchangee(envoyee, &liste)?;
+    let mut lignes = Vec::new();
+    let mut echecs = 0;
+    for d in &liste {
+        let pose = poser_audit(d.guid, d.posee);
+        let relue = gpo::audit_effectif(d.guid);
+        let apres = relue.map_or_else(|| "illisible".to_string(), |v| v.to_string());
+        commun::journal(&format!("baseline : valeur par défaut de Windows : {} : avant {}, après {}", d.nom, d.lue, apres));
+        if pose && relue == Some(d.posee) {
+            lignes.push(format!("{} : {} (posé et relu)", d.nom, texte_audit(d.posee)));
+        } else {
+            echecs += 1;
+            let raison = if pose { format!("relu {apres}, attendu {}", d.posee) } else { "auditpol en échec".into() };
+            lignes.push(format!("{} : en échec ({raison})", d.nom));
+        }
+    }
+    let texte = format!("valeurs par défaut de Windows : {}. Pour revenir en arrière : auditpol /set, en administrateur.", lignes.join(" ; "));
+    if echecs == 0 { Ok(texte) } else { Err(texte) }
 }
 
 /// audit.csv absent de la copie d'origine de la GPO ; copie absente, illisible ou pas un dossier : faux (doute)

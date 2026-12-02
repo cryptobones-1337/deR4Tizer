@@ -115,6 +115,14 @@ namespace DeR4Tizer
             return true;
         }
 
+        // Valeurs par défaut de Windows des sous-catégories d'audit citées par SAN-016 (R-5) : aperçu du service d'abord, puis
+        // la liste lue confirmée et appliquée par Canal.DefautsWindows, dans l'interface élevée ou l'assistant élevé
+        public static bool BaselineDefauts()
+        {
+            Canal.Executer(Canal.ApercuDefauts());
+            return true;
+        }
+
         public static readonly string[] Reglages = { "BlocageAutoMenaces", "ReponseAutoRancongiciel", "ListesRestreintes" };
 
         // Commande de réglage, liste fermée ; la même sert à la confirmation de l'assistant (audit de #152, S152-01)
@@ -263,6 +271,8 @@ namespace DeR4Tizer
         {
             if (EstAdmin())
             {
+                // Valeurs par défaut de Windows (R-5) : aperçu, puis confirmation de la liste lue
+                if (EstApercuDefauts(c)) { DefautsWindows(); return; }
                 // Isolation : la confirmation détaillée montre le chemin réel, aussi à un administrateur (relecture de #120, D2)
                 if (ActionSurProcessus(c) || c.Action == "isolerProgramme")
                 {
@@ -439,6 +449,60 @@ namespace DeR4Tizer
 
         // Canal montrera lui-même la confirmation détaillée de cette commande (interface élevée) : la page saute sa question
         public static bool ConfirmeraLui(Commande c) { return EstAdmin() && ConfirmeEnAdministrateur(c); }
+
+        // Valeurs par défaut de Windows (R-5). L'aperçu ne pose rien : les deux chemins administrateur (interface élevée,
+        // assistant élevé) l'envoient sans question, puis confirment la liste lue par le service avant de l'appliquer
+        public static Commande ApercuDefauts() { return new Commande { Action = "baseline", Valeur = "defautsApercu" }; }
+
+        public static bool EstApercuDefauts(Commande c) { return c != null && c.Action == "baseline" && c.Valeur == "defautsApercu" && string.IsNullOrEmpty(c.Cible); }
+
+        // Application : exactement la liste de l'aperçu, dans son ordre ; le service la recalcule et refuse si elle a changé
+        public static Commande CommandeDefauts(List<DefautAudit> liste)
+        {
+            return new Commande { Action = "baseline", Valeur = "defautsAppliquer", Cible = string.Join(",", (liste ?? new List<DefautAudit>()).Where(d => d != null).Select(d => d.Nom ?? "")) };
+        }
+
+        public static string TexteAudit(int v, bool en)
+        {
+            switch (v)
+            {
+                case 0: return en ? "none" : "aucun";
+                case 1: return en ? "success" : "succès";
+                case 2: return en ? "failure" : "échec";
+                case 3: return en ? "success and failure" : "succès et échec";
+                default: return "?";
+            }
+        }
+
+        // Confirmation (décision pure, testée par tests\rendu-pilote.ps1) : chaque sous-catégorie, sa valeur lue et celle qui
+        // sera posée ; noms venus du service neutralisés
+        public static string DecrireDefauts(List<DefautAudit> liste, bool en)
+        {
+            var s = new StringBuilder(en ? "Set these audit sub-categories back to the Windows defaults (values measured on Windows 11):"
+                                         : "Remettre ces sous-catégories d'audit aux valeurs par défaut de Windows (valeurs mesurées sur Windows 11) :");
+            foreach (var d in (liste ?? new List<DefautAudit>()).Where(d => d != null))
+                s.Append("\n  • " + Visible(d.Nom) + " : " + TexteAudit(d.Lue, en) + " → " + TexteAudit(d.Posee, en));
+            s.Append(en ? "\n\nOnly sub-categories read at 0 are listed; any other value is left as it is. If the list has changed in the meantime, nothing is set. deR4Tizer does not undo this, and uninstalling leaves these values; to change them: auditpol /set, as an administrator."
+                        : "\n\nSeules les sous-catégories lues à 0 sont listées ; toute autre valeur est laissée telle quelle. Si la liste a changé entre-temps, rien n'est posé. deR4Tizer ne revient pas en arrière, et la désinstallation laisse ces valeurs ; pour les changer : auditpol /set, en administrateur.");
+            return s.ToString();
+        }
+
+        // Aperçu (aucune écriture), confirmation de la liste lue, puis application de cette liste seule. 0 : application lancée
+        public static int DefautsWindows()
+        {
+            var r = Envoyer(ApercuDefauts());
+            if (r == null || !r.Ok || r.Liste == null || r.Liste.Count == 0)
+            {
+                Afficher(r ?? new Reponse { Ok = false, Message = L.En ? "No answer from the service." : "Aucune réponse du service." });
+                return 1;
+            }
+            var c = CommandeDefauts(r.Liste);
+            using (var fenetre = FenetreConfirmation(TitreConfirmation(c, L.En), DecrireDefauts(r.Liste, L.En), L.En))
+                if (fenetre.ShowDialog() != DialogResult.Yes) return 1;
+            var r2 = Envoyer(c);
+            Afficher(r2);
+            return r2.Ok ? 0 : 1;
+        }
 
         // Nom lisible d'un réglage de la commande « config » (relecture de #152, remarque R8) ; inconnu : nom neutralisé
         public static string NomReglage(string cible)
@@ -697,7 +761,11 @@ namespace DeR4Tizer
                     }
                 case "isolerProgramme": return (en ? "Isolate from the network: " : "Isoler du réseau : ") + vc + CheminReelTexte(cible);
                 case "panique": return VueReponses.ConfirmationPanique(v != "off");
-                case "baseline": return (v == "annuler" ? (en ? "REVERT security settings: " : "ANNULER des réglages de sécurité : ") : v == "appliquer" ? (en ? "Apply security settings: " : "Appliquer des réglages de sécurité : ") : (en ? "Re-evaluate the baseline " : "Réévaluer la baseline ")) + vc;
+                case "baseline":
+                    if (v == "defautsAppliquer") return (en ? "Set these audit sub-categories back to the Windows defaults: " : "Remettre aux valeurs par défaut de Windows ces sous-catégories d'audit : ") + vc
+                        + (en ? "\nThe service sets them only if this is still the list of sub-categories read at 0." : "\nLe service ne les pose que si c'est encore la liste des sous-catégories lues à 0.");
+                    if (v == "defautsApercu") return en ? "Read the audit sub-categories to set back to the Windows defaults (nothing is set)" : "Lire les sous-catégories d'audit à remettre aux valeurs par défaut de Windows (rien n'est posé)";
+                    return (v == "annuler" ? (en ? "REVERT security settings: " : "ANNULER des réglages de sécurité : ") : v == "appliquer" ? (en ? "Apply security settings: " : "Appliquer des réglages de sécurité : ") : (en ? "Re-evaluate the baseline " : "Réévaluer la baseline ")) + vc;
                 case "reglages":
                     {
                         var r = Commun.Json().Deserialize<Config>(v) ?? new Config();
@@ -1001,6 +1069,8 @@ namespace DeR4Tizer
                 case "isolerProgramme": return en ? "Isolate a program from the network" : "Isoler un programme du réseau";
                 case "panique": return v != "off" ? (en ? "Turn on panic mode" : "Activer le mode panique") : (en ? "Turn off panic mode" : "Désactiver le mode panique");
                 case "baseline": return v == "annuler" ? (en ? "Revert security settings" : "Annuler des réglages de sécurité")
+                    : v == "defautsAppliquer" ? (en ? "Set Windows default audit settings" : "Remettre les valeurs d'audit par défaut de Windows")
+                    : v == "defautsApercu" ? (en ? "Read the Windows default audit settings" : "Lire les valeurs d'audit par défaut de Windows")
                     : v == "appliquer" ? (en ? "Apply security settings" : "Appliquer des réglages de sécurité") : (en ? "Re-evaluate the baseline" : "Réévaluer la baseline");
                 case "reglages": return en ? "Change settings" : "Modifier les réglages";
                 case "testerSyslog": return en ? "Send a syslog test message" : "Envoyer un message syslog de test";
@@ -3103,6 +3173,8 @@ namespace DeR4Tizer
                 }
                 catch (Exception e) { MessageBox.Show(e.Message, "deR4Tizer", MessageBoxButtons.OK, MessageBoxIcon.Error); return 1; }
                 if (c == null) return 1;
+                // Valeurs par défaut de Windows (R-5) : l'aperçu ne pose rien ; la liste lue est confirmée avant d'être appliquée
+                if (Canal.EstApercuDefauts(c)) return Canal.DefautsWindows();
                 // Confirmation jamais tronquée : trop longue (plus de 4000 caractères ou 40 lignes), ou impossible à
                 // produire, la commande est refusée sans rien envoyer (relecture de #60 : une troncature cachait la suite)
                 string texte;

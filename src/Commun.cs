@@ -458,6 +458,8 @@ namespace DeR4Tizer
         public List<EtatRegle> Regles { get; set; }
         public Dictionary<string, int> Scores { get; set; }
         public string Message { get; set; }
+        // Sous-catégories d'audit citées par SAN-016 (R-5) : la page Baseline propose alors les valeurs par défaut de Windows
+        public List<string> AuditCoupees { get; set; }
     }
 
     public class EtatRegle
@@ -893,6 +895,17 @@ namespace DeR4Tizer
     {
         public bool Ok { get; set; }
         public string Message { get; set; }
+        // Aperçu des valeurs par défaut de Windows (R-5, « baseline » « defautsApercu ») ; absent des autres réponses
+        public List<DefautAudit> Liste { get; set; }
+    }
+
+    // Sous-catégorie d'audit lue à 0 et valeur par défaut de Windows qui sera posée (R-5) : 1 succès, 3 succès et échec
+    public class DefautAudit
+    {
+        public string Nom { get; set; }
+        public string Guid { get; set; }
+        public int Lue { get; set; }
+        public int Posee { get; set; }
     }
 
     public static class Commun

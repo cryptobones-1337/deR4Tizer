@@ -6340,6 +6340,9 @@ namespace DeR4Tizer
 
         public static int Score(EtatBaseline b, string profil) { int s = 0; if (b != null && b.Scores != null) b.Scores.TryGetValue(profil, out s); return s; }
 
+        // R-5 : bouton des valeurs par défaut de Windows seulement quand SAN-016 cite au moins une sous-catégorie
+        public static bool DefautsProposes(EtatBaseline b) { return b != null && b.AuditCoupees != null && b.AuditCoupees.Any(x => !string.IsNullOrEmpty(x)); }
+
         // 1 : règle non conforme d'un profil attendu (journalisation, recommandé) ; le renforcé reste un choix, pas un défaut
         // « sans effet » (B4 de la relecture de la baseline du 2026-11-20) : posé mais pas appliqué par Defender, à signaler
         // quel que soit le profil, puisque la protection affichée n'existe pas
@@ -6361,6 +6364,8 @@ namespace DeR4Tizer
             string s = string.Format(en ? "Recommended: {0} % compliant · logging {1} % · hardened {2} %. Applied through local group policy; every rule can be reverted."
                                         : "Recommandé : {0} % conforme · journalisation {1} % · renforcé {2} %. Appliquée par la stratégie de groupe locale ; chaque règle est réversible.",
                 Score(b, "recommandé"), Score(b, "journalisation"), Score(b, "renforcé"));
+            if (DefautsProposes(b)) s += "\n" + (en ? "Audit sub-categories enabled by default by Windows read at 0 (SAN-016): " : "Sous-catégories d'audit activées par défaut par Windows lues à 0 (SAN-016) : ")
+                + string.Join(", ", b.AuditCoupees.Where(x => !string.IsNullOrEmpty(x)).Select(Canal.Visible)) + ".";
             if (!string.IsNullOrEmpty(b.Message)) s += "\n" + (en ? "Last operation: " : "Dernière opération : ") + Canal.Visible(b.Message);
             if (illisible) s = (en ? "baseline.json unreadable: the last display is kept; it may be out of date.\n" : "baseline.json illisible : dernier affichage gardé, peut-être dépassé.\n") + s;
             return s;
@@ -6663,6 +6668,8 @@ namespace DeR4Tizer
             barre.Children.Add(Outil(L.T("Appliquer le profil renforcé…"), false, (s, e) => { if (ActionsProtection.Baseline("appliquer", "renforcé", ActionsProtection.QuestionRenforce)) Charger(); }));
             barre.Children.Add(Outil(L.T("Tout annuler"), false, (s, e) => { if (ActionsProtection.Baseline("annuler", "recommandé,renforcé", ActionsProtection.QuestionToutAnnuler)) Charger(); }));
             barre.Children.Add(Outil(L.T("Réévaluer"), false, (s, e) => { if (ActionsProtection.Baseline("evaluer", "", null)) Charger(); }));
+            // R-5 : administrateur seulement (assistant élevé), aperçu puis liste confirmée ; jamais automatique
+            if (VueBaselineFluent.DefautsProposes(b)) barre.Children.Add(Outil(L.T("Remettre les valeurs par défaut de Windows…"), false, (s, e) => { if (ActionsProtection.BaselineDefauts()) Charger(); }));
             outils.Children.Add(barre);
             Liste(lignes);
             var choix = regles.Count > 0 ? regles[Math.Min(choisie, regles.Count - 1)] : null;

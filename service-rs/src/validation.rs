@@ -103,6 +103,13 @@ fn selection_baseline(c: &str) -> bool {
     c.chars().count() <= 1024 && c.chars().all(|x| x.is_alphanumeric() || " +_-.,".contains(x))
 }
 
+/// Liste renvoyée par « baseline » « defautsAppliquer » (R-5) : noms des six sous-catégories de SAN-016 séparés par des
+/// virgules, chacun une fois
+fn liste_defauts(c: &str) -> bool {
+    let noms: Vec<&str> = c.split(',').collect();
+    noms.iter().enumerate().all(|(i, n)| crate::baseline::SIX_SOUS_CATEGORIES.iter().any(|(_, x)| x == n) && !noms[..i].contains(n))
+}
+
 fn requis<'a>(v: &'a Option<String>, quoi: &str) -> Result<&'a str, String> {
     v.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| format!("champ {quoi} manquant"))
 }
@@ -216,12 +223,17 @@ pub fn valider(c: &Commande) -> Result<(), String> {
             (c.raison.as_deref().unwrap_or("").chars().count() <= crate::incidents::MAX_NOTE).then_some(())
                 .ok_or_else(|| format!("note de {} caractères au plus", crate::incidents::MAX_NOTE))
         }
-        "baseline" => {
-            if !matches!(c.valeur.as_deref(), Some("appliquer" | "annuler" | "evaluer")) {
-                return Err("opération de baseline inconnue".into());
+        "baseline" => match c.valeur.as_deref() {
+            Some("appliquer" | "annuler" | "evaluer") => {
+                selection_baseline(c.cible.as_deref().unwrap_or("")).then_some(()).ok_or_else(|| "sélection de baseline invalide".into())
             }
-            selection_baseline(c.cible.as_deref().unwrap_or("")).then_some(()).ok_or_else(|| "sélection de baseline invalide".into())
-        }
+            // Valeurs par défaut de Windows (R-5) : aperçu sans cible ; appliquer avec la liste montrée par l'aperçu
+            Some("defautsApercu") => c.cible.as_deref().unwrap_or("").is_empty().then_some(())
+                .ok_or_else(|| "aperçu des valeurs par défaut : aucune cible attendue".into()),
+            Some("defautsAppliquer") => liste_defauts(requis(&c.cible, "Cible")?).then_some(())
+                .ok_or_else(|| "liste de sous-catégories invalide (noms de SAN-016, chacun une fois)".into()),
+            _ => Err("opération de baseline inconnue".into()),
+        },
         // Filtrage (phase 7, PR 7.2) : domaine autorisé ou retiré, deux étiquettes au moins, ASCII (punycode pour un nom
         // accentué)
         "filtrageAutoriser" | "filtrageRetirer" => crate::filtrage::normaliser(requis(&c.nom_dns, "NomDns")?).map(|_| ())
