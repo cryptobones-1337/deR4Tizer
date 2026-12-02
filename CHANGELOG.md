@@ -3,11 +3,12 @@
 ## Unreleased
 
 - Alerts kept in memory only are now said (R-4). An account allowed to read the data could hold `alertes.json` open: the
-  service kept the new alerts in memory and forwarded them, but the file, read by the interface, stayed as it was and
-  nothing said so. `etat.json` now publishes their number and the time of the first write that did not succeed (a write
+  service kept the new alerts in memory and forwarded them if alert forwarding is set up and their level reaches the
+  minimum forwarding level, but the file, read by the interface, stayed as it was and nothing said so. `etat.json` now publishes their number and the time of the first write that did not succeed (a write
   held back by a pending set-aside counts too); the interface shows a banner above the list of alerts and a line on the
-  Health page; after 60 seconds SAN-013 ("history of alerts") is raised once per episode, then once per 24 h at most,
-  and goes to the Windows Application log. The alerts themselves are still not shown until the file is written. Unit
+  Health page (the banner is in the default WPF interface only, the classic interface has the Health line); after 60
+  seconds SAN-013 ("history of alerts", Critical) is raised once per episode, then once per 24 h at most, and goes to
+  the Windows Application log. The alerts themselves are still not shown until the file is written. Unit
   tests only; trial in a VM still to be done.
 - Known limits: six low findings of the review of the 4.5 (2026-12-02) are written in the README, without a code
   change: the folder hold at uninstall does not stop a permission change through an older handle (R-2), a folder

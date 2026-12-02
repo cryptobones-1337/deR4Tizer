@@ -4037,8 +4037,10 @@ fn r4_san013_alertes_non_ecrites() {
     assert!(s.observer_alertes(n(0, Some(t0 - 600)), t0).is_none(), "échec sans alerte en mémoire seulement : rien");
     assert!(s.observer_alertes(n(2, Some(t0)), t0 + 59).is_none(), "verrou bref (antivirus, indexation) : rien");
     let a = s.observer_alertes(n(2, Some(t0)), t0 + 60).expect("60 s : constat");
-    assert_eq!(sante_regles(&[a.clone()]), [("SAN-013".to_string(), "Alerte".to_string(), "historique des alertes".to_string())]);
-    assert!(a.raisons.starts_with("constat n° 1 : 2 alerte(s)") && a.raisons.contains("depuis 1 min"), "{}", a.raisons);
+    assert_eq!(sante_regles(&[a.clone()]), [("SAN-013".to_string(), "Critique".to_string(), "historique des alertes".to_string())],
+        "Critique : remonté avec le niveau minimal par défaut");
+    assert!(a.raisons.starts_with("constat n° 1 : 2 alerte(s)") && a.raisons.contains("depuis 1 min")
+        && a.raisons.contains("remontées si la remontée est réglée et si leur niveau atteint le niveau minimal de la remontée"), "{}", a.raisons);
     assert!(s.observer_alertes(n(5, Some(t0)), t0 + 90).is_none(), "une fois par épisode");
     assert!(s.observer_alertes(n(5, Some(t0)), t0 + 60 + 86_399).is_none(), "pas de rappel avant 24 h");
     let b = s.observer_alertes(n(5, Some(t0)), t0 + 60 + 86_400).expect("rappel après 24 h");
