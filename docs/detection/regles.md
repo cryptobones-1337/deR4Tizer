@@ -1322,14 +1322,20 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   Integrity, Other System Events, Logoff, Account Lockout, Authentication Policy Change, Network Policy Server), with
   their audit events. The finding names those read at 0, on Windows 11 only, when the file is the one an earlier version
   wrote (exact content) or was removed by a later one; once per start of the service, then only if one more is seen.
-  Nothing is put back: the values before are not known. To put them back, as an administrator: `auditpol /set`, once
-  `audit.csv` is removed (by cancelling or applying an audit rule, or when no audit rule is left), otherwise the next
-  policy update sets them to 0 again; the alert says so. Raised in a VM, with its earlier text, after an upgrade from
+  deR4Tizer never puts them back by itself: the values before are not known. To put them back, as an administrator: on
+  the Baseline page, "Set Windows defaults back…" (R-5, in this repository, in no released version: preview of the list,
+  sent back and refused if it changed; only the six read at 0, set to the Windows 11 defaults measured on build 26300;
+  refused while an `audit.csv` is in place, when the folder protection fails or on a managed computer; never undone), or
+  `auditpol /set`, once `audit.csv` is removed (by cancelling or applying an audit rule, or when no audit rule is left),
+  otherwise the next policy update sets them to 0 again; the alert says so. Once they are no longer read at 0, the
+  finding names them no more. Raised in a VM, with its earlier text, after an upgrade from
   the signed v4.4 (2026-11-30).
   The six were measured on one build (26300). **Expected false positives**: a subcategory set to 0 on purpose, or by
   another tool or policy, is reported at each start. **Known false negatives**: baseline reverted by v4.4, one rule whose first value was not 0 cancelled by v4.4, or v4.4
   uninstalled, before the update (the trace is lost); return to v4.4 (the mark is lost); `audit.csv` of a third party
-  completed by deR4Tizer, or ours changed since. Test: `dl_3_sous_categories_coupees_signalees_jamais_remises`.
+  completed by deR4Tizer, or ours changed since. Tests: `dl_3_sous_categories_coupees_signalees_jamais_remises`; for the
+  reset (R-5): `r5_defauts_de_windows_seulement_les_six_lues_a_zero`, `r5_defauts_de_windows_refus`,
+  `r5_liste_renvoyee_identique_sinon_refus`, `r5_canal_sous_operations_de_baseline` (not tried in a VM).
 
 ## REP: response (phase 6)
 

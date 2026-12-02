@@ -2633,6 +2633,114 @@ fn dl_3_sous_categories_coupees_signalees_jamais_remises() {
     assert!(include_str!("moniteur.rs").contains("sante.observer_audit(&baseline::sous_categories_notees())"));
 }
 
+/// Lecture type de R-5 : Windows 11, protection et gestion en ordre, aucun audit.csv, celui de deR4Tizer retiré
+fn lecture_r5(v: Option<u32>) -> crate::baseline::LectureDefauts {
+    crate::baseline::LectureDefauts {
+        build: Some(26300), protection: None, gestion: None, audit_csv: Ok(false), audit_ecrit: Ok(true),
+        lues: crate::baseline::SIX_SOUS_CATEGORIES.iter().map(|(g, _)| (*g, v)).collect(),
+    }
+}
+
+#[test]
+fn r5_defauts_de_windows_seulement_les_six_lues_a_zero() {
+    // R-5 (accord du mainteneur du 2026-12-02) : seulement les six sous-catégories, chacune lue à 0, aux valeurs mesurées
+    use crate::baseline::{defauts_a_remettre, DEFAUTS_WINDOWS, SIX_SOUS_CATEGORIES};
+    assert_eq!(DEFAUTS_WINDOWS.iter().map(|(g, _)| *g).collect::<Vec<_>>(), SIX_SOUS_CATEGORIES.iter().map(|(g, _)| *g).collect::<Vec<_>>());
+    let l = defauts_a_remettre(&lecture_r5(Some(0))).expect("liste");
+    let vu: Vec<_> = l.iter().map(|d| (d.nom, d.lue, d.posee)).collect();
+    assert_eq!(vu, [("System Integrity", 0, 3), ("Other System Events", 0, 3), ("Logoff", 0, 1), ("Account Lockout", 0, 1),
+        ("Authentication Policy Change", 0, 1), ("Network Policy Server", 0, 3)]);
+    // Valeur non nulle (posée par un tiers ou l'utilisateur) ou illisible : jamais citée
+    for v in [Some(1), Some(2), Some(3), None] {
+        assert!(defauts_a_remettre(&lecture_r5(v)).expect("liste").is_empty(), "{v:?}");
+    }
+    let mut m = lecture_r5(Some(0));
+    m.lues[2].1 = Some(2);
+    m.lues[4].1 = None;
+    let noms: Vec<_> = defauts_a_remettre(&m).unwrap().iter().map(|d| d.nom).collect();
+    assert_eq!(noms, ["System Integrity", "Other System Events", "Account Lockout", "Network Policy Server"]);
+    // GUID hors des six, même à 0 : jamais cité
+    let mut h = lecture_r5(Some(1));
+    h.lues.push(("{0CCE9215-69AE-11D9-BED3-505054503030}", Some(0)));
+    assert!(defauts_a_remettre(&h).unwrap().is_empty());
+    // audit.csv de deR4Tizer jamais retiré : SAN-016 ne cite rien, rien n'est proposé
+    assert!(defauts_a_remettre(&crate::baseline::LectureDefauts { audit_ecrit: Ok(false), ..lecture_r5(Some(0)) }).unwrap().is_empty());
+}
+
+#[test]
+fn r5_defauts_de_windows_refus() {
+    use crate::baseline::{defauts_a_remettre, LectureDefauts};
+    let refus = |l: LectureDefauts, attendu: &str| {
+        let e = defauts_a_remettre(&l).expect_err(attendu);
+        assert!(e.contains(attendu), "{attendu} : {e}");
+    };
+    // audit.csv en place (le nôtre ou celui d'un tiers), ou illisible : la prochaine mise à jour des stratégies remettrait 0
+    refus(LectureDefauts { audit_csv: Ok(true), ..lecture_r5(Some(0)) }, "audit.csv");
+    refus(LectureDefauts { audit_csv: Err("accès refusé".into()), ..lecture_r5(Some(0)) }, "audit.csv");
+    refus(LectureDefauts { protection: Some("propriétaire".into()), ..lecture_r5(Some(0)) }, "protection du dossier");
+    refus(LectureDefauts { gestion: Some("Poste géré par domaine Active Directory".into()), ..lecture_r5(Some(0)) }, "Poste géré");
+    refus(LectureDefauts { build: Some(19045), ..lecture_r5(Some(0)) }, "Windows 11");
+    refus(LectureDefauts { build: None, ..lecture_r5(Some(0)) }, "Windows 11");
+    refus(LectureDefauts { audit_ecrit: Err("sauvegarde illisible".into()), ..lecture_r5(Some(0)) }, "sauvegarde illisible");
+}
+
+#[test]
+fn r5_liste_renvoyee_identique_sinon_refus() {
+    // Appliquer : l'interface renvoie la liste montrée ; recalculée par le service, elle doit être la même, sinon rien n'est posé
+    use crate::baseline::{defauts_a_remettre, liste_inchangee};
+    let mut l = lecture_r5(Some(0));
+    l.lues.truncate(3);
+    let c = defauts_a_remettre(&l).unwrap();
+    assert_eq!(liste_inchangee("System Integrity,Other System Events,Logoff", &c), Ok(()));
+    for autre in ["System Integrity,Other System Events", "System Integrity,Other System Events,Logoff,Account Lockout",
+        "Logoff,System Integrity,Other System Events", "System Integrity,Other System Events,Logoff,Logoff", ""] {
+        let e = liste_inchangee(autre, &c).expect_err(autre);
+        assert!(e.contains("la situation a changé"), "{autre} : {e}");
+    }
+    let e = liste_inchangee("Logoff", &[]).expect_err("rien à remettre");
+    assert!(e.contains("rien n'est posé"), "{e}");
+}
+
+#[test]
+fn r5_canal_sous_operations_de_baseline() {
+    use crate::validation::{valider, Client};
+    // Sous-opérations de l'action « baseline » existante : aucune action nouvelle
+    assert!(!crate::validation::ACTIONS.iter().any(|a| a.contains("efaut")));
+    for j in [r#"{"Action":"baseline","Valeur":"defautsApercu"}"#, r#"{"Action":"baseline","Valeur":"defautsApercu","Cible":""}"#,
+        r#"{"Action":"baseline","Valeur":"defautsAppliquer","Cible":"System Integrity,Logoff"}"#] {
+        assert_eq!(valider(&commande_json(j)), Ok(()), "{j}");
+        // Client « autre » : refusé avant toute validation, rien d'exécuté
+        let r = crate::canal::admettre(j.as_bytes(), Client::Autre, true).err().expect("refus");
+        assert!(!r.ok && r.message.contains("non autorisée"), "{}", r.message);
+        assert!(crate::canal::admettre(j.as_bytes(), Client::Administrateur, true).is_ok(), "{j}");
+    }
+    // Charge mal formée
+    for j in [r#"{"Action":"baseline","Valeur":"defautsAppliquer"}"#, r#"{"Action":"baseline","Valeur":"defautsAppliquer","Cible":""}"#,
+        r#"{"Action":"baseline","Valeur":"defautsAppliquer","Cible":"File System"}"#, r#"{"Action":"baseline","Valeur":"defautsAppliquer","Cible":"Logoff,Logoff"}"#,
+        r#"{"Action":"baseline","Valeur":"defautsAppliquer","Cible":"Logoff;Account Lockout"}"#, r#"{"Action":"baseline","Valeur":"defautsApercu","Cible":"Logoff"}"#,
+        r#"{"Action":"baseline","Valeur":"defauts"}"#] {
+        assert!(valider(&commande_json(j)).is_err(), "{j}");
+        assert!(crate::canal::admettre(j.as_bytes(), Client::Administrateur, true).is_err(), "{j}");
+    }
+    // Aperçu sans écriture : relu hors du verrou du moniteur, jamais posé ; l'écriture passe par la seule remise demandée
+    let b = include_str!("baseline.rs");
+    let d = b.find("pub fn apercu_defauts(").unwrap();
+    let corps = &b[d..d + b[d..].find("\n}").unwrap()];
+    assert!(!corps.contains("poser_audit") && !corps.contains("auditpol") && !corps.contains("ecrire") && corps.contains("gestion()"), "{corps}");
+    let d = b.find("pub fn remettre_defauts(").unwrap();
+    let corps = &b[d..d + b[d..].find("\n}").unwrap()];
+    assert!(corps.contains("gestion_fraiche()") && corps.contains("liste_inchangee(") && corps.contains("poser_audit(") && corps.contains("gpo::audit_effectif("));
+    assert!(corps.contains("commun::journal(&format!(\"baseline : valeur par défaut de Windows : {} : avant {}, après {}\""), "une ligne de journal par sous-catégorie");
+    assert_eq!(b.matches("remettre_defauts(").count(), 1, "définie ici, appelée par le moniteur seulement");
+    let m = include_str!("moniteur.rs");
+    assert!(m.contains("defauts: (c.action.as_deref() == Some(\"baseline\") && c.valeur.as_deref() == Some(\"defautsApercu\")).then(baseline::apercu_defauts)"));
+    assert_eq!(m.matches("baseline::remettre_defauts(").count(), 1);
+    assert_eq!(m.matches("baseline::apercu_defauts").count(), 1);
+    // Trace : un événement d'action d'administrateur dans le SIEM
+    let d = m.find("\"defautsAppliquer\" =>").unwrap();
+    assert!(m[d..].find("crate::siem::reponse(\"baseline\"").is_some_and(|i| i < 3000), "SIEM");
+}
+
 #[test]
 fn dl_4_taille_du_journal_relue_apres_gpupdate() {
     // DL-4 (essai VM du 2026-11-30) : wevtutil passé pendant que la stratégie s'applique encore laisse la taille effective
@@ -8844,6 +8952,8 @@ fn phase1_commandes_de_l_interface_acceptees() {
         r#"{"Action":"baseline","Valeur":"appliquer","Cible":"recommandé"}"#.to_string(),
         r#"{"Action":"baseline","Valeur":"annuler","Cible":"recommandé,renforcé"}"#.to_string(),
         r#"{"Action":"baseline","Valeur":"evaluer","Cible":""}"#.to_string(),
+        r#"{"Action":"baseline","Valeur":"defautsApercu"}"#.to_string(),
+        r#"{"Action":"baseline","Valeur":"defautsAppliquer","Cible":"System Integrity,Other System Events,Logoff,Account Lockout,Authentication Policy Change,Network Policy Server"}"#.to_string(),
         r#"{"Action":"bloquer","Ip":"203.0.113.7","NomDns":"exemple.test","Raison":"flux de chrome"}"#.to_string(),
         r#"{"Action":"bloquer","Ip":"2001:db8::7","NomDns":null,"Raison":"flux de x"}"#.to_string(),
         r#"{"Action":"config","Cible":"Ips","Valeur":"true"}"#.to_string(),
