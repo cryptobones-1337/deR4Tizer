@@ -5267,7 +5267,15 @@ fn donnees_reprise_element_illisible_laisse_et_dit() {
     std::fs::write(&ferme, b"1").unwrap();
     // DACL vide : le propriétaire garde la lecture des droits, pas celle du contenu
     assert!(crate::protection::icacls(&[&ferme.to_string_lossy(), "/inheritance:r", "/Q"]));
-    assert!(std::fs::read(&ferme).is_err(), "témoin : contenu illisible");
+    if std::fs::read(&ferme).is_ok() {
+        // Diagnostic (CI de #358, run 46833217195 : témoin lisible sur le runner, illisible en VM)
+        let sddl = std::fs::File::open(&ferme).ok().and_then(|f| crate::natif::sddl_par_handle(&f));
+        let actifs = std::process::Command::new("whoami").arg("/priv").output().map(|o| String::from_utf8_lossy(&o.stdout)
+            .lines().filter(|l| l.contains("Enabled")).map(|l| l.split_whitespace().next().unwrap_or("").to_string())
+            .collect::<Vec<_>>().join(",")).unwrap_or_default();
+        panic!("témoin : contenu illisible ; lisible ici : sécurité {:?}, sddl {sddl:?}, privilèges actifs {actifs}",
+            crate::natif::lire_securite(&ferme));
+    }
     let (r, messages) = e.prendre(true, &|| {});
     let ecarte = e.voisins("deR4Tizer.ecarte-");
     for d in ecarte.iter().chain([&e.racine]) {
