@@ -27,8 +27,6 @@
   them). Unit tests, interface rendering tests, and a VM trial (profile applied in 4.3, upgrade, `audit.csv` removed:
   the five subcategories still at 0 set back, one set by hand to 2 left as it was, a changed list refused, values held
   after `gpupdate /force` and a restart, SAN-016 no longer raised).
-- Anti-ransomware decoys: a decoy is recognised by its full path (the list written when the decoys are placed, kept in
-  memory), no longer by its file name alone (review of the 4.5, R-11). Up to v4.4, a Windows feature update froze:
 - Anti-ransomware decoys: a Windows feature update no longer freezes (review of the 4.5, R-11). Up to v4.4,
   `SetupHost.exe` writes to the copy of the profiles that the installer makes in `C:\$WINDOWS.~BT\NewOS`, decoys included,
   and was suspended until resumed by hand (VM, signed v4.4 and a 4.5 build; 34 min without deR4Tizer). A file with a
