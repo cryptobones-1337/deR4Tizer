@@ -24,7 +24,9 @@
   changed; each one is read again just before it is set and left as it is if no longer 0. Only these six, each only read at 0; refused while an `audit.csv` is in place, when the data folder protection
   fails, on a managed computer and before Windows 11. Values measured on one build (26300); one service log line per
   subcategory and one SIEM response event; never undone by deR4Tizer, left by the uninstall (`auditpol /set` changes
-  them). Unit tests and interface rendering tests only: not tried in a VM yet.
+  them). Unit tests, interface rendering tests, and a VM trial (profile applied in 4.3, upgrade, `audit.csv` removed:
+  the five subcategories still at 0 set back, one set by hand to 2 left as it was, a changed list refused, values held
+  after `gpupdate /force` and a restart, SAN-016 no longer raised).
 - Known limits: six low findings of the review of the 4.5 (2026-12-02) are written in the README, without a code
   change: the folder hold at uninstall does not stop a permission change through an older handle (R-2), a folder
   created between the two renames of a set-aside (R-3), PRC-002 cut by four line breaks (R-7), a second alert for a
