@@ -371,9 +371,10 @@ impl Sante {
         self.san016.extend(coupees.iter().filter(|c| !self.san016.contains(c)).copied().collect::<Vec<_>>());
         Some(constat(regles::SAN_016, "Alerte", "stratégie d'audit",
             format!("{} sous-catégorie(s) d'audit activée(s) par défaut par Windows sont à 0 et une version précédente de deR4Tizer, dont l'audit.csv \
-                 coupait les sous-catégories absentes du fichier, a pu les couper : {}. Les valeurs d'avant ne sont pas connues : deR4Tizer ne les remet pas. \
+                 coupait les sous-catégories absentes du fichier, a pu les couper : {}. Les valeurs d'avant ne sont pas connues : deR4Tizer ne les remet pas de lui-même. \
                  Tant que cet audit.csv est en place, chaque mise à jour des stratégies les remet à 0 : pour le retirer, annulez ou appliquez une règle \
-                 d'audit de la page Baseline. Puis, au besoin, rétablissez-les en administrateur avec auditpol", coupees.len(), coupees.join(", "))))
+                 d'audit de la page Baseline. Puis, au besoin, rétablissez-les en administrateur : « Remettre les valeurs par défaut de Windows… » de la page \
+                 Baseline, ou auditpol", coupees.len(), coupees.join(", "))))
     }
 }
 

@@ -1971,7 +1971,19 @@ En-tête : Authorization: Bearer {j}"))
                 }
             }
             "baseline" => {
-                // Valeur : appliquer / annuler / evaluer ; Cible : profil(s) ou identifiants de règles séparés par des virgules
+                // Valeur : appliquer / annuler / evaluer ; Cible : profil(s) ou identifiants de règles séparés par des virgules.
+                // R-5 : defautsApercu (liste relue par `preparer`, rien n'est posé) puis defautsAppliquer (Cible : la liste montrée)
+                if c.valeur.as_deref() == Some("defautsApercu") {
+                    return match prealable.defauts {
+                        Some(Ok(l)) if l.is_empty() => Reponse::ok("Aucune sous-catégorie à remettre aux valeurs par défaut de Windows : rien ne sera posé."),
+                        Some(Ok(l)) => {
+                            let lignes: Vec<String> = l.iter().map(|d| format!("{} : {} → {}", d.nom, baseline::texte_audit(d.lue), baseline::texte_audit(d.posee))).collect();
+                            Reponse { liste: l, ..Reponse::ok(format!("Valeurs par défaut de Windows à poser : {}.", lignes.join(" ; "))) }
+                        }
+                        Some(Err(e)) => Reponse::erreur(format!("Refusé : {e}")),
+                        None => Reponse::erreur("Aperçu non préparé : rien ne sera posé."),
+                    };
+                }
                 if matches!(c.valeur.as_deref(), Some("appliquer") | Some("annuler")) {
                     partage.baseline_commande_recue.store(true, Ordering::Release);
                 }
@@ -1979,12 +1991,23 @@ En-tête : Authorization: Bearer {j}"))
                     return Reponse::erreur("Une opération sur la baseline est déjà en cours.");
                 }
                 let (operation, cible) = (c.valeur.unwrap_or_default(), c.cible.unwrap_or_default());
+                let lancee = if operation == "defautsAppliquer" {
+                    "Opération lancée : les sous-catégories sont posées par auditpol puis relues. Le compte rendu s'affichera dans l'onglet Baseline."
+                } else {
+                    "Opération lancée : la GPO locale est mise à jour (environ 30 secondes). Le résultat s'affichera dans l'onglet Baseline."
+                };
                 let p = partage.clone();
                 std::thread::spawn(move || {
                     let regles = baseline::selection(&cible);
                     let resultat = match operation.as_str() {
                         "appliquer" => baseline::appliquer(&regles, false),
                         "annuler" => baseline::annuler(&regles).map(|(m, _)| m),
+                        "defautsAppliquer" => {
+                            let r = baseline::remettre_defauts(&cible);
+                            let texte = match &r { Ok(m) | Err(m) => m.as_str() };
+                            crate::siem::reponse("baseline", &format!("valeurs par défaut de Windows : {cible}"), r.is_ok(), texte, "commande d'administrateur");
+                            r
+                        }
                         _ => Ok("Conformité réévaluée.".into()),
                     };
                     let message = resultat.unwrap_or_else(|e| format!("Échec : {e}"));
@@ -1994,7 +2017,7 @@ En-tête : Authorization: Bearer {j}"))
                     let _ = commun::ecrire("baseline.json", &b);
                     p.baseline_occupee.store(false, Ordering::Relaxed);
                 });
-                Reponse::ok("Opération lancée : la GPO locale est mise à jour (environ 30 secondes). Le résultat s'affichera dans l'onglet Baseline.")
+                Reponse::ok(lancee)
             }
             autre => Reponse::erreur(format!("commande inconnue : {autre}")),
         }
@@ -2132,10 +2155,15 @@ En-tête : Authorization: Bearer {j}"))
 #[derive(Default)]
 pub struct Prealable {
     pub epargnees: Option<Vec<std::net::Ipv4Addr>>,
+    /// Aperçu des valeurs par défaut de Windows (R-5) : relu hors du verrou (PowerShell de la gestion du poste), rien n'est posé
+    pub defauts: Option<Result<Vec<baseline::DefautAudit>, String>>,
 }
 
 pub fn preparer(c: &Commande) -> Prealable {
-    Prealable { epargnees: (c.action.as_deref() == Some("panique") && c.valeur.as_deref() != Some("off")).then(reponse::epargnees) }
+    Prealable {
+        epargnees: (c.action.as_deref() == Some("panique") && c.valeur.as_deref() != Some("off")).then(reponse::epargnees),
+        defauts: (c.action.as_deref() == Some("baseline") && c.valeur.as_deref() == Some("defautsApercu")).then(baseline::apercu_defauts),
+    }
 }
 
 /// État de référence d'un relevé du mode panique : au premier, l'état provisoire du démarrage ne compte pas, et un état
