@@ -70,6 +70,9 @@ pub struct Sante {
     san013_journal: Option<i64>,
     /// SAN-013, historique mis de côté : nombre de fichiers déjà signalés
     historiques_signales: usize,
+    /// SAN-013, alertes gardées seulement en mémoire (R-4) : heure du dernier constat de l'épisode, et numéro des constats
+    san013_alertes: Option<i64>,
+    constats_alertes: u64,
     /// SAN-014 : heure du dernier constat de la configuration non chargée
     san014: Option<i64>,
     /// SAN-014 : heure du dernier constat de lecteurs.json mal formé
@@ -85,6 +88,10 @@ pub const LECTEURS_MAL_FORMES: &str = "deR4Tizer : lecteurs.json (comptes autori
     n'a la lecture du dossier de données (retirée en quelques minutes) et l'interface d'un compte standard n'affiche plus rien de neuf ; le fichier n'est \
     jamais réparé. Que faire, en administrateur : corriger lecteurs.json, ou le supprimer (le compte connecté à la console est \
     alors ajouté)";
+
+/// Alertes gardées seulement en mémoire depuis plus de 60 s (deux essais d'écriture au moins) : SAN-013 ; un verrou bref
+/// d'antivirus ou d'indexation n'est pas signalé (R-4)
+pub const DELAI_ALERTES_S: i64 = 60;
 
 /// Remontée en échec depuis plus d'une heure : constat SAN-004
 pub const DELAI_REMONTEE_S: i64 = 3600;
@@ -288,6 +295,30 @@ impl Sante {
                 nom : non-lu (tenu ouvert), refuse (propriétaire ou lien), illisible, trop-grand, partiel (copie : le reste est dans la liste). Des alertes ou des \
                 incidents d'avant ne sont plus dans la liste, ils restent dans ces fichiers du dossier de données (rien n'est gardé d'un lien supprimé). Un programme \
                 a pu tenir le fichier ouvert ou l'abîmer", mis_de_cote.total)))
+    }
+}
+
+impl Sante {
+    /// SAN-013 pour les alertes gardées seulement en mémoire (pure, testée ; R-4) : alertes.json pas remplacé depuis plus de
+    /// DELAI_ALERTES_S (fichier tenu ouvert, par exemple par un compte autorisé en lecture, ou écriture retenue). Une fois
+    /// par épisode (fini à la première écriture réussie), rappel au plus une fois par 24 h ; numéroté, pour qu'un nouvel
+    /// épisode ou un rappel ne soit pas avalé par le dédoublonnage de 24 h (moniteur::cle_alerte, B-2). Il part vers la
+    /// remontée, qui ne passe pas par le fichier
+    pub fn observer_alertes(&mut self, n: commun::AlertesNonEcrites, t: i64) -> Option<Alerte> {
+        let Some(d) = n.depuis.filter(|_| n.nombre > 0) else {
+            self.san013_alertes = None;
+            return None;
+        };
+        if t - d < DELAI_ALERTES_S || self.san013_alertes.is_some_and(|x| t - x < RAPPEL_S) {
+            return None;
+        }
+        self.san013_alertes = Some(t);
+        self.constats_alertes += 1;
+        Some(constat(regles::SAN_013, "Alerte", "historique des alertes",
+            format!("constat n° {} : {} alerte(s) récente(s) gardée(s) seulement en mémoire : alertes.json n'a pas pu être écrit depuis {} min (souvent : \
+                fichier tenu ouvert par un autre programme, par exemple un compte autorisé en lecture). L'interface ne les montre pas tant que le fichier \
+                n'est pas écrit (nouvel essai toutes les 30 s) ; elles ont été remontées si la remontée est réglée, et seront perdues si le fichier est \
+                encore tenu à l'arrêt du service", self.constats_alertes, n.nombre, minutes(t - d))))
     }
 }
 

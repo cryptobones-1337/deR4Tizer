@@ -449,6 +449,11 @@ public class SourceSimulee : RealProxy
     Cas 'Alertes : détail neutralisé (U+202E, largeur nulle, retours à la ligne), lignes vides omises, chemin en chasse fixe' (-not ($textes -match "[\u202E\u200B\r\n]") -and -not ($lignes | Where-Object { $_.Titre -eq 'Que faire' }) -and ($lignes | Where-Object { $_.Titre -eq 'Chemin' }).Chasse) $textes
     $fluentSrc = [IO.File]::ReadAllText("$src\Fluent.cs")
     Cas 'Alertes : niveau affiché par Visible (audit de #136, S136-01)' (-not $fluentSrc.Contains('Text = L.T(a.Niveau') -and ([regex]::Matches($fluentSrc, 'Canal\.Visible\(L\.T\(a\.Niveau')).Count -eq 3)
+    # R-4 : bandeau des alertes gardées seulement en mémoire au-dessus de la liste, d'après etat.json (texte : VueSante,
+    # testé dans test-incidents-interface.ps1) ; caché sans texte, compté dans la signature de l'affichage
+    $fluentN = $fluentSrc -replace "`r`n", "`n"
+    $guiN = ([IO.File]::ReadAllText("$src\Gui.cs")) -replace "`r`n", "`n"
+    Cas 'R-4 Alertes : bandeau des alertes non écrites branché sur etat.json, caché sans texte, avant le bandeau des collectes' ($guiN.Contains('public string AlertesNonEcrites() { return VueSante.TexteAlertesNonEcrites(dernierEtat); }') -and $fluentN.Contains('string texteNonEcrites = source.AlertesNonEcrites() ?? "";') -and $fluentN.Contains('"|" + texteNonEcrites + "|"') -and $fluentN.Contains("nonEcrites.Text = texteNonEcrites;`n            nonEcrites.Visibility = texteNonEcrites == `"`" ? Visibility.Collapsed : Visibility.Visible;") -and $fluentN.Contains("bandeaux.Children.Add(nonEcrites);`n            bandeaux.Children.Add(bandeau);"))
 
     # PID d'une alerte ancienne (relecture de #136, remarque 5) : refus si le processus est lancé après l'alerte, heures dites sinon
     $pidA = & $t 'PidAlerte'

@@ -87,7 +87,8 @@ drawn from 4663 events, is recorded as `Leurres`; a PRC alert coming from a 4688
   SAN-013 names it in the list of alerts; run in a VM on this batch alone, and once, green, on the integrated tree); as long
   as another program holds `alertes.json` without sharing deletion, at start or at any time, new alerts stay in memory
   (1000 at most, not shown in the interface, which reads the file) and are lost if it is still held when the service
-  stops; set-aside files are never purged; the setting aside by copy is tested
+  stops (on main after v4.4, R-4: their number and the time of the first failed write are published in `etat.json`,
+  shown above the list of alerts and on the Health page, and SAN-013 is raised after 60 s); set-aside files are never purged; the setting aside by copy is tested
   only by a unit test (`d3_historique_mis_de_cote_dit`), run in a VM on this batch alone, and once, green, on the integrated tree, and the one by renaming by the unit tests above.
 - **Capped fields** (security audit of #72, S72-01, S72-06, S72-07): in `ajouter_alerte_brute`, decisions are
   made on the **whole** text (MITRE technique, strong signal, learning), then the alert is capped (`borner_alerte`)

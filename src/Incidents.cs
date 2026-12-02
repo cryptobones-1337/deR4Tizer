@@ -288,6 +288,17 @@ namespace DeR4Tizer
                 : etat == "Desactivee" ? L.T("désactivée") : L.T("pas encore lue");
         }
 
+        // Alertes gardées seulement en mémoire par le service (R-4) : texte du bandeau de la liste des alertes et de la ligne
+        // Santé, vide s'il n'y en a pas (ou service plus ancien). Heure venue du service neutralisée ; la cause n'est pas
+        // affirmée (le service ne cherche pas le programme qui tient le fichier)
+        public static string TexteAlertesNonEcrites(Etat e)
+        {
+            var n = e == null ? null : e.AlertesNonEcrites;
+            if (n == null || n.Nombre <= 0) return "";
+            return string.Format(L.T("{0} alerte(s) récente(s) pas encore dans la liste : le fichier des alertes n'a pas pu être écrit depuis {1}, souvent parce qu'un autre programme le tient ouvert. Elles sont gardées par le service et ont été remontées si la remontée est réglée ; elles apparaîtront ici dès que le fichier sera écrit (nouvel essai toutes les 30 s)."),
+                n.Nombre, string.IsNullOrEmpty(n.Depuis) ? "?" : Canal.Visible(n.Depuis));
+        }
+
         // Chaque ligne dit sa source et sa date de vérification
         public static List<LigneSante> Lignes(Etat e, EtatRemontee r, DateTime maintenant)
         {
@@ -363,6 +374,19 @@ namespace DeR4Tizer
                     Etat = L.T("présente mais non chargée"),
                     Date = v(e.MisAJour),
                     Detail = L.T("config.json est présent mais n'a pas pu être chargé au démarrage (illisible, refusé ou mal formé) : le service tourne avec la configuration par défaut, ne réécrit pas le fichier et refuse les réglages (SAN-014). Voir le journal du service, corriger ou retirer config.json, puis redémarrer le service."),
+                    Source = "etat.json",
+                    Gravite = 1
+                });
+            // Alertes gardées seulement en mémoire, alertes.json pas écrit (R-4) : même texte que le bandeau de la liste des
+            // alertes ; service plus ancien : champ absent, aucune ligne
+            string nonEcrites = TexteAlertesNonEcrites(e);
+            if (nonEcrites != "")
+                l.Add(new LigneSante
+                {
+                    Sujet = L.T("Liste des alertes"),
+                    Etat = L.T("pas à jour"),
+                    Date = v(e.AlertesNonEcrites.Depuis),
+                    Detail = nonEcrites,
                     Source = "etat.json",
                     Gravite = 1
                 });
