@@ -2612,7 +2612,7 @@ fn dns_001_negatif() {
 }
 
 // ------------------------------------------------------------ LEU et VOL : leurres et vol de données (PR 3.9)
-// hygiene::verifier_leurres sur de vrais fichiers temporaires ; décisions pures hygiene::pid_touchant_leurre_parmi,
+// hygiene::verifier_leurres sur de vrais fichiers temporaires ; décisions pures hygiene::leurre_touche_parmi,
 // vol_donnees::alerte_leurre_touche, vol_donnees::analyser et vol_donnees::premiere_en_24h sur des événements 4663
 // synthétiques (aucun fichier du dossier de données lu ni écrit).
 
@@ -2659,11 +2659,47 @@ fn noms_de_test() -> Vec<(String, String)> {
     vec![("Documents".into(), "0 Factures 1234.docx".into()), ("Pictures".into(), "0 IMG_5678.jpg".into())]
 }
 
+/// Événement 4663 sur `objet` par SetupHost, lecteur système C:, racine de l'installateur possédée par SYSTEM
+fn touche_leurre(objet: &str) -> Option<crate::hygiene::LeurreTouche> {
+    touche_leurre_proprietaire(objet, Some("S-1-5-18"))
+}
+
+/// Événement 4663 sur `objet` par SetupHost, lecteur système C:, racine de l'installateur fermée en écriture (SYSTEM et
+/// Administrateurs en contrôle total, Utilisateurs en lecture) avec ce propriétaire ; None : droits illisibles
+fn touche_leurre_proprietaire(objet: &str, proprietaire: Option<&str>) -> Option<crate::hygiene::LeurreTouche> {
+    touche_leurre_securite(objet, proprietaire.map(|p| securite_racine(p, &[])).as_ref())
+}
+
+/// Événement 4663 sur `objet` par SetupHost, lecteur système C:, avec les droits lus de la racine de l'installateur
+fn touche_leurre_securite(objet: &str, securite: Option<&crate::natif::Securite>) -> Option<crate::hygiene::LeurreTouche> {
+    let xml = evenement_defender(4663, &[("ObjectName", objet), ("ProcessId", "0x1a2b"), ("ProcessName", r"C:\$WINDOWS.~BT\Sources\SetupHost.exe")]);
+    crate::hygiene::leurre_touche_parmi(&xml, &noms_de_test(), "C:", &mut |_| crate::hygiene::racine_admise(securite))
+}
+
+/// Droits d'une racine : propriétaire, SYSTEM et Administrateurs en contrôle total, Utilisateurs en lecture, plus `autres`
+/// (SID, masque) autorisés
+fn securite_racine(proprietaire: &str, autres: &[(&str, u32)]) -> crate::natif::Securite {
+    let ace = |sid: &str, masque: u32| crate::natif::Ace { autorise: true, masque, sid: sid.into(), heritage_seul: false };
+    let mut aces = vec![ace("S-1-5-18", 0x1F_01FF), ace("S-1-5-32-544", 0x1F_01FF), ace("S-1-5-32-545", 0x12_00A9)];
+    aces.extend(autres.iter().map(|(sid, m)| ace(sid, *m)));
+    crate::natif::Securite { proprietaire: proprietaire.into(), protege: true, aces, ace_inconnue: false }
+}
+
+fn est_vrai_leurre(t: Option<crate::hygiene::LeurreTouche>) -> bool {
+    matches!(t, Some(crate::hygiene::LeurreTouche::Vrai { .. }))
+}
+
+fn est_copie(t: Option<crate::hygiene::LeurreTouche>) -> bool {
+    matches!(t, Some(crate::hygiene::LeurreTouche::Copie { .. }))
+}
+
 #[test]
 fn leu_002_positif() {
     let xml = evenement_defender(4663, &[("ObjectName", r"C:\Users\essai\Documents\0 Factures 1234.docx"), ("ProcessId", "0x1a2b"),
                                         ("ProcessName", r"C:\Users\essai\AppData\Local\Temp\chiffreur.exe")]);
-    let (pid, programme, objet) = crate::hygiene::pid_touchant_leurre_parmi(&xml, &noms_de_test()).expect("leurre touché");
+    let Some(crate::hygiene::LeurreTouche::Vrai { pid, programme, objet }) =
+        crate::hygiene::leurre_touche_parmi(&xml, &noms_de_test(), "C:", &mut |_| true)
+    else { panic!("leurre touché") };
     assert_eq!(pid, 0x1a2b);
     // Programme inconnu : Critique, suspendu si la réponse automatique l'a fait
     let a = crate::vol_donnees::alerte_leurre_touche(pid, &programme, &objet, false, true);
@@ -2671,19 +2707,240 @@ fn leu_002_positif() {
     assert!(a.raisons.contains("RANÇONGICIEL PROBABLE") && a.raisons.contains("SUSPENDU"), "{}", a.raisons);
     let a = crate::vol_donnees::alerte_leurre_touche(pid, &programme, &objet, false, false);
     assert!(!a.raisons.contains("SUSPENDU"), "pas de suspension annoncée sans suspension : {}", a.raisons);
-    // La casse du nom ne compte pas
-    let xml = evenement_defender(4663, &[("ObjectName", r"C:\Users\essai\Pictures\0 img_5678.JPG"), ("ProcessId", "0x10")]);
-    assert!(crate::hygiene::pid_touchant_leurre_parmi(&xml, &noms_de_test()).is_some());
+    // La casse du nom ne compte pas ; préfixe \\?\ et « / » sans effet
+    assert!(est_vrai_leurre(touche_leurre(r"C:\Users\essai\Pictures\0 img_5678.JPG")));
+    assert!(est_vrai_leurre(touche_leurre(r"\\?\C:\Users\essai\Documents\0 Factures 1234.docx")));
+    assert!(est_vrai_leurre(touche_leurre("C:/Users/essai/Documents/0 Factures 1234.docx")));
+    // R-11 : même nom ailleurs que sous les racines de l'installateur = le leurre, comme avant (sauvegarde, outil de copie,
+    // dossier renommé, déplacement OneDrive ; R11-A, R11-E)
+    assert!(est_vrai_leurre(touche_leurre(r"D:\Sauvegarde\0 Factures 1234.docx")));
+    assert!(est_vrai_leurre(touche_leurre(r"C:\Users\essai\Documents-renomme\0 Factures 1234.docx")));
+    assert!(est_vrai_leurre(touche_leurre(r"C:\Users\essai\OneDrive\Documents\0 Factures 1234.docx")));
+    assert!(est_vrai_leurre(touche_leurre(r"C:\Windows.old\Users\essai\Documents\0 Factures 1234.docx")), "Windows.old jamais tolérée");
+    // Racine de l'installateur sur un autre lecteur que le lecteur système ; « .. » ; racine voisine : le leurre
+    assert!(est_vrai_leurre(touche_leurre(r"D:\$WINDOWS.~BT\NewOS\Users\essai\Documents\0 Factures 1234.docx")));
+    assert!(est_vrai_leurre(touche_leurre(r"C:\$WINDOWS.~BT\..\Users\essai\Documents\0 Factures 1234.docx")));
+    assert!(est_vrai_leurre(touche_leurre(r"C:\$WINDOWS.~BTX\NewOS\0 Factures 1234.docx")));
+    assert!(est_vrai_leurre(touche_leurre(r"C:\Users\$WINDOWS.~BT\0 Factures 1234.docx")));
 }
 
 #[test]
 fn leu_002_negatif() {
     // Autre fichier ; logiciel connu et signé (sauvegarde, synchronisation, antivirus) : Info, jamais suspendu
-    let xml = evenement_defender(4663, &[("ObjectName", r"C:\Users\essai\Documents\Rapport.docx"), ("ProcessId", "0x1a2b")]);
-    assert!(crate::hygiene::pid_touchant_leurre_parmi(&xml, &noms_de_test()).is_none());
+    assert!(touche_leurre(r"C:\Users\essai\Documents\Rapport.docx").is_none());
+    assert!(touche_leurre(r"C:\$WINDOWS.~BT\NewOS\Users\essai\Documents\Rapport.docx").is_none());
     let a = crate::vol_donnees::alerte_leurre_touche(0x1a2b, r"C:\Program Files\Sauvegarde\agent.exe", r"C:\Users\essai\Documents\0 Factures 1234.docx", true, false);
     assert_eq!((a.regle.as_str(), a.niveau.as_str()), ("LEU-002", "Info"));
     assert!(a.raisons.contains("non suspendu"));
+}
+
+#[test]
+fn leu_002_copie_par_l_installateur() {
+    // R-11 (VM, 2026-12-02) : la mise à niveau de Windows copie le profil dans $WINDOWS.~BT\NewOS, leurres compris, et
+    // SetupHost modifie ces copies : jamais de suspension sous les racines de copie de l'installateur du lecteur système
+    let Some(crate::hygiene::LeurreTouche::Copie { programme, objet }) =
+        touche_leurre(r"C:\$WINDOWS.~BT\NewOS\Users\essai\Documents\0 Factures 1234.docx")
+    else { panic!("copie de l'installateur") };
+    assert_eq!(programme, r"C:\$WINDOWS.~BT\Sources\SetupHost.exe");
+    assert!(objet.ends_with("0 Factures 1234.docx"));
+    assert!(est_copie(touche_leurre(r"C:\$WINDOWS.~WS\Sources\Users\essai\Desktop\0 IMG_5678.jpg")));
+    // Casse, préfixe, profil en forme courte (R11-D), autre lecteur système
+    assert!(est_copie(touche_leurre(r"c:\$windows.~bt\newos\USERS\essai\documents\0 FACTURES 1234.DOCX")));
+    assert!(est_copie(touche_leurre(r"\\?\C:\$WINDOWS.~BT\NewOS\Users\essai\Documents\0 Factures 1234.docx")));
+    assert!(est_copie(touche_leurre(r"C:\$WINDOWS.~BT\NewOS\Users\ab~1\Documents\0 Factures 1234.docx")));
+    let xml = evenement_defender(4663, &[("ObjectName", r"D:\$WINDOWS.~BT\NewOS\Users\essai\Documents\0 Factures 1234.docx"), ("ProcessId", "0x10")]);
+    let mut lues = Vec::new();
+    assert!(est_copie(crate::hygiene::leurre_touche_parmi(&xml, &noms_de_test(), "D:", &mut |r| {
+        lues.push(r.to_string());
+        true
+    })), "lecteur système D:");
+    assert_eq!(lues.iter().map(|r| r.to_lowercase()).collect::<Vec<_>>(), [r"d:\$windows.~bt"], "racine du lecteur système lue");
+    // Ligne de journal (R11-C) : la racine seulement, ni nom de compte ni de dossier ni de leurre
+    let t = crate::hygiene::texte_copie_leurre(&programme, &objet);
+    assert!(t.contains("SetupHost.exe") && t.contains("rien suspendu") && t.contains(r"$WINDOWS.~BT\…\<leurre>"), "{t}");
+    for mot in ["Factures", "essai", "NewOS", "Documents"] {
+        assert!(!t.contains(mot), "mot interdit dans la ligne : {mot}");
+    }
+    let t = crate::hygiene::texte_copie_leurre(r"C:\Users\essai\Downloads\copieur.exe", r"C:\$WINDOWS.~WS\Sources\Users\essai\0 Factures 1234.docx");
+    assert!(!t.contains("Factures") && !t.contains("essai") && t.contains(r"$WINDOWS.~WS\…\<leurre>"), "{t}");
+}
+
+#[test]
+fn leu_002_copie_seulement_sous_une_racine_du_systeme() {
+    // Contre-audit de R-11 (S1, S2) : C:\ laisse un compte standard créer un dossier et le modifier. Une racine
+    // $WINDOWS.~BT ou $WINDOWS.~WS ne compte que si son propriétaire est SYSTEM, TrustedInstaller ou Administrateurs
+    let objet = r"C:\$WINDOWS.~BT\NewOS\Users\essai\Documents\0 Factures 1234.docx";
+    for admis in ["S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"] {
+        assert!(est_copie(touche_leurre_proprietaire(objet, Some(admis))), "{admis}");
+        assert!(est_copie(touche_leurre_proprietaire(r"C:\$WINDOWS.~WS\Sources\Users\essai\0 IMG_5678.jpg", Some(admis))), "{admis}");
+    }
+    // Racine créée par un compte standard, Utilisateurs, Utilisateurs authentifiés, Tout le monde, un autre service, SID
+    // vide : traité comme le leurre (suspension), avec le PID
+    for refuse in ["S-1-5-21-1111111111-2222222222-3333333333-1001", "S-1-5-32-545", "S-1-5-11", "S-1-1-0", "S-1-5-80-123-456", "S-1-5-80-0", "", "s-1-5-18 "] {
+        let Some(crate::hygiene::LeurreTouche::Vrai { pid, .. }) = touche_leurre_proprietaire(objet, Some(refuse))
+        else { panic!("propriétaire {refuse:?} : le leurre") };
+        assert_eq!(pid, 0x1a2b);
+    }
+    // Propriétaire illisible, racine absente, point d'analyse ou lecture hors délai : None, le leurre
+    assert!(est_vrai_leurre(touche_leurre_proprietaire(objet, None)));
+    assert!(est_vrai_leurre(touche_leurre_proprietaire(r"C:\$WINDOWS.~WS\Sources\Users\essai\0 IMG_5678.jpg", None)));
+    // Le propriétaire n'est lu que pour un nom de leurre sous une racine de l'installateur, et c'est la racine elle-même
+    let mut lues: Vec<String> = Vec::new();
+    let mut lire = |objet: &str| {
+        let xml = evenement_defender(4663, &[("ObjectName", objet), ("ProcessId", "0x1a2b")]);
+        crate::hygiene::leurre_touche_parmi(&xml, &noms_de_test(), "C:", &mut |r| {
+            lues.push(r.to_lowercase());
+            true
+        })
+    };
+    assert!(est_vrai_leurre(lire(r"C:\Users\essai\Documents\0 Factures 1234.docx")));
+    assert!(lire(r"C:\$WINDOWS.~BT\NewOS\Users\essai\Documents\Rapport.docx").is_none());
+    assert!(est_vrai_leurre(lire(r"D:\$WINDOWS.~BT\NewOS\0 Factures 1234.docx")));
+    assert!(est_copie(lire(r"\\?\c:\$windows.~ws\Sources\0 Factures 1234.docx")));
+    assert!(est_copie(lire(objet)));
+    assert_eq!(lues, [r"c:\$windows.~ws", r"c:\$windows.~bt"]);
+}
+
+#[test]
+fn leu_002_copie_seulement_sous_une_racine_fermee_en_ecriture() {
+    // Contre-audit de fba84b7 (S5) : propriétaire admis ET écriture fermée sur la racine (liste d'acceptation S228-01 :
+    // SYSTEM, Administrateurs, TrustedInstaller, comptes de service). Une racine possédée par SYSTEM mais héritant de C:\
+    // « Utilisateurs authentifiés : modifier » laisserait un compte standard y créer un dossier (S2)
+    use crate::hygiene::racine_admise;
+    let objet = r"C:\$WINDOWS.~BT\NewOS\Users\essai\Documents\0 Factures 1234.docx";
+    let ti = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+    for proprietaire in ["S-1-5-18", "S-1-5-32-544", ti] {
+        assert!(racine_admise(Some(&securite_racine(proprietaire, &[]))), "{proprietaire}");
+        assert!(est_copie(touche_leurre_securite(objet, Some(&securite_racine(proprietaire, &[])))), "{proprietaire}");
+    }
+    // Écriture d'un service précis et de TrustedInstaller admise (S228-01) ; refus d'écriture sans effet
+    assert!(racine_admise(Some(&securite_racine("S-1-5-18", &[(ti, 0x1F_01FF), ("S-1-5-80-123-456", 0x13_01BF)]))));
+    let mut refus = securite_racine("S-1-5-18", &[]);
+    refus.aces.push(crate::natif::Ace { autorise: false, masque: 0x1F_01FF, sid: "S-1-5-11".into(), heritage_seul: false });
+    assert!(racine_admise(Some(&refus)));
+    // Racine SYSTEM avec écriture pour Utilisateurs authentifiés (modifier), Utilisateurs (créer un dossier ou un fichier),
+    // Tout le monde, un compte : le leurre
+    for (sid, masque) in [("S-1-5-11", 0x13_01BF), ("S-1-5-32-545", 0x4), ("S-1-5-32-545", 0x2), ("S-1-1-0", 0x1000_0000),
+                          ("S-1-5-21-1111111111-2222222222-3333333333-1001", 0x1F_01FF), ("S-1-5-11", 0x4000_0000), ("S-1-5-80-0", 0x4)] {
+        let s = securite_racine("S-1-5-18", &[(sid, masque)]);
+        assert!(!racine_admise(Some(&s)), "{sid} {masque:#x}");
+        let Some(crate::hygiene::LeurreTouche::Vrai { pid, .. }) = touche_leurre_securite(objet, Some(&s))
+        else { panic!("{sid} {masque:#x} : le leurre") };
+        assert_eq!(pid, 0x1a2b);
+        assert!(est_vrai_leurre(touche_leurre_securite(r"C:\$WINDOWS.~WS\Sources\0 IMG_5678.jpg", Some(&s))), "$WINDOWS.~WS aussi");
+    }
+    // Entrée non reconnue, DACL nulle (lue comme Tout le monde en contrôle total), droits illisibles : le leurre
+    let mut inconnue = securite_racine("S-1-5-18", &[]);
+    inconnue.ace_inconnue = true;
+    assert!(!racine_admise(Some(&inconnue)));
+    let nulle = crate::natif::Securite { proprietaire: "S-1-5-18".into(), protege: false, ace_inconnue: false,
+        aces: vec![crate::natif::Ace { autorise: true, masque: 0x1000_0000, sid: "S-1-1-0".into(), heritage_seul: false }] };
+    assert!(!racine_admise(Some(&nulle)));
+    assert!(!racine_admise(None));
+    assert!(est_vrai_leurre(touche_leurre_securite(objet, None)));
+    // Propriétaire hors liste avec des droits fermés : toujours le leurre (un service n'est pas un propriétaire admis)
+    assert!(!racine_admise(Some(&securite_racine("S-1-5-80-123-456", &[]))));
+    assert!(!racine_admise(Some(&securite_racine("S-1-5-21-1111111111-2222222222-3333333333-1001", &[]))));
+}
+
+#[test]
+fn leu_002_avis_sur_la_racine_garde_seulement_s_il_est_negatif() {
+    // Contre-audit de fba84b7 (S4) : un avis « admise » n'est jamais gardé (une racine supprimée puis recréée serait
+    // encore crue) ; un avis négatif (refusée, illisible) est gardé 300 s ; hors délai : le leurre, rien de gardé
+    use crate::hygiene::avis_racine;
+    use std::time::Duration;
+    let mut gardes = std::collections::HashMap::new();
+    let t0 = std::time::Instant::now();
+    let mut lectures = 0;
+    let racine = r"C:\$windows.~bt";
+    assert!(avis_racine(&mut gardes, racine, t0, || { lectures += 1; Some(true) }));
+    assert!(avis_racine(&mut gardes, racine, t0, || { lectures += 1; Some(true) }));
+    assert_eq!(lectures, 2, "avis admis relu à chaque fois");
+    assert!(gardes.is_empty(), "avis admis jamais gardé");
+    // Avis négatif : gardé, plus relu pendant 300 s (même avec une lecture qui dirait « admise »), relu après
+    assert!(!avis_racine(&mut gardes, racine, t0, || { lectures += 1; Some(false) }));
+    assert!(!avis_racine(&mut gardes, &racine.to_uppercase(), t0 + Duration::from_secs(299), || { lectures += 1; Some(true) }));
+    assert_eq!(lectures, 3, "avis négatif gardé");
+    assert!(avis_racine(&mut gardes, racine, t0 + Duration::from_secs(301), || { lectures += 1; Some(true) }));
+    assert_eq!(lectures, 4, "avis négatif relu après 300 s");
+    assert!(gardes.is_empty(), "l'avis négatif périmé est retiré quand l'avis admis est lu");
+    // Hors délai : le leurre, rien de gardé, relu à l'appel suivant
+    assert!(!avis_racine(&mut gardes, racine, t0, || { lectures += 1; None }));
+    assert!(gardes.is_empty());
+    assert!(avis_racine(&mut gardes, racine, t0, || { lectures += 1; Some(true) }));
+    assert_eq!(lectures, 6);
+    // Une entrée par racine : les deux racines gardées à part, borne de sûreté
+    assert!(!avis_racine(&mut gardes, r"C:\$windows.~bt", t0, || Some(false)));
+    assert!(!avis_racine(&mut gardes, r"C:\$windows.~ws", t0, || Some(false)));
+    assert_eq!(gardes.len(), 2);
+    for i in 0..10 {
+        let _ = avis_racine(&mut gardes, &format!(r"X{i}:\$windows.~bt"), t0, || Some(false));
+    }
+    assert!(gardes.len() <= 4, "{}", gardes.len());
+}
+
+#[test]
+fn leu_002_copie_dedupliquee_par_racine_et_programme() {
+    // Contre-audit de R-11 (S3) : une ligne par racine et par programme toutes les 24 h, quel que soit le chemin (une boucle
+    // de renommages sous la racine ne fait pas tourner le journal)
+    use crate::hygiene::cle_copie_leurre as cle;
+    let setup = r"C:\$WINDOWS.~BT\Sources\SetupHost.exe";
+    let a = cle(setup, r"C:\$WINDOWS.~BT\NewOS\Users\essai\Documents\0 Factures 1234.docx");
+    assert_eq!(a, cle(setup, r"C:\$WINDOWS.~BT\NewOS\Users\essai\Documents\renomme-1\0 Factures 1234.docx"));
+    assert_eq!(a, cle(&setup.to_uppercase(), r"\\?\c:\$windows.~bt\x\0 IMG_5678.jpg"));
+    assert_ne!(a, cle(r"C:\Users\essai\Downloads\copieur.exe", r"C:\$WINDOWS.~BT\NewOS\0 Factures 1234.docx"), "autre programme");
+    assert_ne!(a, cle(setup, r"C:\$WINDOWS.~WS\Sources\0 Factures 1234.docx"), "autre racine");
+    // La clé ne garde pas le nom du leurre
+    assert!(!a.to_lowercase().contains("factures"), "{a}");
+    // Au plus une ligne en 24 h pour cette clé
+    let mut vues = std::collections::HashMap::new();
+    let t = std::time::Instant::now();
+    assert!(crate::vol_donnees::premiere_en_24h(&mut vues, a.clone(), t));
+    assert!(!crate::vol_donnees::premiere_en_24h(&mut vues, cle(setup, r"C:\$WINDOWS.~BT\autre\0 Factures 1234.docx"), t));
+}
+
+#[test]
+fn leu_002_cablage_copie_de_l_installateur() {
+    // Le fil des 4663 passe par leurre_touche, avec le lecteur système et la lecture du propriétaire de la racine ; une
+    // copie est journalisée une fois par racine et par programme toutes les 24 h, puis rien d'autre (ni alerte, ni SIEM,
+    // ni suspension)
+    let v = include_str!("vol_donnees.rs");
+    let f = &v[v.find("abonner_avec_priorite(\"Security\", \"*[System[EventID=4663]]\"").expect("abonnement 4663")..];
+    let copie = f.find("LeurreTouche::Copie").expect("branche copie");
+    let suspension = f.find("suspendre_leurre(").expect("suspension");
+    assert!(f.contains("crate::hygiene::leurre_touche(&xml)") && !v.contains("pid_touchant_leurre"), "4663 par leurre_touche");
+    assert!(copie < suspension, "copie traitée avant la suspension");
+    let branche = &f[copie..suspension];
+    assert!(branche.contains("premiere_en_24h(&mut vues, crate::hygiene::cle_copie_leurre(") && branche.contains("texte_copie_leurre")
+        && branche.contains("return"), "{branche}");
+    assert!(!branche.contains("file.lock()") && !branche.contains("siem::"), "copie : ni alerte ni SIEM");
+    let h = include_str!("hygiene.rs");
+    let corps = |debut: &str| {
+        let c = &h[h.find(debut).unwrap_or_else(|| panic!("{debut}"))..];
+        c[..c.find("\n}").unwrap()].to_string()
+    };
+    let lt = corps("pub fn leurre_touche(");
+    assert!(lt.contains("natif::lecteur_systeme()") && lt.contains("noms_leurres()") && lt.contains("&mut racine_installateur_admise"), "{lt}");
+    // Contre-audit de R-11 (S1, S2, S5) : la copie n'est admise qu'après l'avis sur la racine (propriétaire et droits),
+    // seulement dans la branche de la racine
+    let p = corps("pub(crate) fn leurre_touche_parmi(");
+    let racine = p.find("racine_installateur(&normal").expect("branche racine");
+    let lecture = p.find("racine_admise_lue(&").expect("avis sur la racine");
+    let copie = p.find("LeurreTouche::Copie").expect("copie");
+    assert!(racine < lecture && lecture < copie, "{p}");
+    assert_eq!(p.matches("racine_admise_lue(&").count(), 1, "{p}");
+    // Décision : propriétaire admis ET écriture fermée (liste d'acceptation existante, S228-01)
+    let d = corps("pub(crate) fn racine_admise(");
+    assert!(d.contains("proprietaire_racine_admis(") && d.contains("politique::ouvert_en_ecriture("), "{d}");
+    // Lecture réelle : à échéance, sans suivre de lien (ouvrir_droits), propriétaire et droits lus sur le même handle,
+    // décision pure, avis négatif seul gardé
+    let r = corps("fn racine_installateur_admise(");
+    for attendu in ["avis_racine(", "natif::lecture_fichier(", "natif::ouvrir_droits(", "natif::lire_securite_handle(&f)", "racine_admise("] {
+        assert!(r.contains(attendu), "{attendu} : {r}");
+    }
+    assert!(!r.contains("proprietaire_par_handle"), "un seul handle, une seule lecture : {r}");
+    let a = corps("pub(crate) fn avis_racine(");
+    assert!(a.contains("PROPRIETAIRE_RACINE_DUREE"), "{a}");
 }
 
 /// Cible surveillée par son nom (pas par sa place dans la table)
@@ -2731,6 +2988,26 @@ fn vol_001_negatif() {
     assert!(!premiere_en_24h(&mut vues, "lecteur|cookies".into(), t0 + std::time::Duration::from_secs(3600)));
     assert!(premiere_en_24h(&mut vues, "lecteur|mots de passe".into(), t0 + std::time::Duration::from_secs(3600)), "autre cible");
     assert!(premiere_en_24h(&mut vues, "lecteur|cookies".into(), t0 + std::time::Duration::from_secs(90_000)), "24 h passées");
+}
+
+#[test]
+fn vol_vues_bornees() {
+    // R11-B : la table des vues (VOL-001 et copies de leurres) ne grandit pas sans fin : entrées de plus de 24 h purgées à
+    // chaque nouvelle entrée, puis table vidée au plafond
+    use crate::vol_donnees::{premiere_en_24h, VUES_MAX};
+    let mut vues = std::collections::HashMap::new();
+    let t0 = std::time::Instant::now();
+    for i in 0..VUES_MAX {
+        assert!(premiere_en_24h(&mut vues, format!("cle {i}"), t0));
+    }
+    assert_eq!(vues.len(), VUES_MAX);
+    assert!(premiere_en_24h(&mut vues, "une de plus".into(), t0 + std::time::Duration::from_secs(60)));
+    assert!(vues.len() <= VUES_MAX, "plafond : {}", vues.len());
+    // Purge : 24 h plus tard, seules les entrées récentes restent
+    let t1 = t0 + std::time::Duration::from_secs(90_000);
+    assert!(premiere_en_24h(&mut vues, "lendemain".into(), t1));
+    assert_eq!(vues.len(), 1, "entrées de plus de 24 h purgées");
+    assert!(!premiere_en_24h(&mut vues, "lendemain".into(), t1 + std::time::Duration::from_secs(60)), "toujours une fois par 24 h");
 }
 
 // ------------------------------------------------------------ SYS, PIL, EXT : hosts, pare-feu, pilotes, extensions (PR 3.10)

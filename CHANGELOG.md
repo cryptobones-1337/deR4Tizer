@@ -27,6 +27,17 @@
   them). Unit tests, interface rendering tests, and a VM trial (profile applied in 4.3, upgrade, `audit.csv` removed:
   the five subcategories still at 0 set back, one set by hand to 2 left as it was, a changed list refused, values held
   after `gpupdate /force` and a restart, SAN-016 no longer raised).
+- Anti-ransomware decoys: a Windows feature update no longer freezes (review of the 4.5, R-11). Up to v4.4,
+  `SetupHost.exe` writes to the copy of the profiles that the installer makes in `C:\$WINDOWS.~BT\NewOS`, decoys included,
+  and was suspended until resumed by hand (VM, signed v4.4 and a 4.5 build; 34 min without deR4Tizer). A file with a
+  decoy's name under `$WINDOWS.~BT` or `$WINDOWS.~WS` of the system drive (copies of the Windows installer) is neither
+  suspended nor alerted, but only if that root folder itself is owned by SYSTEM, TrustedInstaller or Administrators AND
+  closed to writing (only SYSTEM, Administrators, TrustedInstaller or a service account may write to it): a standard
+  account may create a folder at the root of the system drive, so a root it created (owned by that account) or a root it
+  can write to does not count, and permissions that are unreadable or read too late, a missing root or a root that is a
+  link mean the decoy, as before. One log line per root and per program and per 24 h, without account or folder name. Anywhere else, a file with a decoy's name is still treated as the decoy, as before (backup or tool copy,
+  renamed folder, `Windows.old`). The table that keeps these log lines and the VOL-001 alerts once per 24 h is now
+  bounded. Unit tests only; VM trial to come.
 - Known limits: six low findings of the review of the 4.5 (2026-12-02) are written in the README, without a code
   change: the folder hold at uninstall does not stop a permission change through an older handle (R-2), a folder
   created between the two renames of a set-aside (R-3), PRC-002 cut by four line breaks (R-7), a second alert for a

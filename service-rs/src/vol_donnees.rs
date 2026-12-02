@@ -349,7 +349,19 @@ pub fn surveiller(file: Arc<Mutex<Vec<Alerte>>>) {
     // fils lourds du service. Gain à mesurer en VM (délai entre le 4663 et la suspension sous charge)
     evenements::abonner_avec_priorite("Security", "*[System[EventID=4663]]", crate::collectes::Collecte::JournalSecurite, Some(crate::natif::Priorite::Haute), move |xml| {
         // Fichier leurre modifié ou supprimé : rançongiciel probable, on suspend aussitôt le programme
-        if let Some((pid, programme, objet)) = crate::hygiene::pid_touchant_leurre(&xml) {
+        if let Some(touche) = crate::hygiene::leurre_touche(&xml) {
+            let (pid, programme, objet) = match touche {
+                crate::hygiene::LeurreTouche::Vrai { pid, programme, objet } => (pid, programme, objet),
+                // Copie d'un leurre par l'installateur de Windows, sous une racine possédée par SYSTEM, TrustedInstaller ou
+                // Administrateurs et fermée en écriture (R-11) : ni suspension ni alerte, une ligne de journal par racine et par programme toutes
+                // les 24 h (contre-audit de R-11, S3)
+                crate::hygiene::LeurreTouche::Copie { programme, objet } => {
+                    if premiere_en_24h(&mut vues, crate::hygiene::cle_copie_leurre(&programme, &objet), Instant::now()) {
+                        commun::journal(&crate::hygiene::texte_copie_leurre(&programme, &objet));
+                    }
+                    return;
+                }
+            };
             let connu = leurre_autorise(pid, &programme);
             // Sauvegarde, synchronisation, antivirus, indexation : noté sans rien suspendre. Sinon, rundll32,
             // regsvr32, mshta, powershell… sont des binaires Windows par lesquels passent beaucoup de rançongiciels :
@@ -482,10 +494,20 @@ pub(crate) fn alerte_leurre_touche(pid: u32, programme: &str, objet: &str, connu
     }
 }
 
-/// Décision pure (testée, VOL-001) : une alerte par programme et par cible toutes les 24 h ; note l'heure si elle part
+/// Entrées au plus dans la table des vues (R11-B) : au-delà, après la purge des entrées de plus de 24 h, la table est vidée
+pub(crate) const VUES_MAX: usize = 4096;
+
+/// Décision pure (testée, VOL-001) : une alerte par programme et par cible toutes les 24 h ; note l'heure si elle part.
+/// Table bornée (R11-B) : à chaque nouvelle entrée, celles de plus de 24 h sont retirées, puis la table est vidée si elle
+/// atteint VUES_MAX (au pire une ligne ou une alerte répétée, jamais une mémoire qui grandit sans fin)
 pub(crate) fn premiere_en_24h(vues: &mut HashMap<String, Instant>, cle: String, maintenant: Instant) -> bool {
-    if vues.get(&cle).is_some_and(|t| maintenant.saturating_duration_since(*t) < Duration::from_secs(86400)) {
+    let jour = Duration::from_secs(86400);
+    if vues.get(&cle).is_some_and(|t| maintenant.saturating_duration_since(*t) < jour) {
         return false;
+    }
+    vues.retain(|_, t| maintenant.saturating_duration_since(*t) < jour);
+    if vues.len() >= VUES_MAX {
+        vues.clear();
     }
     vues.insert(cle, maintenant);
     true
