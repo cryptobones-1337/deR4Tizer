@@ -1064,14 +1064,17 @@ pub struct Commande {
 pub struct Reponse {
     pub ok: bool,
     pub message: String,
+    /// Aperçu des valeurs par défaut de Windows (R-5, « baseline » « defautsApercu ») ; absent de toute autre réponse
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub liste: Vec<crate::baseline::DefautAudit>,
 }
 
 impl Reponse {
     pub fn ok(m: impl Into<String>) -> Self {
-        Reponse { ok: true, message: m.into() }
+        Reponse { ok: true, message: m.into(), liste: Vec::new() }
     }
     pub fn erreur(m: impl Into<String>) -> Self {
-        Reponse { ok: false, message: m.into() }
+        Reponse { ok: false, message: m.into(), liste: Vec::new() }
     }
 }
 

@@ -44,7 +44,8 @@ drawn from 4663 events, is recorded as `Leurres`; a PRC alert coming from a 4688
   empty, and is not re-timestamped.
 - **Response actions in the SIEM** (phase 4, PR 4.1): each response command (`bloquer`, `bloquerIp`,
   `debloquer`, `toutDebloquer`, `tuer`, `suspendre`, `reprendre`, `tuerChaine`, `quarantaine`, `restaurer`,
-  `restaurerRepli`, `isolerProgramme`, `panique`), the automatic block of an address (threat lists, IPS) and its
+  `restaurerRepli`, `isolerProgramme`, `panique`), the reset of the six default audit subcategories of Windows asked
+  from the Baseline page (`Type` "baseline", R-5, in this repository), the automatic block of an address (threat lists, IPS) and its
   lifting at expiry, and the automatic suspension of a program that touches a decoy (LEU-002, each attempt)
   produce an event with `Source` "reponse", `Type` the name of the action, `Destination` the target, level "Info" if
   the action succeeded, "Alerte" otherwise, and a message that states the result and the trigger ("commande

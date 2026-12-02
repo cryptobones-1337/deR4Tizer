@@ -8,6 +8,13 @@
   baseline backup comes with them, so `RacineEcartee` no longer blocks the baseline in that case (finding R-1 of the
   review of the 4.5, seen in a VM). A folder created by a standard account is set aside with nothing copied as long as
   its permissions stay its own (a restore tool that rewrites them makes it conforming; limits in the README). Unit tests (decision table and real folders); not yet tried in a VM.
+- Security baseline: from the Baseline page, an administrator can set the six default audit subcategories of Windows
+  that SAN-016 names back to the Windows 11 defaults (R-5). The service first returns the list of those still read at 0
+  (nothing is written), the window shows it, and the exact list is sent back; recomputed, it sets nothing if it has
+  changed. Only these six, each only read at 0; refused while an `audit.csv` is in place, when the data folder protection
+  fails, on a managed computer and before Windows 11. Values measured on one build (26300); one service log line per
+  subcategory and one SIEM response event; never undone by deR4Tizer, left by the uninstall (`auditpol /set` changes
+  them). Unit tests and interface rendering tests; not tried in a VM.
 - Known limits: six low findings of the review of the 4.5 (2026-12-02) are written in the README, without a code
   change: the folder hold at uninstall does not stop a permission change through an older handle (R-2), a folder
   created between the two renames of a set-aside (R-3), PRC-002 cut by four line breaks (R-7), a second alert for a

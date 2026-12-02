@@ -35,7 +35,7 @@ try {
         @{ A = 'config' }, @{ A = 'tuer' }, @{ A = 'tuerChaine' }, @{ A = 'suspendre' }, @{ A = 'reprendre' }, @{ A = 'quarantaine' },
         @{ A = 'restaurer' }, @{ A = 'restaurer'; Cible = 'q1'; Nom = 'restaurer (élément trouvé)' },
         @{ A = 'restaurerRepli' }, @{ A = 'restaurerRepli'; Cible = 'q1'; Nom = 'restaurerRepli (élément trouvé)' },
-        @{ A = 'isolerProgramme' }, @{ A = 'baseline' },
+        @{ A = 'isolerProgramme' }, @{ A = 'baseline' }, @{ A = 'baseline'; Valeur = 'defautsAppliquer'; Nom = 'baseline defautsAppliquer (R-5)' },
         @{ A = 'exception' }, @{ A = 'exception'; Cible = 'a1'; Nom = 'exception (alerte trouvée)' },
         @{ A = 'majConfig'; Valeur = '{"Auto":false,"Url":"https://exemple.invalid/' + [char]0x202E + 'x\r\nLIGNE-INJECTEE"}' },
         @{ A = 'autoriserLecteur' }, @{ A = "inconnue" + [char]0x202E + "`nLIGNE-INJECTEE"; Nom = 'action inconnue' }
@@ -159,7 +159,7 @@ try {
         # S277-02
         @('exception', ''), @('debloquer', ''), @('reprendre', ''), @('panique', 'off'), @('filtrageAutoriser', ''), @('filtrageRetirer', ''),
         @('filtrageCategories', 'publicite'), @('reglages', '{}'), @('autoriserLecteur', 'S-1-5-21-1-2-3-1001'))
-    $autres = @(@('apprentissage', 'terminer'), @('config', 'true'), @('baseline', 'appliquer'), @('filtrage', 'on'), @('bloquer', ''), @('tuer', ''), @('majMenaces', ''), @('panique', 'on'), @('quarantaine', ''), @('bloquerIp', ''))
+    $autres = @(@('apprentissage', 'terminer'), @('config', 'true'), @('baseline', 'appliquer'), @('filtrage', 'on'), @('bloquer', ''), @('tuer', ''), @('majMenaces', ''), @('panique', 'on'), @('quarantaine', ''), @('bloquerIp', ''), @('baseline', 'defautsAppliquer'), @('baseline', 'defautsApercu'))
     foreach ($en in $false, $true) {
         $langue.GetField('En').SetValue($null, $en)
         $phrase = $canal.GetMethod('AvertissementAffaiblit').Invoke($null, @($en))
