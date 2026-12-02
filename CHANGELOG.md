@@ -29,11 +29,14 @@
   after `gpupdate /force` and a restart, SAN-016 no longer raised).
 - Anti-ransomware decoys: a decoy is recognised by its full path (the list written when the decoys are placed, kept in
   memory), no longer by its file name alone (review of the 4.5, R-11). Up to v4.4, a Windows feature update froze:
+- Anti-ransomware decoys: a Windows feature update no longer freezes (review of the 4.5, R-11). Up to v4.4,
   `SetupHost.exe` writes to the copy of the profiles that the installer makes in `C:\$WINDOWS.~BT\NewOS`, decoys included,
   and was suspended until resumed by hand (VM, signed v4.4 and a 4.5 build; 34 min without deR4Tizer). A file with a
-  decoy's name elsewhere is neither suspended nor alerted: one log line per path and per 24 h. List empty or unreadable,
-  or path that cannot be compared (device, network, 8.3 short form): the name alone decides, as before. Unit tests only;
-  VM trial to come. Limit: a decoy written to after its folder was renamed is not suspended (LEU-001 still reports it).
+  decoy's name under `$WINDOWS.~BT` or `$WINDOWS.~WS` of the system drive (copies of the Windows installer, folders a
+  standard account cannot write to) is neither suspended nor alerted: one log line per path and per 24 h, without account
+  or folder name. Anywhere else, a file with a decoy's name is still treated as the decoy, as before (backup or tool copy,
+  renamed folder, `Windows.old`). The table that keeps these log lines and the VOL-001 alerts once per 24 h is now
+  bounded. Unit tests only; VM trial to come.
 - Known limits: six low findings of the review of the 4.5 (2026-12-02) are written in the README, without a code
   change: the folder hold at uninstall does not stop a permission change through an older handle (R-2), a folder
   created between the two renames of a set-aside (R-3), PRC-002 cut by four line breaks (R-7), a second alert for a
