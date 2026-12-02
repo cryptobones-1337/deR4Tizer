@@ -295,7 +295,7 @@ namespace DeR4Tizer
         {
             var n = e == null ? null : e.AlertesNonEcrites;
             if (n == null || n.Nombre <= 0) return "";
-            return string.Format(L.T("{0} alerte(s) récente(s) pas encore dans la liste : le fichier des alertes n'a pas pu être écrit depuis {1}, souvent parce qu'un autre programme le tient ouvert. Elles sont gardées par le service et ont été remontées si la remontée est réglée ; elles apparaîtront ici dès que le fichier sera écrit (nouvel essai toutes les 30 s)."),
+            return string.Format(L.T("{0} alerte(s) récente(s) pas encore dans la liste : le fichier des alertes n'a pas pu être écrit depuis {1}, souvent parce qu'un autre programme le tient ouvert. Elles sont gardées par le service et remontées si la remontée est réglée et si leur niveau atteint le niveau minimal de la remontée ; elles apparaîtront ici dès que le fichier sera écrit (nouvel essai toutes les 30 s)."),
                 n.Nombre, string.IsNullOrEmpty(n.Depuis) ? "?" : Canal.Visible(n.Depuis));
         }
 

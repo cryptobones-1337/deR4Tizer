@@ -303,7 +303,8 @@ impl Sante {
     /// DELAI_ALERTES_S (fichier tenu ouvert, par exemple par un compte autorisé en lecture, ou écriture retenue). Une fois
     /// par épisode (fini à la première écriture réussie), rappel au plus une fois par 24 h ; numéroté, pour qu'un nouvel
     /// épisode ou un rappel ne soit pas avalé par le dédoublonnage de 24 h (moniteur::cle_alerte, B-2). Il part vers la
-    /// remontée, qui ne passe pas par le fichier
+    /// remontée, qui ne passe pas par le fichier. Critique (décision du mainteneur, 2026-12-02, comme SAN-014 pour lecteurs.json) :
+    /// l'utilisateur ne voit plus ses nouvelles alertes, et le niveau minimal de la remontée est Critique par défaut
     pub fn observer_alertes(&mut self, n: commun::AlertesNonEcrites, t: i64) -> Option<Alerte> {
         let Some(d) = n.depuis.filter(|_| n.nombre > 0) else {
             self.san013_alertes = None;
@@ -314,10 +315,10 @@ impl Sante {
         }
         self.san013_alertes = Some(t);
         self.constats_alertes += 1;
-        Some(constat(regles::SAN_013, "Alerte", "historique des alertes",
+        Some(constat(regles::SAN_013, "Critique", "historique des alertes",
             format!("constat n° {} : {} alerte(s) récente(s) gardée(s) seulement en mémoire : alertes.json n'a pas pu être écrit depuis {} min (souvent : \
                 fichier tenu ouvert par un autre programme, par exemple un compte autorisé en lecture). L'interface ne les montre pas tant que le fichier \
-                n'est pas écrit (nouvel essai toutes les 30 s) ; elles ont été remontées si la remontée est réglée, et seront perdues si le fichier est \
+                n'est pas écrit (nouvel essai toutes les 30 s) ; elles sont remontées si la remontée est réglée et si leur niveau atteint le niveau minimal de la remontée, et seront perdues si le fichier est \
                 encore tenu à l'arrêt du service", self.constats_alertes, n.nombre, minutes(t - d))))
     }
 }

@@ -211,7 +211,7 @@ try {
     $texteR4 = { param($e) $vs.GetMethod('TexteAlertesNonEcrites').Invoke($null, @(, $e)) }
     $avecR4 = & $etatR4 ('{"Nombre":2,"Depuis":"2026-12-02 14:05:12' + [char]0x202E + '"}')
     $tR4 = & $texteR4 $avecR4
-    Cas 'R-4 : bandeau des alertes non écrites, nombre et heure neutralisée' ($tR4.StartsWith("2 alerte(s) récente(s) pas encore dans la liste") -and $tR4.Contains('depuis 2026-12-02 14:05:12?') -and -not $tR4.Contains([string][char]0x202E) -and $tR4.Contains('remontées si la remontée est réglée')) $tR4
+    Cas 'R-4 : bandeau des alertes non écrites, nombre et heure neutralisée' ($tR4.StartsWith("2 alerte(s) récente(s) pas encore dans la liste") -and $tR4.Contains('depuis 2026-12-02 14:05:12?') -and -not $tR4.Contains([string][char]0x202E) -and $tR4.Contains('remontées si la remontée est réglée et si leur niveau atteint le niveau minimal de la remontée')) $tR4
     $lR4 = @(& $appel $vs 'Lignes' @($avecR4, $r, $maintenant) | Where-Object Sujet -eq 'Liste des alertes')
     Cas 'R-4 : ligne Santé, même texte, à vérifier, date du premier échec' ($lR4.Count -eq 1 -and $lR4[0].Detail -eq $tR4 -and $lR4[0].Gravite -eq 1 -and $lR4[0].Etat -eq 'pas à jour' -and $lR4[0].Date.StartsWith('2026-12-02 14:05:12') -and $lR4[0].Source -eq 'etat.json') "$($lR4.Detail)"
     $zeroR4 = & $etatR4 '{"Nombre":0,"Depuis":""}'
@@ -222,7 +222,7 @@ try {
     $enR4 = & $texteR4 $avecR4
     $enLigneR4 = @(& $appel $vs 'Lignes' @($avecR4, $r, $maintenant) | Where-Object Sujet -eq 'List of alerts')
     $langue.GetField('En').SetValue($null, $false)
-    Cas 'R-4 : anglais' ($enR4.StartsWith('2 recent alert(s) not yet in the list') -and $enLigneR4.Count -eq 1 -and $enLigneR4[0].Etat -eq 'not up to date') $enR4
+    Cas 'R-4 : anglais' ($enR4.StartsWith('2 recent alert(s) not yet in the list') -and $enR4.Contains('forwarded if alert forwarding is set up and their level reaches the minimum forwarding level') -and $enLigneR4.Count -eq 1 -and $enLigneR4[0].Etat -eq 'not up to date') $enR4
 
     # Confirmation : l'incident et la transition, textes neutralisés ; sans fichier, « inconnu »
     $cmdT = & $t 'Commande'
