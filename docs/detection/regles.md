@@ -1323,7 +1323,7 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   their audit events. The finding names those read at 0, on Windows 11 only, when the file is the one an earlier version
   wrote (exact content) or was removed by a later one; once per start of the service, then only if one more is seen.
   deR4Tizer never puts them back by itself: the values before are not known. To put them back, as an administrator: on
-  the Baseline page, "Set Windows defaults back…" (R-5, in this repository, in no released version: preview of the list,
+  the Baseline page of the default interface (not in `--classique`), "Set Windows defaults back…" (R-5, in this repository, in no released version: preview of the list,
   sent back and refused if it changed; only the six read at 0, set to the Windows 11 defaults measured on build 26300;
   refused while an `audit.csv` is in place, when the folder protection fails or on a managed computer; never undone), or
   `auditpol /set`, once `audit.csv` is removed (by cancelling or applying an audit rule, or when no audit rule is left),

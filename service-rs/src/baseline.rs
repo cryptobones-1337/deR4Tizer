@@ -1293,6 +1293,16 @@ pub fn liste_inchangee(envoyee: &str, calculee: &[DefautAudit]) -> Result<(), St
     Ok(())
 }
 
+/// Décision pure (R-5, R5-S1) : réglage relu juste avant la pose ; encore 0, il est posé (None) ; changé entre-temps ou
+/// illisible, il est laissé, et la ligne du compte rendu le dit
+pub fn laissee_si_changee(nom: &str, juste_avant: Option<u32>) -> Option<String> {
+    match juste_avant {
+        Some(0) => None,
+        Some(v) => Some(format!("{nom} : laissée : valeur changée entre-temps ({v})")),
+        None => Some(format!("{nom} : laissée : valeur changée entre-temps (illisible)")),
+    }
+}
+
 /// Réglage d'audit en clair (0..3)
 pub fn texte_audit(v: u32) -> &'static str {
     match v {
@@ -1324,13 +1334,20 @@ pub fn apercu_defauts() -> Result<Vec<DefautAudit>, String> {
 
 /// Remise demandée par un administrateur (R-5) : gestion relue à l'instant, liste recalculée et refusée si elle diffère de
 /// celle montrée ; chaque sous-catégorie posée par auditpol (chemin complet, par GUID) puis relue ; une ligne de journal par
-/// sous-catégorie. Pas d'annulation automatique : ce sont les valeurs de Windows, auditpol /set les change
+/// sous-catégorie. Chaque réglage est relu juste avant d'être posé : changé entre-temps, il est laissé (audit de R-5,
+/// R5-S1). Pas d'annulation automatique : ce sont les valeurs de Windows, auditpol /set les change
 pub fn remettre_defauts(envoyee: &str) -> Result<String, String> {
     let liste = defauts_a_remettre(&lire_defauts(gestion_fraiche()))?;
     liste_inchangee(envoyee, &liste)?;
     let mut lignes = Vec::new();
     let mut echecs = 0;
     for d in &liste {
+        let juste_avant = gpo::audit_effectif(d.guid);
+        if let Some(laissee) = laissee_si_changee(d.nom, juste_avant) {
+            commun::journal(&format!("baseline : valeur par défaut de Windows : {laissee}"));
+            lignes.push(laissee);
+            continue;
+        }
         let pose = poser_audit(d.guid, d.posee);
         let relue = gpo::audit_effectif(d.guid);
         let apres = relue.map_or_else(|| "illisible".to_string(), |v| v.to_string());
