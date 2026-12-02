@@ -18,13 +18,13 @@
   tests, and a VM trial (a reader account holds the file: the count in `etat.json`, SAN-013 Critical at the local
   receiver and in the Application log about one minute after the first alert not written, the decoy alert forwarded
   meanwhile, the file written and the count back to 0 within a minute of the release).
-- Security baseline: from the Baseline page, an administrator can set the six default audit subcategories of Windows
+- Security baseline: from the Baseline page of the default interface (not in `--classique`), an administrator can set the six default audit subcategories of Windows
   that SAN-016 names back to the Windows 11 defaults (R-5). The service first returns the list of those still read at 0
   (nothing is written), the window shows it, and the exact list is sent back; recomputed, it sets nothing if it has
-  changed. Only these six, each only read at 0; refused while an `audit.csv` is in place, when the data folder protection
+  changed; each one is read again just before it is set and left as it is if no longer 0. Only these six, each only read at 0; refused while an `audit.csv` is in place, when the data folder protection
   fails, on a managed computer and before Windows 11. Values measured on one build (26300); one service log line per
   subcategory and one SIEM response event; never undone by deR4Tizer, left by the uninstall (`auditpol /set` changes
-  them). Unit tests and interface rendering tests; not tried in a VM.
+  them). Unit tests and interface rendering tests only: not tried in a VM yet.
 - Known limits: six low findings of the review of the 4.5 (2026-12-02) are written in the README, without a code
   change: the folder hold at uninstall does not stop a permission change through an older handle (R-2), a folder
   created between the two renames of a set-aside (R-3), PRC-002 cut by four line breaks (R-7), a second alert for a
