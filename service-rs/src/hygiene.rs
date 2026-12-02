@@ -737,8 +737,6 @@ pub fn poser_leurres() -> Vec<Leurre> {
     }
     *BILAN.lock().unwrap_or_else(|e| e.into_inner()) = bilan;
     let _ = commun::ecrire(FICHIER_LEURRES, &liste);
-    // Emplacements reconnus par le fil des 4663 (R-11) : ceux qui viennent d'être écrits
-    retenir_chemins(&liste);
     liste
 }
 
@@ -766,51 +764,31 @@ pub fn verifier_leurres(liste: &mut Vec<Leurre>) -> Vec<Alerte> {
     a
 }
 
-// Leurres reconnus à leur emplacement (R-11, VM du 2026-12-02) : la mise à niveau de Windows copie le profil dans
-// C:\$WINDOWS.~BT\NewOS, leurres compris (audit recopié avec les droits), et SetupHost modifie ces copies. Reconnu à son
-// seul nom, un leurre copié faisait suspendre SetupHost : installation figée. Les chemins de secrets\leurres.json sont
-// tenus en mémoire (lus une fois, puis remplacés à chaque pose) : aucune lecture de fichier à chaque 4663.
+// Copies de leurres par l'installateur de Windows (R-11, VM du 2026-12-02) : la mise à niveau copie les profils dans
+// <lecteur système>\$WINDOWS.~BT\NewOS, leurres compris, avec leur SACL, et SetupHost modifie ces copies. Reconnu à son
+// seul nom, un leurre copié faisait suspendre SetupHost : installation figée. Seules les copies sous les racines de copie
+// de l'installateur sur le lecteur système ($WINDOWS.~BT, $WINDOWS.~WS) sont tolérées : une copie faite par un compte
+// standard ne recopie pas la SACL et ne produit donc aucun 4663, et ces racines ne sont pas inscriptibles par un compte
+// standard. Ailleurs, un fichier qui porte le nom d'un leurre reste traité comme le leurre (dossier renommé, déplacement
+// OneDrive, sauvegarde) : décision d'avant R-11. Windows.old n'est pas tolérée : un ancien profil y garde une ACL de
+// l'utilisateur.
 
-/// Emplacements des leurres posés (None : pas encore lus)
-static CHEMINS_LEURRES: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
-
-/// Liste des emplacements rafraîchie par `poser_leurres`, qui vient de la réécrire
-fn retenir_chemins(liste: &[Leurre]) {
-    let chemins: Vec<String> = liste.iter().map(|l| l.chemin.clone()).collect();
-    if !chemins.is_empty() {
-        oublier_signalement(CLE_CHEMINS_INCONNUS);
-    }
-    *CHEMINS_LEURRES.lock().unwrap_or_else(|e| e.into_inner()) = Some(chemins);
-}
-
-/// Emplacements des leurres : en mémoire, lus dans secrets\leurres.json une seule fois avant la première pose
-fn chemins_leurres() -> Vec<String> {
-    let mut c = CHEMINS_LEURRES.lock().unwrap_or_else(|e| e.into_inner());
-    c.get_or_insert_with(|| commun::lire::<Vec<Leurre>>(FICHIER_LEURRES).unwrap_or_default().into_iter().map(|l| l.chemin).collect()).clone()
-}
-
-const CLE_CHEMINS_INCONNUS: &str = "emplacements des leurres inconnus";
+/// Racines de copie de l'installateur de Windows, sous le lecteur système
+const RACINES_INSTALLATEUR: &[&str] = &[r"$windows.~bt", r"$windows.~ws"];
 
 /// Ce qu'un événement 4663 a touché (décision `leurre_touche_parmi`)
 #[derive(Debug, PartialEq, Eq)]
 pub enum LeurreTouche {
-    /// Le leurre lui-même : (PID, programme, fichier), réponse LEU-002
+    /// Un fichier qui porte le nom d'un leurre : (PID, programme, fichier), réponse LEU-002
     Vrai { pid: u32, programme: String, objet: String },
-    /// Un fichier qui porte le nom d'un leurre hors de son emplacement (copie de l'installateur de Windows, sauvegarde) :
-    /// ni suspension ni alerte, une ligne de journal
+    /// Copie d'un leurre par l'installateur de Windows sous $WINDOWS.~BT ou $WINDOWS.~WS du lecteur système : ni
+    /// suspension ni alerte, une ligne de journal
     Copie { programme: String, objet: String },
 }
 
-/// Événement 4663 sur un leurre ou sur une copie d'un leurre. Liste des emplacements vide ou illisible : reconnu à son
-/// nom seul (comportement d'avant R-11), journalisé une fois
+/// Événement 4663 sur un leurre, ou sur une copie d'un leurre faite par l'installateur de Windows
 pub fn leurre_touche(xml: &str) -> Option<LeurreTouche> {
-    let chemins = chemins_leurres();
-    let noms = if chemins.is_empty() { noms_leurres() } else { Vec::new() };
-    let t = leurre_touche_parmi(xml, &noms, &chemins);
-    if t.is_some() && chemins.is_empty() {
-        journal_une_fois(CLE_CHEMINS_INCONNUS.to_string(), "leurres : liste des emplacements vide ou illisible : leurre reconnu à son nom seul (LEU-002)");
-    }
-    t
+    leurre_touche_parmi(xml, &noms_leurres(), &crate::natif::lecteur_systeme())
 }
 
 /// Chemin comparable (pur) : préfixe « \\?\ » ou « \??\ » retiré, séparateurs « \ » uniques, casse ignorée
@@ -826,49 +804,49 @@ fn normaliser_chemin(chemin: &str) -> String {
     sortie.to_lowercase()
 }
 
-/// Élément en forme courte 8.3 (« JEAN-P~1 », « DOCUME~1.TXT ») : jamais « $WINDOWS.~BT »
-fn forme_courte(element: &str) -> bool {
-    let (base, ext) = element.split_once('.').unwrap_or((element, ""));
-    let Some((avant, numero)) = base.rsplit_once('~') else { return false };
-    !avant.is_empty() && base.len() <= 8 && !numero.is_empty() && numero.bytes().all(|b| b.is_ascii_digit()) && ext.len() <= 3 && !ext.contains('.')
-}
-
-/// Chemin normalisé qu'on sait comparer : lecteur à lettre (« x:\ ») et aucun élément en forme courte. Sinon (chemin de
-/// périphérique, réseau, forme courte), le nom seul décide, comme avant R-11
-fn chemin_comparable(normal: &str) -> bool {
-    let b = normal.as_bytes();
-    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' && !normal.split('\\').any(forme_courte)
-}
-
-/// Décision pure (testée, LEU-002, R-11) : un événement 4663 touche le leurre si son fichier (normalisé) est l'un des
-/// emplacements des leurres posés. Un fichier qui porte le nom d'un leurre (noms donnés ou noms des emplacements)
-/// ailleurs est une copie, sauf si la liste est vide ou si le chemin n'est pas comparable : alors reconnu comme leurre
-pub(crate) fn leurre_touche_parmi(xml: &str, noms: &[(String, String)], chemins: &[String]) -> Option<LeurreTouche> {
-    let d = crate::evenements::donnees(xml);
-    let objet = d.get("ObjectName")?;
-    let programme = d.get("ProcessName").cloned().unwrap_or_default();
-    let normal = normaliser_chemin(objet);
-    let nom_de = |c: &str| c.rsplit('\\').next().unwrap_or("").to_string();
-    let nom = nom_de(&normal);
-    let vrai = chemins.iter().any(|c| normaliser_chemin(c) == normal);
-    let porte_un_nom = noms.iter().any(|(_, n)| n.to_lowercase() == nom) || chemins.iter().any(|c| nom_de(&normaliser_chemin(c)) == nom);
-    if !vrai && !porte_un_nom {
+/// Racine de copie de l'installateur (« $windows.~bt » ou « $windows.~ws ») sous laquelle se trouve le chemin normalisé,
+/// sur le lecteur système (« c: ») ; jamais à travers « . » ou « .. ». Aucun test de forme courte sous ces racines : un
+/// profil « ab~1 » sous NewOS reste une copie (R11-D)
+fn racine_installateur(normal: &str, lecteur_systeme: &str) -> Option<&'static str> {
+    let mut elements = normal.split('\\');
+    if !elements.next()?.eq_ignore_ascii_case(lecteur_systeme.trim_end_matches('\\')) {
         return None;
     }
-    if !vrai && !chemins.is_empty() && chemin_comparable(&normal) {
+    let racine = elements.next()?;
+    let reste: Vec<&str> = elements.collect();
+    if reste.is_empty() || reste.iter().any(|e| *e == "." || *e == "..") {
+        return None;
+    }
+    RACINES_INSTALLATEUR.iter().find(|r| **r == racine).copied()
+}
+
+/// Décision pure (testée, LEU-002, R-11) : un événement 4663 sur un fichier qui porte l'un des noms de leurres donnés
+/// touche le leurre, sauf sous une racine de copie de l'installateur de Windows du lecteur système : alors une copie
+pub(crate) fn leurre_touche_parmi(xml: &str, noms: &[(String, String)], lecteur_systeme: &str) -> Option<LeurreTouche> {
+    let d = crate::evenements::donnees(xml);
+    let objet = d.get("ObjectName")?;
+    let normal = normaliser_chemin(objet);
+    let nom = normal.rsplit('\\').next().unwrap_or("");
+    if !noms.iter().any(|(_, n)| n.to_lowercase() == nom) {
+        return None;
+    }
+    let programme = d.get("ProcessName").cloned().unwrap_or_default();
+    if racine_installateur(&normal, lecteur_systeme).is_some() {
         return Some(LeurreTouche::Copie { programme, objet: objet.clone() });
     }
     let pid = u32::from_str_radix(d.get("ProcessId")?.trim_start_matches("0x"), 16).ok()?;
     Some(LeurreTouche::Vrai { pid, programme, objet: objet.clone() })
 }
 
-/// Ligne de journal d'une copie de leurre touchée (pure, testée) : le nom du leurre (secret) devient « <leurre> », tout
-/// dossier de compte (« \Users\<nom> », où qu'il soit : NewOS compris) « <compte> », le profil du programme masqué
+/// Ligne de journal d'une copie de leurre touchée (pure, testée) : seulement « <racine de l'installateur>\…\<leurre> »,
+/// sans nom de compte ni de dossier ni de leurre (secret) ; le profil du programme masqué
 pub(crate) fn texte_copie_leurre(programme: &str, objet: &str) -> String {
-    let o = objet.replace('/', "\\");
-    let dossier = o.rsplit_once('\\').map_or("", |(d, _)| d);
-    let dossier = Regex::new(r"(?i)\\users\\[^\\]+").map(|r| r.replace_all(dossier, r"\Users\<compte>").into_owned()).unwrap_or_default();
-    format!("leurres : copie d'un leurre hors de son emplacement ({dossier}\\<leurre>) touchée par {} : rien suspendu", commun::masquer_chemin(programme))
+    let normal = normaliser_chemin(objet);
+    let racine = match normal.split('\\').nth(1) {
+        Some(r) if RACINES_INSTALLATEUR.contains(&r) => r.to_uppercase(),
+        _ => String::from("?"),
+    };
+    format!("leurres : copie d'un leurre par l'installateur de Windows ({racine}\\…\\<leurre>) touchée par {} : rien suspendu", commun::masquer_chemin(programme))
 }
 
 /// Heure d'un événement du journal, en FILETIME, arrondie à la seconde suivante : un programme créé avant l'événement ne
