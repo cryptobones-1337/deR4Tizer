@@ -771,15 +771,18 @@ pub fn verifier_leurres(liste: &mut Vec<Leurre>) -> Vec<Alerte> {
 // lui-même appartient à SYSTEM, TrustedInstaller ou Administrateurs. Contre-audit de R-11 (S1, S2) : la racine d'un
 // lecteur système laisse un compte standard créer un dossier (droit « ajouter un sous-dossier ») et modifier ce qu'il crée ;
 // une racine absente peut donc être créée par lui, puis un lien dur vers un leurre ou un dossier déplacé dessous ferait
-// porter aux 4663 un chemin sous la racine. Une telle racine a pour propriétaire ce compte : elle ne compte pas.
-// Propriétaire illisible, racine absente, point d'analyse ou lecture hors délai : traité comme le leurre (sens prudent).
+// porter aux 4663 un chemin sous la racine. Une telle racine a pour propriétaire ce compte : elle ne compte pas. Contre-audit
+// de fba84b7 (S5) : la racine doit aussi être fermée en écriture (liste d'acceptation S228-01) ; une racine possédée par
+// SYSTEM qui hérite de C:\ « Utilisateurs authentifiés : modifier » laisserait créer un dossier dessous. Propriétaire hors
+// liste, droits ouverts ou illisibles, racine absente, point d'analyse ou lecture hors délai : traité comme le leurre (sens
+// prudent).
 // Ailleurs, un fichier qui porte le nom d'un leurre reste traité comme le leurre (dossier renommé, déplacement OneDrive,
 // sauvegarde) : décision d'avant R-11. Windows.old n'est pas tolérée : un ancien profil y garde une ACL de l'utilisateur.
 
 /// Racines de copie de l'installateur de Windows, sous le lecteur système
 const RACINES_INSTALLATEUR: &[&str] = &[r"$windows.~bt", r"$windows.~ws"];
 
-/// Durée pendant laquelle le propriétaire lu d'une racine de l'installateur est gardé
+/// Durée pendant laquelle un avis négatif sur une racine de l'installateur (refusée, illisible) est gardé
 const PROPRIETAIRE_RACINE_DUREE: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Ce qu'un événement 4663 a touché (décision `leurre_touche_parmi`)
@@ -794,35 +797,61 @@ pub enum LeurreTouche {
 
 /// Événement 4663 sur un leurre, ou sur une copie d'un leurre faite par l'installateur de Windows
 pub fn leurre_touche(xml: &str) -> Option<LeurreTouche> {
-    leurre_touche_parmi(xml, &noms_leurres(), &crate::natif::lecteur_systeme(), &mut proprietaire_racine_installateur)
+    leurre_touche_parmi(xml, &noms_leurres(), &crate::natif::lecteur_systeme(), &mut racine_installateur_admise)
 }
 
-/// Propriétaire (SID) du dossier racine de l'installateur donné (« C:\$windows.~bt »), lu sur un handle ouvert sans
-/// suivre de point d'analyse (ouvrir_droits : un lien est refusé, chemin final vérifié), à échéance comme les autres
-/// lectures de fichiers. Appelé seulement pour un nom de leurre sous une racine de l'installateur (rare). Une lecture
-/// aboutie (propriétaire ou illisible) est gardée PROPRIETAIRE_RACINE_DUREE, une entrée par racine ; hors délai : None,
-/// rien de gardé, la lecture en cours servira à l'appel suivant
-fn proprietaire_racine_installateur(racine: &str) -> Option<String> {
-    use std::time::Instant;
-    static GARDES: std::sync::OnceLock<std::sync::Mutex<HashMap<String, (Instant, Option<String>)>>> = std::sync::OnceLock::new();
-    let gardes = GARDES.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-    let cle = racine.to_lowercase();
-    if let Some((t, v)) = gardes.lock().unwrap_or_else(|e| e.into_inner()).get(&cle) {
-        if t.elapsed() < PROPRIETAIRE_RACINE_DUREE {
-            return v.clone();
+/// Avis sur le dossier racine de l'installateur donné (« C:\$windows.~bt ») : propriétaire et droits lus sur un même
+/// handle ouvert sans suivre de point d'analyse (ouvrir_droits : un lien est refusé, chemin final vérifié), à échéance
+/// comme les autres lectures de fichiers, puis décision pure `racine_admise`. Appelé seulement pour un nom de leurre sous
+/// une racine de l'installateur (rare). Seul un avis négatif est gardé (`avis_racine`)
+fn racine_installateur_admise(racine: &str) -> bool {
+    static GARDES: std::sync::OnceLock<std::sync::Mutex<HashMap<String, std::time::Instant>>> = std::sync::OnceLock::new();
+    let mut gardes = GARDES.get_or_init(|| std::sync::Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
+    avis_racine(&mut gardes, racine, std::time::Instant::now(), || {
+        let chemin = PathBuf::from(racine);
+        // « admise » ou « refusée » ; None : racine absente, lien, droits illisibles
+        let lu = crate::natif::lecture_fichier("droits racine installateur", racine, move || {
+            let f = crate::natif::ouvrir_droits(&chemin).ok()?;
+            let admise = racine_admise(crate::natif::lire_securite_handle(&f).as_ref());
+            Some(String::from(if admise { "admise" } else { "refusée" }))
+        });
+        match lu {
+            Ok(v) => Some(v.as_deref() == Some("admise")),
+            Err(_) => None,
         }
+    })
+}
+
+/// Avis gardé sur une racine (pur, testé ; contre-audit de fba84b7, S4). `lire` rend Some(admise) ou None hors délai. Un
+/// avis « admise » n'est jamais gardé : une racine supprimée puis recréée serait encore crue ; un avis négatif (refusée,
+/// illisible) est gardé PROPRIETAIRE_RACINE_DUREE, une entrée par racine ; hors délai : le leurre, rien de gardé
+pub(crate) fn avis_racine(gardes: &mut HashMap<String, std::time::Instant>, racine: &str, maintenant: std::time::Instant,
+    lire: impl FnOnce() -> Option<bool>) -> bool {
+    let cle = racine.to_lowercase();
+    if gardes.get(&cle).is_some_and(|t| maintenant.saturating_duration_since(*t) < PROPRIETAIRE_RACINE_DUREE) {
+        return false;
     }
-    let chemin = PathBuf::from(racine);
-    let lu = crate::natif::lecture_fichier("propriétaire racine installateur", racine, move || {
-        crate::natif::ouvrir_droits(&chemin).ok().and_then(|f| crate::natif::proprietaire_par_handle(&f))
-    }).ok()?;
-    let mut g = gardes.lock().unwrap_or_else(|e| e.into_inner());
-    // Clés tirées des seules racines de l'installateur du lecteur système : borne de sûreté
-    if g.len() >= 2 * RACINES_INSTALLATEUR.len() {
-        g.clear();
+    gardes.remove(&cle);
+    match lire() {
+        Some(true) => true,
+        Some(false) => {
+            // Clés tirées des seules racines de l'installateur du lecteur système : borne de sûreté
+            if gardes.len() >= 2 * RACINES_INSTALLATEUR.len() {
+                gardes.clear();
+            }
+            gardes.insert(cle, maintenant);
+            false
+        }
+        None => false,
     }
-    g.insert(cle, (Instant::now(), lu.clone()));
-    lu
+}
+
+/// Décision pure (testée ; contre-audit de fba84b7, S5) : racine de l'installateur admise si son propriétaire est admis
+/// (`proprietaire_racine_admis`) ET si elle est fermée en écriture : aucun compte hors de la liste d'acceptation (SYSTEM,
+/// Administrateurs, TrustedInstaller, comptes de service ; S228-01) ne peut y écrire, aucune entrée non reconnue. Droits
+/// illisibles (None) : non
+pub(crate) fn racine_admise(securite: Option<&crate::natif::Securite>) -> bool {
+    securite.is_some_and(|s| proprietaire_racine_admis(Some(&s.proprietaire)) && !crate::politique::ouvert_en_ecriture(Some(s)))
 }
 
 /// Décision pure (testée) : propriétaire admis pour une racine de l'installateur : SYSTEM, Administrateurs ou
@@ -862,10 +891,10 @@ fn racine_installateur(normal: &str, lecteur_systeme: &str) -> Option<&'static s
 
 /// Décision pure (testée, LEU-002, R-11) : un événement 4663 sur un fichier qui porte l'un des noms de leurres donnés
 /// touche le leurre, sauf sous une racine de copie de l'installateur de Windows du lecteur système dont le propriétaire
-/// est admis (`proprietaire_racine_admis`) : alors une copie. `proprietaire` lit le propriétaire du dossier racine
-/// (« <lecteur>\$windows.~bt ») ; il n'est appelé que dans cette branche
+/// est admis et qui est fermée en écriture (`racine_admise`) : alors une copie. `racine_admise_lue` rend l'avis sur le
+/// dossier racine (« <lecteur>\$windows.~bt ») ; il n'est appelé que dans cette branche
 pub(crate) fn leurre_touche_parmi(xml: &str, noms: &[(String, String)], lecteur_systeme: &str,
-    proprietaire: &mut dyn FnMut(&str) -> Option<String>) -> Option<LeurreTouche> {
+    racine_admise_lue: &mut dyn FnMut(&str) -> bool) -> Option<LeurreTouche> {
     let d = crate::evenements::donnees(xml);
     let objet = d.get("ObjectName")?;
     let normal = normaliser_chemin(objet);
@@ -876,7 +905,7 @@ pub(crate) fn leurre_touche_parmi(xml: &str, noms: &[(String, String)], lecteur_
     let programme = d.get("ProcessName").cloned().unwrap_or_default();
     if let Some(racine) = racine_installateur(&normal, lecteur_systeme) {
         let dossier = format!("{}\\{racine}", lecteur_systeme.trim_end_matches('\\'));
-        if proprietaire_racine_admis(proprietaire(&dossier).as_deref()) {
+        if racine_admise_lue(&dossier) {
             return Some(LeurreTouche::Copie { programme, objet: objet.clone() });
         }
     }
