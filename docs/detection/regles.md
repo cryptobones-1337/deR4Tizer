@@ -1320,7 +1320,7 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   at least, so a short lock by an antivirus or an indexer is not reported) SAN-013 "history of alerts" is raised at the Critical level (maintainer decision of 2026-12-02, like SAN-014 for `lecteurs.json`) once per episode
   (ended by the first successful write), then once per 24 h at most, numbered, and its text goes to the Windows event log
   (Application). Tests `r4_alertes_non_ecrites_comptees`, `r4_alertes_non_ecrites_publiees`, `r4_san013_alertes_non_ecrites`,
-  `r4_alertes_non_ecrites_cablage`; trial in a VM still to be done. The rule of `config.json` applies to any file read by
+  `r4_alertes_non_ecrites_cablage`; VM trial passed (file held by a reader account, 2026-12-02). The rule of `config.json` applies to any file read by
   `commun::lire` (blocks, "known" databases, firewall history, network state…): present but not loaded, it
   is no longer rewritten as long as a read has not loaded it or seen it absent. Tests: `lot_a_lecture_absent_distinct_de_illisible`,
   `lot_a_fichier_non_charge_jamais_reecrit`, `lot_a_configuration_non_chargee_et_san014`. Trial in a VM still to be done.
