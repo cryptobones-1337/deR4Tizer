@@ -352,10 +352,11 @@ pub fn surveiller(file: Arc<Mutex<Vec<Alerte>>>) {
         if let Some(touche) = crate::hygiene::leurre_touche(&xml) {
             let (pid, programme, objet) = match touche {
                 crate::hygiene::LeurreTouche::Vrai { pid, programme, objet } => (pid, programme, objet),
-                // Copie portant le nom d'un leurre hors de son emplacement (mise à niveau de Windows, sauvegarde : R-11) :
-                // ni suspension ni alerte, une ligne de journal par chemin et par 24 h
+                // Copie d'un leurre par l'installateur de Windows, sous une racine possédée par SYSTEM, TrustedInstaller ou
+                // Administrateurs (R-11) : ni suspension ni alerte, une ligne de journal par racine et par programme toutes
+                // les 24 h (contre-audit de R-11, S3)
                 crate::hygiene::LeurreTouche::Copie { programme, objet } => {
-                    if premiere_en_24h(&mut vues, format!("copie de leurre|{}", objet.to_lowercase()), Instant::now()) {
+                    if premiere_en_24h(&mut vues, crate::hygiene::cle_copie_leurre(&programme, &objet), Instant::now()) {
                         commun::journal(&crate::hygiene::texte_copie_leurre(&programme, &objet));
                     }
                     return;

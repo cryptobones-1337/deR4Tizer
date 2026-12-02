@@ -955,14 +955,24 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
 - **Recognition**: a file that bears the name of a decoy (file name, case ignored) is treated as the decoy, wherever it
   is, with one exception (finding R-11, VM, 2026-12-02): copies of the Windows installer under `$WINDOWS.~BT\` or
   `$WINDOWS.~WS\` of the system drive (path normalised: prefix `\\?\` or `\??\` removed, case ignored, doubled separators
-  merged; never through `.` or `..`). Up to v4.4, during a Windows feature update (`setup.exe /auto upgrade`), the installer
+  merged; never through `.` or `..`), and only when that root folder itself (`C:\$WINDOWS.~BT` or `C:\$WINDOWS.~WS`) is
+  owned by SYSTEM (`S-1-5-18`), TrustedInstaller (`S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464`) or
+  Administrators (`S-1-5-32-544`). Up to v4.4, during a Windows feature update (`setup.exe /auto upgrade`), the installer
   copies the profiles into `C:\$WINDOWS.~BT\NewOS`, decoys included with their audit, and `SetupHost.exe` writes to these
   copies: it was suspended (19 threads) and the update stayed frozen at 85 % until a manual resumption (signed v4.4 and a
   4.5 build in a VM; the same update without deR4Tizer finished in 34 min). Such a copy is neither suspended nor alerted:
-  one line in `journal.txt` per path and per 24 h ("copie d'un leurre par l'installateur de Windows ($WINDOWS.~BT\…\<leurre>)
-  touchée par … : rien suspendu", without account, folder or decoy name). Why these roots only: a copy made by a standard
-  account does not carry the audit (SACL) over and produces no 4663, and these roots cannot be written by a standard
-  account. A backup or tool copy elsewhere, a renamed folder or `Windows.old` (an old profile may keep an ACL of the user)
+  one line in `journal.txt` per root and per program and per 24 h, whatever the path, so a loop of renames under the root
+  cannot rotate the log ("copie d'un leurre par l'installateur de Windows ($WINDOWS.~BT\…\<leurre>) touchée par … : rien
+  suspendu", without account, folder or decoy name). Why the owner of the root: a plain copy made by a standard account
+  does not carry the audit (SACL) over and produces no 4663, but a hard link to a decoy or a folder moved under the root
+  keeps it; and the root of the system drive lets a standard account create a folder and modify what it creates, so when
+  `$WINDOWS.~BT` or `$WINDOWS.~WS` does not exist, a standard account can create it. Such a root is owned by that account
+  and does not count. The owner is read only for a file with a decoy's name under one of these roots, on a handle opened
+  without following a reparse point, within the time limit of the other file reads, and kept 5 minutes per root. Owner
+  unreadable, root missing, root that is a reparse point, or reading out of time: treated as the decoy (suspension,
+  cautious direction; a reading out of time during a real feature update would suspend `SetupHost.exe` again). Not
+  checked by the service: the permissions (DACL) of a root owned by SYSTEM or Administrators; whether the root left by
+  Windows Setup is closed to standard accounts is to be verified in a VM. A backup or tool copy elsewhere, a renamed folder or `Windows.old` (an old profile may keep an ACL of the user)
   stay treated as the decoy, as before.
 - **If it is missing**: object audit disabled: the rule stays silent.
 - **Level**: Critical; Info if the program is a known and signed software (backup, synchronisation, antivirus), with the exact name, installed in a folder normally closed to standard accounts: Program Files outside WindowsApps, directly in System32 or SysWOW64, Defender platform. In the profile or Temp, it is never known: software installed without administrator rights or from the Store is suspended (maintainer's decision, 2026-11-02). Since 2026-11-21 (maintainer's decision, S110-14, S114-01, S114-02): the program and each of its folders under the root must also be closed to writing: only SYSTEM, Administrators, TrustedInstaller or a service account may write there or own them (rights read; any other account, unrecognised entry or unreadable rights = open; audit of #228, S228-01), and the program must run as SYSTEM or with the Administrators group active; otherwise it is not known and it is suspended. **Consequence:** a synchronisation client that runs under the user's account (OneDrive, Dropbox, Box) and touches a decoy is suspended; likewise a software whose folder is owned by the account that installed it ("owner = creator" policy, software copied without an installer) is never known (audit of #229, S229-01, cautious direction). **Limit:** a hollowed process launched from an authorised binary, as SYSTEM or an administrator, keeps this status (S114-02),
@@ -974,8 +984,12 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   took place; same name in a backup folder, a renamed folder, `Windows.old`, or under `$WINDOWS.~BT` of another drive than
   the system drive: the decoy), `leu_002_negatif` (other file; known software: Info, not suspended),
   `leu_002_copie_par_l_installateur` (`$WINDOWS.~BT\NewOS` and `$WINDOWS.~WS` of the system drive, case, `\\?\`, profile
-  in 8.3 short form: a copy, log line without account, folder or decoy name), `leu_002_cablage_copie_de_l_installateur`
-  (wiring of the 4663 thread), `vol_vues_bornees` (table of the once-per-24-h lines bounded); pure decisions
+  in 8.3 short form: a copy, log line without account, folder or decoy name),
+  `leu_002_copie_seulement_sous_une_racine_du_systeme` (root owned by SYSTEM, Administrators or TrustedInstaller: a copy;
+  owned by a user, Users, Authenticated Users, Everyone, another service, or owner unreadable: the decoy; owner read only
+  for a decoy name under a root, and for the root folder itself), `leu_002_copie_dedupliquee_par_racine_et_programme`
+  (one log line per root and per program), `leu_002_cablage_copie_de_l_installateur` (wiring of the 4663 thread, owner
+  read in the root branch before any copy, through `ouvrir_droits`, `proprietaire_par_handle` and the time-limited read), `vol_vues_bornees` (table of the once-per-24-h lines bounded); pure decisions
   `hygiene::leurre_touche_parmi` and `vol_donnees::alerte_leurre_touche` (names of the decoys and system drive passed as
   parameters, without reading the names file); existing: `b1_leurre_touche_par_rundll32_suspendu`
   (suspension decision). Not exercised in the VM scenarios; Kali campaign (`campagne-kali-sixieme-lot.md`,
