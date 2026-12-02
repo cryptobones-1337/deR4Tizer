@@ -6,7 +6,7 @@
   change: the folder hold at uninstall does not stop a permission change through an older handle (R-2), a folder
   created between the two renames of a set-aside (R-3), PRC-002 cut by four line breaks (R-7), a second alert for a
   process start seen late by Sysmon (R-8), a signal lost when a listed process ID is taken over (R-9), INT-003 at
-  every start outside the system drive (R-10).
+  every start outside the system drive (R-10). (#359)
 - Uninstall: when the cancelling of the security baseline fails, or leaves in place the `audit.csv` that deR4Tizer
   wrote, a report in `C:\Windows\Temp` and an event in the Application log say it, with the fact that the rollback backup is deleted
   afterwards (unless `GARDER_DONNEES=1`). Up to v4.4 `msiexec` ended in success and nothing was said. The settings are
