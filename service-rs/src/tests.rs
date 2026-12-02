@@ -4871,6 +4871,29 @@ fn donnees_r1_table_de_reprise_selon_la_preuve() {
     }
 }
 
+/// R-1, prérelecture : copie annoncée d'avance (service « en marche » avant la prise) aussi pour un dossier présent que la
+/// preuve lisible ne reconnaît pas ; jamais pour la racine reconnue ni sans dossier ; identité illisible : annoncée (sans risque)
+#[test]
+fn donnees_r1_reprise_prevue_dossier_non_reconnu() {
+    use crate::protection::{reprise_possible, IdentiteRacine, Preuve};
+    let a = IdentiteRacine { volume: 1, id: [1; 16] };
+    let b = IdentiteRacine { volume: 1, id: [2; 16] };
+    let vide = Preuve::default();
+    let connue = Preuve { enregistree: true, identite: Some(a), ..Preuve::default() };
+    let illisible = Preuve { enregistree: true, ..Preuve::default() };
+    assert!(reprise_possible(&vide, true, Some(a)) && reprise_possible(&vide, true, None), "preuve absente");
+    assert!(reprise_possible(&connue, true, Some(b)), "R-1 : autre identifiant");
+    assert!(reprise_possible(&connue, true, None), "identité du dossier illisible");
+    assert!(!reprise_possible(&connue, true, Some(a)), "racine reconnue : démarrage ordinaire");
+    assert!(!reprise_possible(&illisible, true, Some(b)), "valeur illisible : jamais de reprise");
+    for p in [&vide, &connue] {
+        assert!(!reprise_possible(p, false, None), "aucun dossier");
+    }
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let f = &p[p.find("pub fn reprise_a_prevoir(").unwrap()..];
+    assert!(f[..f.find("\n}\n").unwrap()].contains("reprise_possible("), "câblage");
+}
+
 /// Dossier d'une version précédente : seul absent vaut absent ; illisible, trop grand ou mal formé : Err ; refusé : pas de
 /// confiance
 #[test]
