@@ -1342,7 +1342,7 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   uninstalled, before the update (the trace is lost); return to v4.4 (the mark is lost); `audit.csv` of a third party
   completed by deR4Tizer, or ours changed since. Tests: `dl_3_sous_categories_coupees_signalees_jamais_remises`; for the
   reset (R-5): `r5_defauts_de_windows_seulement_les_six_lues_a_zero`, `r5_defauts_de_windows_refus`,
-  `r5_liste_renvoyee_identique_sinon_refus`, `r5_canal_sous_operations_de_baseline` (not tried in a VM).
+  `r5_liste_renvoyee_identique_sinon_refus`, `r5_canal_sous_operations_de_baseline`; VM trial passed (4.3 then upgrade, restart, 2026-12-02).
 
 ## REP: response (phase 6)
 
