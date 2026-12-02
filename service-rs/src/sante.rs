@@ -374,7 +374,7 @@ impl Sante {
                  coupait les sous-catégories absentes du fichier, a pu les couper : {}. Les valeurs d'avant ne sont pas connues : deR4Tizer ne les remet pas de lui-même. \
                  Tant que cet audit.csv est en place, chaque mise à jour des stratégies les remet à 0 : pour le retirer, annulez ou appliquez une règle \
                  d'audit de la page Baseline. Puis, au besoin, rétablissez-les en administrateur : « Remettre les valeurs par défaut de Windows… » de la page \
-                 Baseline, ou auditpol", coupees.len(), coupees.join(", "))))
+                 Baseline (interface par défaut ; l'interface classique, --classique, n'a pas ce bouton), ou auditpol /set",coupees.len(), coupees.join(", "))))
     }
 }
 

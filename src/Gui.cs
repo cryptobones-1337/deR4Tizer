@@ -500,6 +500,11 @@ namespace DeR4Tizer
             using (var fenetre = FenetreConfirmation(TitreConfirmation(c, L.En), DecrireDefauts(r.Liste, L.En), L.En))
                 if (fenetre.ShowDialog() != DialogResult.Yes) return 1;
             var r2 = Envoyer(c);
+            if (r2 == null)
+            {
+                Afficher(new Reponse { Ok = false, Message = L.En ? "No answer from the service." : "Aucune réponse du service." });
+                return 1;
+            }
             Afficher(r2);
             return r2.Ok ? 0 : 1;
         }

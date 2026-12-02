@@ -2702,6 +2702,42 @@ fn r5_liste_renvoyee_identique_sinon_refus() {
 }
 
 #[test]
+fn r5_relue_juste_avant_la_pose() {
+    // R5-S1 (audit de R-5) : changée entre la liste recalculée et la pose (tiers, autre outil), la valeur est laissée
+    use crate::baseline::laissee_si_changee;
+    assert_eq!(laissee_si_changee("Logoff", Some(0)), None);
+    assert_eq!(laissee_si_changee("Logoff", Some(2)).as_deref(), Some("Logoff : laissée : valeur changée entre-temps (2)"));
+    assert_eq!(laissee_si_changee("Logoff", None).as_deref(), Some("Logoff : laissée : valeur changée entre-temps (illisible)"));
+    // Câblage : relue pour chaque sous-catégorie, avant poser_audit, et rien n'est posé si elle est laissée
+    let b = include_str!("baseline.rs");
+    let d = b.find("pub fn remettre_defauts(").unwrap();
+    let corps = &b[d..d + b[d..].find("\n}").unwrap()];
+    let relue = corps.find("let juste_avant = gpo::audit_effectif(d.guid);").expect("relue");
+    let decision = corps.find("if let Some(laissee) = laissee_si_changee(d.nom, juste_avant) {").expect("décision");
+    let pose = corps.find("poser_audit(").unwrap();
+    assert!(relue < decision && decision < pose);
+    assert!(corps[decision..pose].contains("continue;"), "laissée : pas de pose");
+}
+
+#[test]
+fn r5_reponse_d_apercu_serialisee() {
+    // C4 : Liste en PascalCase, champs de DefautAudit côté C# ; absente de toute autre réponse
+    use crate::commun::Reponse;
+    assert_eq!(serde_json::to_string(&Reponse::ok("x")).unwrap(), r#"{"Ok":true,"Message":"x"}"#);
+    assert_eq!(serde_json::to_string(&Reponse::erreur("y")).unwrap(), r#"{"Ok":false,"Message":"y"}"#);
+    let d = crate::baseline::DefautAudit { nom: "Logoff", guid: "{0CCE9216-69AE-11D9-BED3-505054503030}", lue: 0, posee: 1 };
+    let j = serde_json::to_string(&Reponse { liste: vec![d], ..Reponse::ok("a") }).unwrap();
+    assert_eq!(j, r#"{"Ok":true,"Message":"a","Liste":[{"Nom":"Logoff","Guid":"{0CCE9216-69AE-11D9-BED3-505054503030}","Lue":0,"Posee":1}]}"#);
+    let cs = include_str!("../../src/Commun.cs");
+    let i = cs.find("public class DefautAudit").expect("DefautAudit en C#");
+    let classe = &cs[i..i + cs[i..].find("\n    }").unwrap()];
+    for champ in ["public string Nom { get; set; }", "public string Guid { get; set; }", "public int Lue { get; set; }", "public int Posee { get; set; }"] {
+        assert!(classe.contains(champ), "{champ}");
+    }
+    assert!(cs.contains("public List<DefautAudit> Liste { get; set; }"));
+}
+
+#[test]
 fn r5_canal_sous_operations_de_baseline() {
     use crate::validation::{valider, Client};
     // Sous-opérations de l'action « baseline » existante : aucune action nouvelle
