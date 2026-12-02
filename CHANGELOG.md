@@ -33,10 +33,11 @@
   `SetupHost.exe` writes to the copy of the profiles that the installer makes in `C:\$WINDOWS.~BT\NewOS`, decoys included,
   and was suspended until resumed by hand (VM, signed v4.4 and a 4.5 build; 34 min without deR4Tizer). A file with a
   decoy's name under `$WINDOWS.~BT` or `$WINDOWS.~WS` of the system drive (copies of the Windows installer) is neither
-  suspended nor alerted, but only if that root folder itself is owned by SYSTEM, TrustedInstaller or Administrators: a
-  standard account may create a folder at the root of the system drive, so a root it created (owned by that account) does
-  not count, and an owner that is unreadable or read too late, a missing root or a root that is a link mean the decoy, as
-  before. One log line per root and per program and per 24 h, without account or folder name. Anywhere else, a file with a decoy's name is still treated as the decoy, as before (backup or tool copy,
+  suspended nor alerted, but only if that root folder itself is owned by SYSTEM, TrustedInstaller or Administrators AND
+  closed to writing (only SYSTEM, Administrators, TrustedInstaller or a service account may write to it): a standard
+  account may create a folder at the root of the system drive, so a root it created (owned by that account) or a root it
+  can write to does not count, and permissions that are unreadable or read too late, a missing root or a root that is a
+  link mean the decoy, as before. One log line per root and per program and per 24 h, without account or folder name. Anywhere else, a file with a decoy's name is still treated as the decoy, as before (backup or tool copy,
   renamed folder, `Windows.old`). The table that keeps these log lines and the VOL-001 alerts once per 24 h is now
   bounded. Unit tests only; VM trial to come.
 - Known limits: six low findings of the review of the 4.5 (2026-12-02) are written in the README, without a code
