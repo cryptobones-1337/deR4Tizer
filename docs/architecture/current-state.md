@@ -54,7 +54,8 @@ Owner Administrators, inheritance cut; SYSTEM and Administrators with full contr
 read access. Created by the service; proof of creation (volume and FILE_ID) in `HKLM\SOFTWARE\deR4Tizer`, values `Racine`
 and, during a replacement, `RacineEnPreparation` (copy in progress) then `RacineEnAttente` (ready); `RacineEcartee` names a folder
 set aside with a baseline backup that was not copied, until an administrator removes it; `DesinstallationRefusee` marks a baseline revert refused by the uninstall in progress (`protection.rs`, `prendre_racine_avec`). A folder that is
-not the one recorded, or whose rights changed, is renamed `deR4Tizer.ecarte-*` next to it. Main content:
+not the one recorded, or whose rights changed, is renamed `deR4Tizer.ecarte-*` next to it; its files are copied into the new folder only
+if its rights were as expected and a previous run had taken it over (version without the proof, or folder restored or moved: R-1). Main content:
 
 | Item | Role |
 |---|---|

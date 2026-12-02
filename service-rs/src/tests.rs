@@ -4796,8 +4796,8 @@ fn donnees_preuve_lecture_stricte_et_droits_de_la_cle() {
     assert!(cle_conforme(&Securite { ace_inconnue: true, ..s(SID_SYSTEME, vec![]) }).is_err());
 }
 
-/// Décision sur la racine : gardée seulement reconnue par la preuve ET conforme ; reprise seulement sans racine enregistrée,
-/// droits conformes et dossier d'une version précédente ; dossier en attente jamais périmé
+/// Décision sur la racine : gardée seulement reconnue par la preuve ET conforme ; reprise seulement aux droits conformes, dossier
+/// déjà pris en charge, et sans racine enregistrée ou non reconnu par elle (R-1) ; dossier en attente jamais périmé
 #[test]
 fn donnees_decision_de_prise_de_la_racine() {
     use crate::protection::{Attente, EtatRacine, IdentiteRacine, Preuve, Prise};
@@ -4813,8 +4813,10 @@ fn donnees_decision_de_prise_de_la_racine() {
     let en_preparation = Preuve { preparation: Some(("deR4Tizer.neuf-x".into(), b)), ..Preuve::default() };
     let neuf = |reprise: bool, attente: bool| Prise::Remplacer { reprise, attente };
     assert_eq!(juger(&d(true, a), &connue, false, false, None, false), Prise::Garder);
-    for (etat, quoi) in [(d(true, b), "autre dossier"), (d(false, a), "droits changés"), (d(true, autre_volume), "autre volume")] {
-        assert_eq!(juger(&etat, &connue, false, false, None, true), neuf(false, false), "{quoi} : écarté, rien de repris");
+    assert_eq!(juger(&d(false, a), &connue, false, false, None, true), neuf(false, false), "droits changés : écarté, rien de repris");
+    // R-1 (restauration, déplacement : autre identifiant) : changé de « rien de repris » à « fichiers repris », droits conformes
+    for (etat, quoi) in [(d(true, b), "autre dossier"), (d(true, autre_volume), "autre volume")] {
+        assert_eq!(juger(&etat, &connue, false, false, None, true), neuf(true, false), "{quoi} : écarté, fichiers repris");
     }
     // Version d'avant la preuve : les deux conditions
     assert_eq!(juger(&d(true, a), &vide, false, false, None, true), neuf(true, false));
@@ -4835,6 +4837,38 @@ fn donnees_decision_de_prise_de_la_racine() {
     assert_eq!(juger(&d(false, a), &en_attente, true, false, Some(true), false), neuf(false, false), "la reprise n'est plus permise");
     assert_eq!(juger(&d(true, a), &en_attente, true, true, None, true), neuf(true, false), "autre processus : l'ancien dossier a pu changer, copie refaite");
     assert_eq!(juger(&d(false, a), &en_attente, true, true, None, true), neuf(false, false), "autre processus, racine présente : refusée");
+}
+
+/// R-1 : dossier aux droits conformes que la preuve ne reconnaît plus (restauration par fichiers, déplacement : autre
+/// identifiant) : repris s'il a déjà été pris en charge, comme celui d'une version d'avant la preuve. Table complète :
+/// preuve absente, présente et reconnue, présente et non reconnue × conforme × ancienne version
+#[test]
+fn donnees_r1_table_de_reprise_selon_la_preuve() {
+    use crate::protection::{EtatRacine, IdentiteRacine, Preuve, Prise};
+    use crate::protection::decider_prise as juger;
+    let a = IdentiteRacine { volume: 1, id: [1; 16] };
+    let b = IdentiteRacine { volume: 1, id: [2; 16] };
+    let d = |conforme: bool, identite: IdentiteRacine| EtatRacine::Dossier { conforme, identite, proprietaire_ok: true };
+    let vide = Preuve::default();
+    let connue = Preuve { enregistree: true, identite: Some(a), ..Preuve::default() };
+    let sans_reprise = Prise::Remplacer { reprise: false, attente: false };
+    for conforme in [true, false] {
+        for ancienne in [true, false] {
+            let neuf = Prise::Remplacer { reprise: conforme && ancienne, attente: false };
+            assert_eq!(juger(&d(conforme, a), &vide, false, false, None, ancienne), neuf, "preuve absente, {conforme} {ancienne}");
+            assert_eq!(juger(&d(conforme, b), &connue, false, false, None, ancienne), neuf, "preuve non reconnue, {conforme} {ancienne}");
+            let reconnue = if conforme { Prise::Garder } else { sans_reprise.clone() };
+            assert_eq!(juger(&d(conforme, a), &connue, false, false, None, ancienne), reconnue, "preuve reconnue, {conforme} {ancienne}");
+        }
+    }
+    // Témoin : conforme, non reconnu, jamais pris en charge (sans marqueur ni etat.json) : écarté, rien de repris
+    assert_eq!(juger(&d(true, b), &connue, false, false, None, false), sans_reprise);
+    // Valeur de la preuve illisible : ne désigne aucun dossier, jamais de reprise (échec fermé, inchangé)
+    let illisible = Preuve { enregistree: true, ..Preuve::default() };
+    assert_eq!(juger(&d(true, b), &illisible, false, false, None, true), sans_reprise);
+    for etat in [EtatRacine::Absente, EtatRacine::Autre, EtatRacine::Lien] {
+        assert_eq!(juger(&etat, &connue, false, false, None, true), sans_reprise);
+    }
 }
 
 /// Dossier d'une version précédente : seul absent vaut absent ; illisible, trop grand ou mal formé : Err ; refusé : pas de
@@ -5114,17 +5148,68 @@ fn donnees_racine_preexistante_jamais_adoptee() {
         // WRITE_DAC et READ_CONTROL : ouvert avant la prise, comme par un autre programme
         let tenu = crate::natif::ouvrir_sans_lien(&e.racine, 0x0006_0080, 0x7, true).unwrap();
         let avant = crate::protection::identite_racine(&tenu);
-        // Racine enregistrée : même un dossier d'une « version précédente » n'est pas repris
+        // Racine enregistrée qui ne le reconnaît pas, dossier déjà pris en charge et conforme : repris par copie (R-1), jamais adopté
         let (r, messages) = e.prendre(enregistree, &|| {});
         let id = r.expect("prise");
         assert_ne!(Some(id), avant, "l'objet du handle n'est pas la racine");
         assert_eq!(e.identite(), Some(id));
         assert_eq!(crate::protection::identite_racine(&tenu), avant);
-        assert!(!e.racine.join("etat.json").exists(), "rien de repris");
+        assert_eq!(e.racine.join("etat.json").exists(), enregistree, "repris par copie seulement avec R-1");
         let ecartes = e.voisins("deR4Tizer.ecarte-");
         assert_eq!(ecartes.len(), 1);
         assert!(ecartes[0].join("etat.json").exists(), "jamais supprimé");
-        assert!(messages.iter().any(|m| m.contains("écarté vers")), "{messages:?}");
+        assert!(messages.iter().any(|m| m.contains(if enregistree { "gardé dans" } else { "écarté vers" })), "{messages:?}");
+        let _ = std::fs::remove_dir_all(&e.base);
+    }
+}
+
+/// R-1 : dossier restauré par fichiers (droits exacts, autre identifiant) : écarté, ses fichiers repris par copie, sauvegarde
+/// de la baseline comprise (pas d'indicateur RacineEcartee) ; gardé ensuite. Témoins : sans marqueur de prise en charge, ou
+/// aux droits hérités (dossier créé sans les droits du service, comme par un compte standard) : écarté, rien de repris
+#[test]
+fn donnees_r1_dossier_restaure_repris_par_ses_droits() {
+    use crate::protection::{deja_prise_en_charge, IdentiteRacine, Preuve, MARQUEUR};
+    const F: &str = "baseline-sauvegarde.json";
+    let autre = IdentiteRacine { volume: 1, id: [1; 16] };
+    let lire = |p: &std::path::Path| crate::commun::lire_controle_avec(p, true, false, false, 1 << 20, &|_| true);
+    let version = |r: &std::path::Path| deja_prise_en_charge(r, &lire);
+    let preparer = |nom: &str, protege: bool, marqueur: bool| {
+        let e = EssaiPrise::nouveau(nom);
+        if protege { e.ancienne() } else { std::fs::create_dir(&e.racine).unwrap() }
+        if marqueur {
+            std::fs::write(e.racine.join(MARQUEUR), b"{\"Faite\":true}").unwrap();
+        }
+        std::fs::write(e.racine.join("config.json"), b"{\"a\":1}").unwrap();
+        std::fs::write(e.racine.join(F), b"{}").unwrap();
+        *e.preuve.preuve.borrow_mut() = Preuve { enregistree: true, identite: Some(autre), ..Preuve::default() };
+        e
+    };
+    let e = preparer("r1-restaure", true, true);
+    let avant = e.identite();
+    let (r, messages) = e.prendre_avec(&version, &|| {});
+    let id = r.expect("prise");
+    assert_ne!(Some(id), avant, "jamais adopté : dossier neuf");
+    assert_eq!(e.identite(), Some(id));
+    assert_eq!(std::fs::read(e.racine.join("config.json")).unwrap(), b"{\"a\":1}", "{messages:?}");
+    assert!(e.racine.join(F).exists() && e.racine.join(MARQUEUR).exists());
+    assert_eq!(*e.preuve.preuve.borrow(), Preuve { enregistree: true, identite: Some(id), ..Preuve::default() }, "sauvegarde reprise : aucun indicateur");
+    let ecartes = e.voisins("deR4Tizer.ecarte-");
+    assert_eq!(ecartes.len(), 1);
+    assert!(ecartes[0].join("config.json").exists() && ecartes[0].join(F).exists(), "ancien dossier gardé intact");
+    assert!(messages.iter().any(|m| m.contains("reconnu par ses droits mais pas par son identifiant") && m.contains("gardé dans")), "{messages:?}");
+    assert!(e.dits.borrow().iter().any(|m| m.starts_with("reprise par copie") && m.contains("identifiant") && m.contains("début")), "{:?}", e.dits.borrow());
+    let (r, messages) = e.prendre_avec(&version, &|| {});
+    assert_eq!(r, Ok(id), "gardé ensuite");
+    assert!(messages.is_empty(), "{messages:?}");
+    let _ = std::fs::remove_dir_all(&e.base);
+    for (nom, protege, marqueur) in [("r1-sans-marqueur", true, false), ("r1-droits-herites", false, true)] {
+        let e = preparer(nom, protege, marqueur);
+        let (r, messages) = e.prendre_avec(&version, &|| {});
+        assert!(r.is_ok(), "{nom} : {r:?}");
+        assert!(!e.racine.join("config.json").exists() && !e.racine.join(F).exists(), "{nom} : rien de repris");
+        assert!(e.preuve.preuve.borrow().ecartee.is_some(), "{nom} : sauvegarde non reprise, indicateur posé");
+        assert!(messages.iter().any(|m| m.contains("rien n'en est repris")), "{nom} : {messages:?}");
+        assert_eq!(e.voisins("deR4Tizer.ecarte-").len(), 1);
         let _ = std::fs::remove_dir_all(&e.base);
     }
 }
@@ -6172,7 +6257,8 @@ fn donnees_reprise_cablage() {
     let a = corps("pub fn prendre_racine_avec(");
     // « { recopier( » : `octets_a_recopier(racine` contient aussi « recopier(racine » et vient avant
     let copie = a.find("{ recopier(racine").unwrap();
-    assert!(a.find("(o.dire)(\"reprise").unwrap() < copie, "dite avant la copie");
+    // R-1 : message formé selon l'origine (version précédente, ou dossier restauré ou déplacé)
+    assert!(a.find("(o.dire)(&format!(\"reprise").unwrap() < copie, "dite avant la copie");
     assert!(a.find("espace_suffisant(").unwrap() < copie, "place vérifiée avant la copie");
     assert!(corps("fn imposer(").contains("creer_dossiers(racine.join(\"maj\"))"));
     assert!(include_str!("main.rs").contains("protection::delai_avant_essai(essais)"));

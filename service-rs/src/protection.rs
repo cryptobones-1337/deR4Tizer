@@ -11,6 +11,8 @@
 //! neuf est créé protégé sous un autre nom, l'ancien est renommé deR4Tizer.ecarte-… et le neuf mis à sa place, sans jamais
 //! remplacer ce qui se trouverait là (prendre_racine_avec). Dossier d'une version sans cette preuve, aux droits conformes
 //! tels qu'elle les a laissés (le paquet MSI n'en pose plus) : ses fichiers sont repris par copie, un par un (recopier).
+//! De même pour un dossier aux droits conformes que la preuve ne reconnaît plus (restauré par fichiers, déplacé : autre
+//! identifiant ; relecture de la 4.5, R-1), s'il avait déjà été pris en charge.
 //! Rien n'est décidé sur une lecture manquée (droits, identité, marqueur illisibles) : nouvel essai.
 //! Puis les droits sont posés et relus sur le handle de la racine (audit du 2026-11-23, C-1) ; tant que tout cela n'a pas
 //! abouti (lien ou fichier tenu ouvert par un autre compte), rien n'est écrit dessous, l'échec est dit au journal
@@ -959,9 +961,12 @@ pub enum Prise {
     Remplacer { reprise: bool, attente: bool },
 }
 
-/// Décision pure. Gardée : seulement un dossier aux droits conformes ET reconnu par la preuve. Reprise : seulement sans
-/// aucune racine enregistrée (version d'avant la preuve), droits conformes lus avant toute pose, et dossier déjà pris en
-/// charge par une version précédente (`ancienne_version`). Dossier en attente (`attente_valide` : identité et droits
+/// Décision pure. Gardée : seulement un dossier aux droits conformes ET reconnu par la preuve. Reprise : seulement avec des
+/// droits conformes lus avant toute pose, un dossier déjà pris en charge (`ancienne_version`), et sans aucune racine
+/// enregistrée (version d'avant la preuve) ou une racine enregistrée lisible qui n'est pas ce dossier (restauration par
+/// fichiers, déplacement : autre identifiant, R-1). Une valeur enregistrée illisible ne désigne rien : jamais de reprise.
+/// Propriétaire SYSTEM ou Administrateurs exigé par « conforme » : un compte standard ne peut pas le donner à un dossier
+/// qu'il crée, un dossier précréé par lui reste écarté sans reprise. Dossier en attente (`attente_valide` : identité et droits
 /// vérifiés) : mis en place s'il vient de ce processus et de la même décision (`decision_prete` : avec reprise ou non), ou
 /// si la racine est absente et que l'ancienne a été écartée par le service (`ancien_ecarte` : arrêt entre les deux
 /// renommages) ; sinon refait, l'ancien dossier ayant pu changer depuis (retour à la version précédente)
@@ -975,7 +980,8 @@ pub fn decider_prise(etat: &EtatRacine, preuve: &Preuve, attente_valide: bool, a
         }
         _ => false,
     };
-    let reprise = conforme && !preuve.enregistree && ancienne_version;
+    // Ici, un dossier conforme n'est pas reconnu : une identité enregistrée lisible en désigne donc un autre (R-1)
+    let reprise = conforme && ancienne_version && (!preuve.enregistree || preuve.identite.is_some());
     let attente = attente_valide && (decision_prete == Some(reprise) || (*etat == EtatRacine::Absente && ancien_ecarte));
     Prise::Remplacer { reprise: reprise && !attente, attente }
 }
@@ -1473,7 +1479,7 @@ pub fn prendre_racine_avec(racine: &Path, o: &OutilsPrise, messages: &mut Vec<St
     }
     let prete = o.prete.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|p| attente.as_ref().is_some_and(|a| a.id == p.id));
     let ancienne = match &etat {
-        EtatRacine::Dossier { conforme: true, identite, .. } if !preuve.enregistree && !racine_reconnue(&preuve, Some(*identite)) => (o.ancienne_version)(racine)?,
+        EtatRacine::Dossier { conforme: true, identite, .. } if (!preuve.enregistree || preuve.identite.is_some()) && !racine_reconnue(&preuve, Some(*identite)) => (o.ancienne_version)(racine)?,
         _ => false,
     };
     // Ancien dossier à écarter : son nom d'écart et son identité sont notés avant
@@ -1512,7 +1518,7 @@ pub fn prendre_racine_avec(racine: &Path, o: &OutilsPrise, messages: &mut Vec<St
                 retirer_neuf(&racine.with_file_name(&a.nom), a.id, o);
             }
             if reprise {
-                (o.dire)("reprise par copie du dossier de données d'une version précédente : début ; la surveillance démarre à la fin");
+                (o.dire)(&format!("reprise par copie du {} : début ; la surveillance démarre à la fin", origine_reprise(preuve.enregistree)));
                 let total = octets_a_recopier(racine, racine, 0);
                 let libre = racine.parent().and_then(|p| (o.libre)(p));
                 if !libre.is_some_and(|l| espace_suffisant(total, l)) {
@@ -1558,7 +1564,7 @@ pub fn prendre_racine_avec(racine: &Path, o: &OutilsPrise, messages: &mut Vec<St
                     return Err(e);
                 }
             };
-            let a_dire = reprise.then(|| texte_reprise(&bilan));
+            let a_dire = reprise.then(|| texte_reprise(&bilan, preuve.enregistree));
             *o.prete.lock().unwrap_or_else(|e| e.into_inner()) = Some(Prete { id, reprise, a_dire: a_dire.clone(), droits: bilan.droits.clone(), perdue });
             (attendue, a_dire, bilan.droits)
         }
@@ -1604,13 +1610,26 @@ pub fn prendre_racine_avec(racine: &Path, o: &OutilsPrise, messages: &mut Vec<St
     Ok(attendue.id)
 }
 
-fn texte_reprise(b: &BilanReprise) -> String {
+/// Ce qui est repris : dossier d'une version d'avant la preuve, ou dossier que la preuve ne reconnaît plus (R-1)
+fn origine_reprise(enregistree: bool) -> &'static str {
+    if enregistree {
+        "dossier reconnu par ses droits mais pas par son identifiant (restauration, déplacement, mise à niveau de Windows ?)"
+    } else {
+        "dossier de données d'une version précédente"
+    }
+}
+
+fn texte_reprise(b: &BilanReprise, enregistree: bool) -> String {
     let laisses = if b.laisses.is_empty() {
         "aucun élément laissé".to_string()
     } else {
         format!("{} élément(s) non repris : {}", b.laisses.len(), b.laisses.iter().take(20).cloned().collect::<Vec<_>>().join(", "))
     };
-    format!("{} fichier(s) d'une version précédente recopié(s), {laisses}", b.fichiers)
+    if enregistree {
+        format!("{} : fichiers repris, {} fichier(s) recopié(s), {laisses}", origine_reprise(true), b.fichiers)
+    } else {
+        format!("{} fichier(s) d'une version précédente recopié(s), {laisses}", b.fichiers)
+    }
 }
 
 /// Racine prise par ce processus (None : pas encore, ou hors service)
