@@ -2612,7 +2612,7 @@ fn dns_001_negatif() {
 }
 
 // ------------------------------------------------------------ LEU et VOL : leurres et vol de données (PR 3.9)
-// hygiene::verifier_leurres sur de vrais fichiers temporaires ; décisions pures hygiene::pid_touchant_leurre_parmi,
+// hygiene::verifier_leurres sur de vrais fichiers temporaires ; décisions pures hygiene::leurre_touche_parmi,
 // vol_donnees::alerte_leurre_touche, vol_donnees::analyser et vol_donnees::premiere_en_24h sur des événements 4663
 // synthétiques (aucun fichier du dossier de données lu ni écrit).
 
@@ -2659,11 +2659,30 @@ fn noms_de_test() -> Vec<(String, String)> {
     vec![("Documents".into(), "0 Factures 1234.docx".into()), ("Pictures".into(), "0 IMG_5678.jpg".into())]
 }
 
+/// Chemins des leurres posés (secrets\leurres.json), tels que poser_leurres les enregistre
+fn chemins_de_test() -> Vec<String> {
+    vec![r"C:\Users\essai\Documents\0 Factures 1234.docx".into(), r"C:\Users\essai\Pictures\0 IMG_5678.jpg".into()]
+}
+
+fn touche_leurre(objet: &str, chemins: &[String]) -> Option<crate::hygiene::LeurreTouche> {
+    let xml = evenement_defender(4663, &[("ObjectName", objet), ("ProcessId", "0x1a2b"), ("ProcessName", r"C:\$WINDOWS.~BT\Sources\SetupHost.exe")]);
+    crate::hygiene::leurre_touche_parmi(&xml, &noms_de_test(), chemins)
+}
+
+fn est_vrai_leurre(t: Option<crate::hygiene::LeurreTouche>) -> bool {
+    matches!(t, Some(crate::hygiene::LeurreTouche::Vrai { .. }))
+}
+
+fn est_copie(t: Option<crate::hygiene::LeurreTouche>) -> bool {
+    matches!(t, Some(crate::hygiene::LeurreTouche::Copie { .. }))
+}
+
 #[test]
 fn leu_002_positif() {
     let xml = evenement_defender(4663, &[("ObjectName", r"C:\Users\essai\Documents\0 Factures 1234.docx"), ("ProcessId", "0x1a2b"),
                                         ("ProcessName", r"C:\Users\essai\AppData\Local\Temp\chiffreur.exe")]);
-    let (pid, programme, objet) = crate::hygiene::pid_touchant_leurre_parmi(&xml, &noms_de_test()).expect("leurre touché");
+    let Some(crate::hygiene::LeurreTouche::Vrai { pid, programme, objet }) = crate::hygiene::leurre_touche_parmi(&xml, &noms_de_test(), &chemins_de_test())
+    else { panic!("leurre touché") };
     assert_eq!(pid, 0x1a2b);
     // Programme inconnu : Critique, suspendu si la réponse automatique l'a fait
     let a = crate::vol_donnees::alerte_leurre_touche(pid, &programme, &objet, false, true);
@@ -2671,19 +2690,84 @@ fn leu_002_positif() {
     assert!(a.raisons.contains("RANÇONGICIEL PROBABLE") && a.raisons.contains("SUSPENDU"), "{}", a.raisons);
     let a = crate::vol_donnees::alerte_leurre_touche(pid, &programme, &objet, false, false);
     assert!(!a.raisons.contains("SUSPENDU"), "pas de suspension annoncée sans suspension : {}", a.raisons);
-    // La casse du nom ne compte pas
-    let xml = evenement_defender(4663, &[("ObjectName", r"C:\Users\essai\Pictures\0 img_5678.JPG"), ("ProcessId", "0x10")]);
-    assert!(crate::hygiene::pid_touchant_leurre_parmi(&xml, &noms_de_test()).is_some());
+    // R-11 : reconnu à son chemin complet, sans tenir compte de la casse, du préfixe \\?\ ni des séparateurs
+    assert!(est_vrai_leurre(touche_leurre(r"C:\Users\essai\Pictures\0 img_5678.JPG", &chemins_de_test())));
+    assert!(est_vrai_leurre(touche_leurre(r"c:\USERS\Essai\documents\0 FACTURES 1234.docx", &chemins_de_test())));
+    assert!(est_vrai_leurre(touche_leurre(r"\\?\C:\Users\essai\Documents\0 Factures 1234.docx", &chemins_de_test())));
+    assert!(est_vrai_leurre(touche_leurre(r"\??\C:\Users\essai\Documents\0 Factures 1234.docx", &chemins_de_test())));
+    assert!(est_vrai_leurre(touche_leurre("C:/Users/essai/Documents/0 Factures 1234.docx", &chemins_de_test())));
+    assert!(est_vrai_leurre(touche_leurre(r"C:\Users\essai\\Documents\0 Factures 1234.docx", &chemins_de_test())));
+    // Chemin enregistré avec le préfixe \\?\ : reconnu aussi
+    assert!(est_vrai_leurre(touche_leurre(r"C:\Users\essai\Pictures\0 IMG_5678.jpg", &[r"\\?\C:\Users\essai\Pictures\0 IMG_5678.jpg".to_string()])));
 }
 
 #[test]
 fn leu_002_negatif() {
     // Autre fichier ; logiciel connu et signé (sauvegarde, synchronisation, antivirus) : Info, jamais suspendu
-    let xml = evenement_defender(4663, &[("ObjectName", r"C:\Users\essai\Documents\Rapport.docx"), ("ProcessId", "0x1a2b")]);
-    assert!(crate::hygiene::pid_touchant_leurre_parmi(&xml, &noms_de_test()).is_none());
+    assert!(touche_leurre(r"C:\Users\essai\Documents\Rapport.docx", &chemins_de_test()).is_none());
+    assert!(touche_leurre(r"C:\Users\essai\Documents\Rapport.docx", &[]).is_none());
     let a = crate::vol_donnees::alerte_leurre_touche(0x1a2b, r"C:\Program Files\Sauvegarde\agent.exe", r"C:\Users\essai\Documents\0 Factures 1234.docx", true, false);
     assert_eq!((a.regle.as_str(), a.niveau.as_str()), ("LEU-002", "Info"));
     assert!(a.raisons.contains("non suspendu"));
+}
+
+#[test]
+fn leu_002_copie_hors_emplacement() {
+    // R-11 (VM, 2026-12-02) : la mise à niveau de Windows copie le profil dans $WINDOWS.~BT\NewOS, leurres compris, et
+    // SetupHost modifie ces copies. Une copie portant le nom d'un leurre n'est pas le leurre : jamais de suspension
+    let Some(crate::hygiene::LeurreTouche::Copie { programme, objet }) =
+        touche_leurre(r"C:\$WINDOWS.~BT\NewOS\Users\essai\Documents\0 Factures 1234.docx", &chemins_de_test())
+    else { panic!("copie reconnue comme copie") };
+    assert_eq!(programme, r"C:\$WINDOWS.~BT\Sources\SetupHost.exe");
+    assert!(objet.ends_with("0 Factures 1234.docx"));
+    // Même nom dans un autre dossier (sauvegarde, outil de copie) ; casse différente du nom
+    assert!(est_copie(touche_leurre(r"D:\Sauvegarde\0 Factures 1234.docx", &chemins_de_test())));
+    assert!(est_copie(touche_leurre(r"C:\Users\essai\Desktop\0 img_5678.JPG", &chemins_de_test())));
+    // Ligne de journal : ni nom de leurre (secret), ni nom de compte ; le programme et « rien suspendu »
+    let t = crate::hygiene::texte_copie_leurre(&programme, &objet);
+    assert!(t.contains("SetupHost.exe") && t.contains("rien suspendu") && t.contains("hors de son emplacement"), "{t}");
+    assert!(!t.contains("Factures") && !t.contains("essai") && t.contains("<leurre>"), "{t}");
+    let t = crate::hygiene::texte_copie_leurre(r"C:\Users\essai\Downloads\copieur.exe", r"C:\Users\essai\OneDrive\0 Factures 1234.docx");
+    assert!(!t.contains("Factures") && !t.contains("essai"), "{t}");
+}
+
+#[test]
+fn leu_002_liste_vide_ou_forme_incertaine() {
+    // Liste des emplacements vide ou illisible : retour à la comparaison par nom (comportement d'avant R-11), copie comprise
+    assert!(est_vrai_leurre(touche_leurre(r"C:\$WINDOWS.~BT\NewOS\Users\essai\Documents\0 Factures 1234.docx", &[])));
+    assert!(est_vrai_leurre(touche_leurre(r"C:\Users\essai\Pictures\0 img_5678.JPG", &[])));
+    // Nom d'un leurre sur un chemin qu'on ne sait pas comparer (élément en forme courte 8.3, chemin de périphérique ou
+    // réseau) : prudence, reconnu comme avant
+    assert!(est_vrai_leurre(touche_leurre(r"C:\Users\ESSAI~1\Documents\0 Factures 1234.docx", &chemins_de_test())));
+    assert!(est_vrai_leurre(touche_leurre(r"C:\Users\essai\DOCUME~1.TXT\0 Factures 1234.docx", &chemins_de_test())));
+    assert!(est_vrai_leurre(touche_leurre(r"\Device\HarddiskVolume3\Users\essai\Documents\0 Factures 1234.docx", &chemins_de_test())));
+    assert!(est_vrai_leurre(touche_leurre(r"\\serveur\partage\0 Factures 1234.docx", &chemins_de_test())));
+    assert!(est_vrai_leurre(touche_leurre(r"\\?\UNC\serveur\partage\0 Factures 1234.docx", &chemins_de_test())));
+    // « $WINDOWS.~BT » n'est pas une forme courte : la copie reste une copie
+    assert!(est_copie(touche_leurre(r"C:\$WINDOWS.~BT\NewOS\Users\essai\Documents\0 Factures 1234.docx", &chemins_de_test())));
+}
+
+#[test]
+fn leu_002_cablage_par_emplacement() {
+    // Le fil des 4663 passe par la liste des emplacements tenue en mémoire (pas de lecture de fichier à chaque événement),
+    // rafraîchie par poser_leurres ; une copie est journalisée une fois par chemin et par 24 h, puis rien d'autre
+    let v = include_str!("vol_donnees.rs");
+    let f = &v[v.find("abonner_avec_priorite(\"Security\", \"*[System[EventID=4663]]\"").expect("abonnement 4663")..];
+    let copie = f.find("LeurreTouche::Copie").expect("branche copie");
+    let suspension = f.find("suspendre_leurre(").expect("suspension");
+    assert!(f.contains("crate::hygiene::leurre_touche(&xml)") && !v.contains("pid_touchant_leurre"), "4663 par leurre_touche");
+    assert!(copie < suspension, "copie traitée avant la suspension");
+    let branche = &f[copie..suspension];
+    assert!(branche.contains("premiere_en_24h(&mut vues") && branche.contains("texte_copie_leurre") && branche.contains("return"), "{branche}");
+    assert!(!branche.contains("file.lock()") && !branche.contains("siem::"), "copie : ni alerte ni SIEM");
+    let h = include_str!("hygiene.rs");
+    let pose = &h[h.find("pub fn poser_leurres()").unwrap()..];
+    let pose = &pose[..pose.find("pub fn verifier_leurres").unwrap()];
+    assert!(pose.contains("retenir_chemins(&liste)"), "liste rafraîchie par poser_leurres");
+    let lt = &h[h.find("pub fn leurre_touche(").expect("leurre_touche")..];
+    let lt = &lt[..lt.find("\n}").unwrap()];
+    assert!(lt.contains("chemins_leurres()") && !lt.contains("commun::lire"), "{lt}");
+    assert!(lt.contains("journal_une_fois"), "liste vide : retour au nom journalisé");
 }
 
 /// Cible surveillée par son nom (pas par sa place dans la table)
