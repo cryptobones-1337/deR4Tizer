@@ -24,7 +24,8 @@ remain are listed below.
 2. **Suspension of the program that touches an anti-ransomware decoy.** Critical Windows processes
    (`reponse::protege`) are never suspended; known and signed backup, synchronization or antivirus software, with the exact name,
    installed outside the user's profile (folder rights not checked), triggers an alert without suspension. The program stays suspended until
-   a human decision.
+   a human decision. The decoy is recognised by its full path (R-11): a file with the same name elsewhere (copy made by a
+   Windows feature update, backup) never triggers a suspension, only a log line.
 
 Everything else, IPS included, is at level 2 at most.
 

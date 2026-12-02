@@ -349,7 +349,18 @@ pub fn surveiller(file: Arc<Mutex<Vec<Alerte>>>) {
     // fils lourds du service. Gain à mesurer en VM (délai entre le 4663 et la suspension sous charge)
     evenements::abonner_avec_priorite("Security", "*[System[EventID=4663]]", crate::collectes::Collecte::JournalSecurite, Some(crate::natif::Priorite::Haute), move |xml| {
         // Fichier leurre modifié ou supprimé : rançongiciel probable, on suspend aussitôt le programme
-        if let Some((pid, programme, objet)) = crate::hygiene::pid_touchant_leurre(&xml) {
+        if let Some(touche) = crate::hygiene::leurre_touche(&xml) {
+            let (pid, programme, objet) = match touche {
+                crate::hygiene::LeurreTouche::Vrai { pid, programme, objet } => (pid, programme, objet),
+                // Copie portant le nom d'un leurre hors de son emplacement (mise à niveau de Windows, sauvegarde : R-11) :
+                // ni suspension ni alerte, une ligne de journal par chemin et par 24 h
+                crate::hygiene::LeurreTouche::Copie { programme, objet } => {
+                    if premiere_en_24h(&mut vues, format!("copie de leurre|{}", objet.to_lowercase()), Instant::now()) {
+                        commun::journal(&crate::hygiene::texte_copie_leurre(&programme, &objet));
+                    }
+                    return;
+                }
+            };
             let connu = leurre_autorise(pid, &programme);
             // Sauvegarde, synchronisation, antivirus, indexation : noté sans rien suspendre. Sinon, rundll32,
             // regsvr32, mshta, powershell… sont des binaires Windows par lesquels passent beaucoup de rançongiciels :
