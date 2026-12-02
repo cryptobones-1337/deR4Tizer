@@ -2758,8 +2758,8 @@ fn leu_002_copie_par_l_installateur() {
     // Ligne de journal (R11-C) : la racine seulement, ni nom de compte ni de dossier ni de leurre
     let t = crate::hygiene::texte_copie_leurre(&programme, &objet);
     assert!(t.contains("SetupHost.exe") && t.contains("rien suspendu") && t.contains(r"$WINDOWS.~BT\…\<leurre>"), "{t}");
-    for secret in ["Factures", "essai", "NewOS", "Documents"] {
-        assert!(!t.contains(secret), "{secret} : {t}");
+    for mot in ["Factures", "essai", "NewOS", "Documents"] {
+        assert!(!t.contains(mot), "mot interdit dans la ligne : {mot}");
     }
     let t = crate::hygiene::texte_copie_leurre(r"C:\Users\essai\Downloads\copieur.exe", r"C:\$WINDOWS.~WS\Sources\Users\essai\0 Factures 1234.docx");
     assert!(!t.contains("Factures") && !t.contains("essai") && t.contains(r"$WINDOWS.~WS\…\<leurre>"), "{t}");
