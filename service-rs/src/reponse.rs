@@ -282,9 +282,7 @@ const CLE_QUARANTAINE: &[u8] = b"deR4Tizer : contenu mis en quarantaine, encodag
 pub fn nonce_de(fichier: &str) -> [u8; 16] {
     use sha2::{Digest, Sha256};
     let h = Sha256::digest(fichier.as_bytes());
-    let mut n = [0u8; 16];
-    n.copy_from_slice(&h[..16]);
-    n
+    std::array::from_fn(|i| h[i])
 }
 
 /// Encode ou décode (même opération) `octets`, situés à `position` dans le contenu d'origine
