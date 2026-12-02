@@ -6,8 +6,8 @@
   expected, and that a previous run had taken over, is no longer set aside with nothing copied: its files are copied
   into the new folder with the checks of the upgrade from 4.4, the old folder is kept as `deR4Tizer.ecarte-*`, and the
   baseline backup comes with them, so `RacineEcartee` no longer blocks the baseline in that case (finding R-1 of the
-  review of the 4.5, seen in a VM). A folder created beforehand by a standard account, or with other permissions, is
-  still set aside with nothing copied. Unit tests (decision table and real folders); not yet tried in a VM.
+  review of the 4.5, seen in a VM). A folder created by a standard account is set aside with nothing copied as long as
+  its permissions stay its own (a restore tool that rewrites them makes it conforming; limits in the README). Unit tests (decision table and real folders); not yet tried in a VM.
 - Known limits: six low findings of the review of the 4.5 (2026-12-02) are written in the README, without a code
   change: the folder hold at uninstall does not stop a permission change through an older handle (R-2), a folder
   created between the two renames of a set-aside (R-3), PRC-002 cut by four line breaks (R-7), a second alert for a

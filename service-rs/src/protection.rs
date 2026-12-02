@@ -966,7 +966,8 @@ pub enum Prise {
 /// enregistrée (version d'avant la preuve) ou une racine enregistrée lisible qui n'est pas ce dossier (restauration par
 /// fichiers, déplacement : autre identifiant, R-1). Une valeur enregistrée illisible ne désigne rien : jamais de reprise.
 /// Propriétaire SYSTEM ou Administrateurs exigé par « conforme » : un compte standard ne peut pas le donner à un dossier
-/// qu'il crée, un dossier précréé par lui reste écarté sans reprise. Dossier en attente (`attente_valide` : identité et droits
+/// qu'il crée, un dossier précréé par lui reste écarté sans reprise tant que ses droits restent les siens (un outil de
+/// restauration qui les réécrit le rend conforme : le contenu n'est pas jugé, S-R1-1). Dossier en attente (`attente_valide` : identité et droits
 /// vérifiés) : mis en place s'il vient de ce processus et de la même décision (`decision_prete` : avec reprise ou non), ou
 /// si la racine est absente et que l'ancienne a été écartée par le service (`ancien_ecarte` : arrêt entre les deux
 /// renommages) ; sinon refait, l'ancien dossier ayant pu changer depuis (retour à la version précédente)
@@ -1670,9 +1671,19 @@ pub fn delai_essai(essais: u32) -> Duration {
     Duration::from_secs(if essais < 30 { 2 } else { 60 })
 }
 
-/// Reprise par copie possible à ce démarrage (dossier présent, aucune racine enregistrée) : elle peut durer
+/// Décision pure : reprise par copie possible à ce démarrage ? Dossier présent, et aucune racine enregistrée ou une identité
+/// enregistrée lisible qui n'est pas la sienne (R-1, même condition que decider_prise ; ses droits ne sont pas lus ici :
+/// s'annoncer en marche plus tôt est sans risque). Identité du dossier illisible : annoncée
+pub fn reprise_possible(preuve: &Preuve, present: bool, identite: Option<IdentiteRacine>) -> bool {
+    present && (!preuve.enregistree || (preuve.identite.is_some() && !racine_reconnue(preuve, identite)))
+}
+
+/// Reprise par copie possible à ce démarrage (reprise_possible) : elle peut durer. Identité lue par un handle qui ne suit
+/// pas de lien et ne pose rien
 pub fn reprise_a_prevoir() -> bool {
-    crate::natif::est_systeme() && fs::symlink_metadata(commun::dossier()).is_ok() && CleMachine.lire().is_ok_and(|p| !p.enregistree)
+    crate::natif::est_systeme() && fs::symlink_metadata(commun::dossier()).is_ok() && CleMachine.lire().is_ok_and(|p| {
+        reprise_possible(&p, true, crate::natif::ouvrir_droits(commun::dossier()).ok().and_then(|f| identite_racine(&f)))
+    })
 }
 
 /// Taille lue au plus de etat.json et du marqueur d'une version précédente
