@@ -936,7 +936,9 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   stops synchronisation until it is resumed. None of this has been tried in a VM yet (it needs a Microsoft account).
 - **If it is missing**: decoys not placed: the rule stays silent.
 - **Level**: Critical.
-- **Expected false positives**: cleanup or synchronisation tool that rewrites a whole folder.
+- **Expected false positives**: cleanup or synchronisation tool that rewrites a whole folder. A copy of a decoy elsewhere
+  (Windows feature update, backup) is not followed: only the paths written in `secrets\leurres.json` are, the same list
+  by which LEU-002 recognises a decoy (R-11).
   False positives measured in a VM (`mesure` scenario, 22 min of synthetic activity): none; the measurement underestimates them:
   the decoys are placed (the check of 3a requires the `Leurres` collection "Active"), but no
   program of the synthetic activity touches them.
@@ -951,16 +953,32 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
 - **Rationale**: same reason as LEU-001, at the moment of access; may suspend the program (automatic response
   to ransomware, level 3).
 - **Telemetry**: Security log 4663 and audit (SACL) set on the decoys.
+- **Recognition** (finding R-11, VM, 2026-12-02): a decoy is recognised by its **full path**, compared with the paths of
+  `secrets\leurres.json` written by the placing of the decoys (the list LEU-001 checks; prefix `\\?\` or `\??\` removed,
+  case ignored, doubled separators merged), kept in memory and replaced at each placing (no file read at each 4663).
+  Up to v4.4 the file name alone decided: during a Windows feature update (`setup.exe /auto upgrade`), the installer copies
+  the profiles into `C:\$WINDOWS.~BT\NewOS`, decoys included with their audit, and `SetupHost.exe` writes to these copies:
+  it was suspended (19 threads) and the update stayed frozen at 85 % until a manual resumption (signed v4.4 and a 4.5
+  build in a VM; the same update without deR4Tizer finished in 34 min). A file that bears the name of a decoy elsewhere
+  (installer copy, backup, copy tool) is neither suspended nor alerted: one line in `journal.txt` per path and per 24 h
+  ("copie d'un leurre hors de son emplacement touchée par … : rien suspendu", decoy name and account names masked).
+  Cautious fallbacks, name alone as before: list of paths empty or unreadable (logged once), path that cannot be compared
+  (device or network path, an element in 8.3 short form). **Limit:** a program that renames a folder holding a decoy, then
+  writes to the decoy under its new path, is not suspended by LEU-002 (LEU-001 reports the decoy missing at its next
+  check).
 - **If it is missing**: object audit disabled: the rule stays silent.
 - **Level**: Critical; Info if the program is a known and signed software (backup, synchronisation, antivirus), with the exact name, installed in a folder normally closed to standard accounts: Program Files outside WindowsApps, directly in System32 or SysWOW64, Defender platform. In the profile or Temp, it is never known: software installed without administrator rights or from the Store is suspended (maintainer's decision, 2026-11-02). Since 2026-11-21 (maintainer's decision, S110-14, S114-01, S114-02): the program and each of its folders under the root must also be closed to writing: only SYSTEM, Administrators, TrustedInstaller or a service account may write there or own them (rights read; any other account, unrecognised entry or unreadable rights = open; audit of #228, S228-01), and the program must run as SYSTEM or with the Administrators group active; otherwise it is not known and it is suspended. **Consequence:** a synchronisation client that runs under the user's account (OneDrive, Dropbox, Box) and touches a decoy is suspended; likewise a software whose folder is owned by the account that installed it ("owner = creator" policy, software copied without an installer) is never known (audit of #229, S229-01, cautious direction). **Limit:** a hollowed process launched from an authorised binary, as SYSTEM or an administrator, keeps this status (S114-02),
   and is not suspended.
 - **Expected false positives**: backup or indexing software not yet recognised.
   False positives measured in a VM (`mesure` scenario, 22 min of synthetic activity): none; the measurement underestimates them:
   no program of the activity touches a decoy.
-- **Tests**: `leu_002_positif` (event 4663 on a decoy, name case ignored: Critical, suspension
-  announced only if it took place), `leu_002_negatif` (other file; known software: Info, not suspended);
-  pure decisions `hygiene::pid_touchant_leurre_parmi` and `vol_donnees::alerte_leurre_touche` (PR 3.9: names of the
-  decoys passed as a parameter, without reading or creating the names file); existing: `b1_leurre_touche_par_rundll32_suspendu`
+- **Tests**: `leu_002_positif` (event 4663 on a decoy, case, `\\?\` and separators of the path ignored: Critical,
+  suspension announced only if it took place), `leu_002_negatif` (other file; known software: Info, not suspended),
+  `leu_002_copie_hors_emplacement` (same name in `$WINDOWS.~BT\NewOS` or another folder: a copy, log line without the
+  decoy name), `leu_002_liste_vide_ou_forme_incertaine` (empty list, 8.3 short form, device or network path: name alone),
+  `leu_002_cablage_par_emplacement` (wiring of the 4663 thread and refresh by the placing); pure decisions
+  `hygiene::leurre_touche_parmi` and `vol_donnees::alerte_leurre_touche` (names and paths of the decoys passed as
+  parameters, without reading the secrets files); existing: `b1_leurre_touche_par_rundll32_suspendu`
   (suspension decision). Not exercised in the VM scenarios; Kali campaign (`campagne-kali-sixieme-lot.md`,
   2026-11-16): TP in configuration A, prevented by Defender in configuration C; not consolidated.
 
