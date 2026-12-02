@@ -113,6 +113,9 @@ pub struct Etat {
     /// États effectifs de l'export syslog et de l'API d'export (T-18)
     pub syslog: EtatSortie,
     pub api: EtatSortie,
+    /// Alertes gardées seulement en mémoire, pas encore dans alertes.json (R-4) : l'interface le dit au-dessus de la liste
+    /// des alertes et dans la page Santé
+    pub alertes_non_ecrites: EtatAlertesNonEcrites,
 }
 
 /// États effectifs des réponses automatiques (T-18, décisions pures de `politique.rs`), en codes stables traduits par
@@ -925,6 +928,58 @@ pub fn ecrire_alertes_de(f: &Path, alertes: &mut Vec<Alerte>, lire: &mut dyn FnM
         alertes.drain(..surplus);
     }
     permise && ecrire_suivi("alertes.json", f, alertes).is_ok()
+}
+
+/// Alertes gardées seulement en mémoire parce qu'alertes.json n'a pas été remplacé (R-4) : nombre depuis le premier essai
+/// non abouti de la série, et heure de ce premier essai (secondes UNIX). Un essai non abouti est un échec d'écriture
+/// (fichier tenu ouvert sans partage de suppression, disque plein…) ou une écriture retenue par une mise de côté en attente
+/// (S72-02) : dans les deux cas le fichier ne contient pas ces alertes. Remis à zéro à la première écriture réussie
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct AlertesNonEcrites {
+    pub nombre: u64,
+    pub depuis: Option<i64>,
+}
+
+/// Décision pure (R-4, testée) : essai d'écriture d'alertes.json abouti (`ecrite`) ou non, `ajoutees` alertes ajoutées en
+/// mémoire depuis l'essai précédent, `en_memoire` alertes en mémoire après la borne de 1000, à l'heure `t`
+pub fn suivre_alertes_non_ecrites(s: &mut AlertesNonEcrites, ecrite: bool, ajoutees: u64, en_memoire: usize, t: i64) {
+    if ecrite {
+        *s = AlertesNonEcrites::default();
+        return;
+    }
+    s.depuis = Some(s.depuis.unwrap_or(t));
+    s.nombre = s.nombre.saturating_add(ajoutees).min(en_memoire as u64);
+}
+
+static ALERTES_NON_ECRITES: Mutex<AlertesNonEcrites> = Mutex::new(AlertesNonEcrites { nombre: 0, depuis: None });
+
+/// Issue d'un essai d'écriture d'alertes.json (moniteur, sous son verrou), lue par le fil « sante » (SAN-013) et etat.json
+pub fn noter_ecriture_alertes(ecrite: bool, ajoutees: u64, en_memoire: usize) {
+    let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    suivre_alertes_non_ecrites(&mut ALERTES_NON_ECRITES.lock().unwrap_or_else(|e| e.into_inner()), ecrite, ajoutees, en_memoire, t);
+}
+
+pub fn alertes_non_ecrites() -> AlertesNonEcrites {
+    *ALERTES_NON_ECRITES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Partie `AlertesNonEcrites` d'etat.json (R-4) : nombre, et heure locale du premier essai non abouti ; vide s'il n'y a pas
+/// d'alerte gardée seulement en mémoire. Lue par l'interface (liste des alertes, page Santé)
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct EtatAlertesNonEcrites {
+    pub nombre: u64,
+    pub depuis: String,
+}
+
+pub fn publier_alertes_non_ecrites(s: AlertesNonEcrites) -> EtatAlertesNonEcrites {
+    match s.depuis {
+        Some(d) if s.nombre > 0 => EtatAlertesNonEcrites {
+            nombre: s.nombre,
+            depuis: heure_filetime((d.max(0) as u64).saturating_mul(10_000_000).saturating_add(116_444_736_000_000_000)),
+        },
+        _ => EtatAlertesNonEcrites::default(),
+    }
 }
 
 /// Fichiers d'historique des alertes mis de côté depuis le démarrage (noms seulement), dits à l'utilisateur par le fil

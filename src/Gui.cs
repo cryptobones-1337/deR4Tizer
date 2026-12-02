@@ -2147,6 +2147,7 @@ namespace DeR4Tizer
         public string AucuneAlerte() { return VueEnsembleFluent.Lignes(Couverture.AucuneAlerte(dernierEtat)); }
         public bool CollectesEnAlarme() { return Couverture.Alarme(dernierEtat); }
         public string Collectes() { return VueEnsembleFluent.Lignes(Couverture.Detail(dernierEtat)); }
+        public string AlertesNonEcrites() { return VueSante.TexteAlertesNonEcrites(dernierEtat); }
         public string DerniereLue() { return derniereLue; }
         public void MarquerAlertesLues() { MarquerLues(true); }
         // Mêmes méthodes, mêmes questions que le menu de la liste d'aujourd'hui
