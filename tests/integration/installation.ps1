@@ -29,9 +29,9 @@ $Racines = @($script:Donnees, $script:Programme)
 function Reglesparefeu { @(Get-NetFirewallRule -Group 'deR4Tizer' -ErrorAction SilentlyContinue).Count }
 
 # Le fichier n'est pas à la racine, ou il y est mais appartient à SYSTEM ou aux administrateurs (réécrit par le
-# service) et ne contient pas le motif du piège ; et il a bien été mis de côté dans « ecartes »
+# service) et ne contient pas le motif du piège ; et il a bien été mis de côté (« ecartes », ou ancien dossier écarté)
 function Piege-Ecarte([string]$Nom, [string]$Motif) {
-    if (-not (Ecarte $Nom).Count) { return "$Nom absent de ecartes" }
+    if (-not (Ecarte $Nom).Count) { return "$Nom absent des éléments mis de côté" }
     $f = Join-Path $script:Donnees $Nom
     if (Test-Path $f) {
         $d = Droits $f
@@ -202,10 +202,12 @@ icacls '$script:Donnees\apprentissage.json' /inheritance:r | Out-Null
         if ((Droits $fLecteurs).Proprietaire -ne $compte.Sid) { return 'lecteurs.json piégé absent' }
         # Témoin positif : configuration légitime, propriétaire Administrateurs, dans le même dossier
         Poser-EnAdministrateur 'config.json' $ConfigLegitime
+        $script:idPrecree = Identite-Dossier $script:Donnees
+        if (-not $idPrecree) { return 'FILE_ID du dossier précréé illisible' }
         $true
     }
     # Fichier tenu ouvert (partage en lecture seule) par un processus du compte standard pendant l'installation
-    # et le premier démarrage ; le processus écrit un marqueur une fois le fichier ouvert
+    # et les premiers essais du service ; le processus écrit un marqueur une fois le fichier ouvert
     $marqueur = Join-Path $script:Commun 'tenu.txt'
     $tenu = En-TantQue $compte "`$h = [IO.File]::Open('$fLecteurs', 'Open', 'Read', 'Read'); if (`$h) { [IO.File]::WriteAllText('$marqueur', 'ouvert'); Start-Sleep 600 }" -SansAttendre
     Verifier 'Fichier piège tenu ouvert par le compte standard (marqueur écrit après l''ouverture)' {
@@ -239,8 +241,33 @@ Verifier 'Service : redémarrage en cas d''échec' {
     if (@([regex]::Matches($q, 'RESTART')).Count -lt 1) { return "actions : $q" }
     $true
 }
+if ($compte) {
+    # Dossier précréé jamais adopté : tant qu'un fichier tenu ouvert dedans empêche de l'écarter, le service tourne sans
+    # rien écrire dessous ni démarrer la surveillance (échec fermé), le dit, puis prend la racine une fois le fichier relâché
+    Verifier 'Dossier précréé, fichier tenu ouvert : le service ne répond pas, dossier intact (échec fermé)' {
+        if ($tenu.HasExited) { return 'le processus qui tient le fichier s''est arrêté avant le test' }
+        if (Attendre-Canal 20) { return 'le canal répond : la surveillance a démarré sur un dossier non créé par le service' }
+        if ((Identite-Dossier $script:Donnees) -ne $idPrecree) { return 'le dossier n''est plus le même' }
+        $noms = @(Get-ChildItem -LiteralPath $script:Donnees -Force | ForEach-Object Name | Sort-Object) -join ', '
+        if ($noms -ne 'apprentissage.json, config.json, lecteurs.json') { return "contenu : $noms" }
+        $d = Droits $script:Donnees
+        if ($d.Proprietaire -ne $compte.Sid) { return "propriétaire posé sur le dossier précréé : $($d.Proprietaire)" }
+        $true
+    }
+    Verifier 'Dossier précréé, fichier tenu ouvert : échec dit au journal d''événements (Application, source deR4Tizer)' {
+        $ev = @(Get-EventLog -LogName Application -After $debut -ErrorAction SilentlyContinue |
+            Where-Object { $_.Source -eq 'deR4Tizer' -and ($_.ReplacementStrings -join ' ') -match 'ÉCHEC.*écarté' })
+        if (-not $ev.Count) { return 'aucun événement' }
+        $true
+    }
+    Verifier 'Processus du piège arrêté (fichier relâché)' {
+        if (-not $tenu.HasExited) { Stop-Process -Id $tenu.Id -Force }
+        if (-not $tenu.WaitForExit(15000)) { return 'le processus ne s''arrête pas' }
+        $true
+    }
+}
 Verifier 'Canal : le service répond en administrateur, avec sa version' {
-    $j = Attendre-Canal
+    $j = Attendre-Canal 180
     if (-not $j) { return 'aucune réponse' }
     if ($j.Message -ne "deR4Tizer $Version") { return "réponse : $($j.Message)" }
     $true
@@ -343,16 +370,24 @@ Verifier 'Dossier de données : propriétaire Administrateurs, héritage coupé'
 }
 
 if ($compte) {
-    # ------------------------------------------------------------ premier démarrage : échec fermé
-    Verifier 'Premier démarrage : échec fermé déclaré, fichier tenu ouvert intact' {
-        if ($tenu.HasExited) { return 'le processus qui tient le fichier s''est arrêté avant le test' }
+    # ------------------------------------------------------------ premier démarrage : dossier précréé écarté
+    Verifier 'Premier démarrage : protection vérifiée' {
         if (-not $etat1) { return 'état non publié' }
-        if ([string]::IsNullOrEmpty($etat1.ProtectionDonnees)) { return 'protection déclarée vérifiée alors qu''un élément n''a pas pu être écarté' }
-        if ((Droits $fLecteurs).Proprietaire -ne $compte.Sid) { return 'lecteurs.json modifié alors qu''il était tenu ouvert' }
+        if (-not [string]::IsNullOrEmpty($etat1.ProtectionDonnees)) { return "protection en échec : $($etat1.ProtectionDonnees)" }
         $true
     }
-    Verifier 'Premier démarrage : configuration légitime non chargée en échec fermé (port témoin fermé)' {
-        if (Port-Ouvert $PortTemoin) { return "port $PortTemoin en écoute : configuration chargée malgré l'échec fermé" }
+    Verifier 'Premier démarrage : racine créée par le service (autre dossier que le précréé), preuve dans la clé, précréé écarté' {
+        $id = Identite-Dossier $script:Donnees
+        if (-not $id -or $id -eq $idPrecree) { return "racine : $id, dossier précréé : $idPrecree" }
+        $p = Preuve-Racine
+        if ($p -ne $true) { return $p }
+        $e = @(Racines-Ecartees | Where-Object { (Identite-Dossier $_.FullName) -eq $idPrecree })
+        if ($e.Count -ne 1) { return "dossier précréé introuvable parmi les écartés ($($e.Count))" }
+        if ((Droits $e[0].FullName).Proprietaire -ne $compte.Sid) { return 'propriétaire du dossier écarté changé' }
+        $true
+    }
+    Verifier 'Premier démarrage : configuration posée avant la prise en charge non chargée (port témoin fermé)' {
+        if (Port-Ouvert $PortTemoin) { return "port $PortTemoin en écoute" }
         $true
     }
     Verifier 'Premier démarrage : comptes autorisés piégés jamais chargés' {
@@ -360,37 +395,32 @@ if ($compte) {
         $true
     }
     Verifier 'Premier démarrage : apprentissage.json à DACL vide écarté (contrôlé par l''emplacement seulement)' {
-        if (-not (Ecarte 'apprentissage.json').Count) { return "absent de ecartes ; journal : $(Journal 'protection des donn')" }
+        if (-not (Ecarte 'apprentissage.json').Count) { return "absent des éléments mis de côté ; journal : $(Journal 'protection des donn')" }
         $true
     }
-    Verifier 'Premier démarrage : droits de chaque élément (données, Program Files), hors fichier tenu ouvert' {
-        Controle-Droits $Racines @('lecteurs.json') $Toleres
+    Verifier 'Premier démarrage : droits de chaque élément (données, Program Files)' {
+        Controle-Droits $Racines @() $Toleres
     }
-    Verifier 'Premier démarrage : le compte standard n''a plus aucun droit sur le dossier' {
+    Verifier 'Premier démarrage : le compte standard n''a aucun droit sur le dossier' {
         $d = Droits $script:Donnees
-        if ($d.Proprietaire -eq $compte.Sid) { return 'toujours propriétaire' }
+        if ($d.Proprietaire -eq $compte.Sid) { return 'propriétaire' }
         $e = @($d.Entrees | Where-Object { $_.Sid -eq $compte.Sid })
         if ($e.Count) { return ($e | ForEach-Object { "$($_.Droits)" }) -join ', ' }
         $true
     }
-    Verifier 'Premier démarrage : compte standard refusé (canal, création et écriture partout, hors fichier tenu ouvert)' {
-        Essais-Standard $compte @($fLecteurs)
+    Verifier 'Premier démarrage : compte standard refusé (canal, création et écriture partout)' {
+        Essais-Standard $compte
     }
 
-    # ------------------------------------------------------------ second démarrage, fichier relâché
-    Verifier 'Processus du piège arrêté (fichier relâché)' {
-        if (-not $tenu.HasExited) { Stop-Process -Id $tenu.Id -Force }
-        if (-not $tenu.WaitForExit(15000)) { return 'le processus ne s''arrête pas' }
-        $true
-    }
+    # ------------------------------------------------------------ second démarrage
     # Dans Verifier : un redémarrage raté est un ÉCHOUÉ du tableau, pas un arrêt du script sans bilan
     $debut2 = Get-Date
     Verifier 'Second démarrage : le service redémarre et répond' { $script:debut2 = Redemarrer-Service; $true }
     $etat2 = Attendre-Etat $debut2
-    Verifier 'Second démarrage : protection vérifiée' {
+    Verifier 'Second démarrage : protection vérifiée, même racine gardée (preuve inchangée)' {
         if (-not $etat2) { return 'état non publié' }
         if (-not [string]::IsNullOrEmpty($etat2.ProtectionDonnees)) { return "protection en échec : $($etat2.ProtectionDonnees)" }
-        $true
+        Preuve-Racine
     }
     # Comptes autorisés piégés écartés et aucun autre : le service accorde la lecture au compte de la console
     $console = (Get-CimInstance Win32_ComputerSystem).UserName
@@ -413,11 +443,10 @@ if ($compte) {
     } else {
         NonExecute 'Dossier de données : lecture accordée au compte connecté à la console' "aucun compte utilisateur à la console ($console)"
     }
-    # Première prise en charge (audit du 2026-11-23, C-2) : la configuration de l'administrateur posée dans le dossier
-    # précréé par le compte standard, avant toute prise en charge, est mise de côté avec le reste (rien de ce qui était là
-    # n'est cru, quel qu'en soit le propriétaire) ; posée de nouveau après la prise en charge, elle est chargée
+    # La configuration de l'administrateur posée dans le dossier précréé par le compte standard est écartée avec lui (rien de
+    # ce qui était là n'est cru, quel qu'en soit le propriétaire) ; posée de nouveau dans la racine du service, elle est chargée
     Verifier 'Second démarrage : configuration posée avant la première prise en charge mise de côté, jamais chargée (port témoin fermé)' {
-        if (-not (Ecarte 'config.json').Count) { return "config.json absent de ecartes ; journal : $(Journal 'protection des donn')" }
+        if (-not (Ecarte 'config.json').Count) { return "config.json absent des éléments mis de côté ; journal : $(Journal 'protection des donn')" }
         if (Port-Ouvert $PortTemoin) { return "port $PortTemoin en écoute" }
         $true
     }
@@ -2199,6 +2228,18 @@ if ($null -ne (Get-ItemProperty $cleRun -Name deR4Tizer -ErrorAction SilentlyCon
 }
 
 # ---------------------------------------------------------------- mise à niveau depuis une version plus ancienne
+# Poste qui n'a jamais eu cette version : ni racine, ni preuve de création (celles des scénarios précédents sont retirées)
+# La 4.1.0 (avant 328230e) laisse vivre ses curl (GeoIP --max-time 300, listes), qui tiennent leurs fichiers : attendus, jamais arrêtés.
+# Un curl de la version essayée (toujours lancé avec -q) n'est pas attendu : il ferait échouer le contrôle
+$finCurl = (Get-Date).AddSeconds(350)
+while (@(Get-CimInstance Win32_Process -Filter "Name='curl.exe'" | Where-Object { $_.CommandLine -match 'ProgramData\\deR4Tizer' -and $_.CommandLine -notmatch 'curl(.exe)?"? -q ' }).Count -and (Get-Date) -lt $finCurl) { Start-Sleep 2 }
+if (Test-Path -LiteralPath $script:Donnees) { Write-Host "  retrait par SYSTEM : $(En-TantQueSysteme "Remove-Item -LiteralPath '$script:Donnees' -Recurse -Force")" }
+Remove-Item -LiteralPath 'HKLM:\SOFTWARE\deR4Tizer' -Recurse -Force -ErrorAction SilentlyContinue
+Verifier 'Avant la version plus ancienne : ni dossier de données, ni preuve de création' {
+    if (Test-Path -LiteralPath $script:Donnees) { return 'dossier encore là' }
+    if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\deR4Tizer') { return 'clé encore là' }
+    $true
+}
 Verifier 'Version plus ancienne installée (MSI construit depuis un commit figé)' {
     $c = Installer $MsiAncien (Join-Path $Journaux 'installation-ancienne.log')
     if ($c -ne 0) { return "msiexec a rendu $c" }
@@ -2251,6 +2292,9 @@ catch { `$x = `$_.Exception; while (`$x.InnerException) { `$x = `$x.InnerExcepti
         }
     }
 }
+# La 4.1.0 ne coupe l'héritage qu'avec un compte à la console ; sans cela, ses droits ne sont pas conformes et rien n'est repris
+$reprenable = (Droits $script:Donnees).Protege
+$idAncienne = Identite-Dossier $script:Donnees
 $journalAvant = if (Test-Path (Join-Path $script:Donnees 'journal.txt')) { Get-Content (Join-Path $script:Donnees 'journal.txt') -TotalCount 1 -Encoding UTF8 } else { $null }
 $debut4 = Get-Date
 Verifier 'Mise à niveau vers la version courante' {
@@ -2259,7 +2303,9 @@ Verifier 'Mise à niveau vers la version courante' {
     $p = @(Produits)
     if ($p.Count -ne 1) { return "$($p.Count) entrées « Applications »" }
     if (-not $p[0].DisplayVersion.StartsWith($Version)) { return "version $($p[0].DisplayVersion) (avant : $script:VersionAncienne)" }
-    $j = Attendre-Canal
+    # 420 s : la 4.1.0 (avant 328230e) laisse vivre son curl de GeoIP (--max-time 300), qui tient l'ancien dossier ; la
+    # racine n'est prise qu'à sa fin. Depuis la 4.3 le service termine ses téléchargements à l'arrêt (essai VM du 2026-11-29)
+    $j = Attendre-Canal 420
     if (-not $j -or $j.Message -ne "deR4Tizer $Version") { return 'le service mis à niveau ne répond pas' }
     $true
 }
@@ -2271,6 +2317,11 @@ Verifier 'Mise à niveau : protection vérifiée' {
 }
 if ($piegePose) {
     Verifier 'Mise à niveau : configuration piégée écartée et jamais chargée (port du piège fermé)' {
+        # Resté dans l'ancien dossier écarté (retrouvé par son FILE_ID : d'autres écartés portent aussi un config.json)
+        $ancien = @(Racines-Ecartees | Where-Object { (Identite-Dossier $_.FullName) -eq $idAncienne })
+        if ($ancien.Count -ne 1) { return 'ancien dossier introuvable parmi les écartés' }
+        $fPiege = Join-Path $ancien[0].FullName 'config.json'
+        if (-not (Test-Path -LiteralPath $fPiege) -or (Droits $fPiege).Proprietaire -ne $compte.Sid) { return 'configuration piégée absente de l''ancien dossier écarté' }
         $r = Piege-Ecarte 'config.json' ([string]$PortPiege)
         if ($r -ne $true) { return "$r ; journal : $(Journal 'protection des donn')" }
         if (Port-Ouvert $PortPiege) { return "port $PortPiege en écoute" }
@@ -2279,13 +2330,23 @@ if ($piegePose) {
 } else {
     NonExecute 'Mise à niveau : configuration piégée écartée et jamais chargée' 'piège non posé pendant la 4.1.0 (voir plus haut)'
 }
-Verifier 'Mise à niveau : données conservées, droits du dossier imposés' {
-    if (-not $journalAvant) { return 'aucun journal écrit par la version précédente' }
-    $premiere = Get-Content (Join-Path $script:Donnees 'journal.txt') -TotalCount 1 -Encoding UTF8
-    if ($premiere -ne $journalAvant) { return 'journal remplacé' }
+if ($reprenable) {
+    Verifier 'Mise à niveau : données conservées (recopiées)' {
+        if (-not $journalAvant) { return 'aucun journal écrit par la version précédente' }
+        $premiere = Get-Content (Join-Path $script:Donnees 'journal.txt') -TotalCount 1 -Encoding UTF8
+        if ($premiere -ne $journalAvant) { return 'journal remplacé' }
+        $true
+    }
+} else {
+    NonExecute 'Mise à niveau : données conservées (recopiées)' 'droits de l''ancien dossier hérités de ProgramData (4.1.0 sans compte à la console) : rien n''est repris'
+}
+Verifier 'Mise à niveau : racine neuve créée par le service, ancien dossier écarté, preuve dans la clé, droits imposés' {
+    $id = Identite-Dossier $script:Donnees
+    if (-not $idAncienne -or -not $id -or $id -eq $idAncienne) { return "racine : $id, ancienne : $idAncienne" }
+    if (@(Racines-Ecartees | Where-Object { (Identite-Dossier $_.FullName) -eq $idAncienne }).Count -ne 1) { return 'ancien dossier introuvable parmi les écartés' }
     $d = Droits $script:Donnees
     if ($d.Proprietaire -ne 'S-1-5-32-544' -or -not $d.Protege) { return "propriétaire $($d.Proprietaire), protégé $($d.Protege)" }
-    $true
+    Preuve-Racine
 }
 Verifier 'Mise à niveau : droits de chaque élément (données, Program Files)' {
     Controle-Droits $Racines @() $Toleres

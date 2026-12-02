@@ -80,8 +80,8 @@ if ($sessionNom) { try { $sessionSid = (New-Object Security.Principal.NTAccount(
 $sessionGenre = if ($sessionSid -and @(Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object { $_.SID.Value -eq $sessionSid }).Count) { "session d'administrateur" } else { "session d'utilisateur standard" }
 New-Item -ItemType Directory -Force -Path $Origine, $Canaris | Out-Null
 
-# Dossier de données précréé par le compte standard, avec un sous-dossier qui sera mis de côté dans « ecartes »
-# en gardant son propriétaire
+# Dossier de données précréé par le compte standard, avec un sous-dossier qui sera mis de côté avec lui (ancien dossier
+# écarté) en gardant son propriétaire
 if ($compte) {
     Verifier 'Dossier de données précréé par le compte standard (sous-dossier à mettre de côté)' {
         if (Test-Path $script:Donnees) { return 'le dossier existe déjà avant le test' }
@@ -134,7 +134,7 @@ if ($compte -and $dossierEcarte) {
         $true
     }
 } elseif ($compte) {
-    Noter 'Dossier mis de côté : sous-dossier du compte standard écarté' 'ÉCHOUÉ' "piege-dossier absent de ecartes ; journal : $(Journal 'protection des donn')"
+    Noter 'Dossier mis de côté : sous-dossier du compte standard écarté' 'ÉCHOUÉ' "piege-dossier absent des éléments mis de côté ; journal : $(Journal 'protection des donn')"
 } else {
     NonExecute 'Dossier mis de côté : jonction vers un canari' 'compte standard indisponible'
 }

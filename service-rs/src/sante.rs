@@ -68,11 +68,23 @@ pub struct Sante {
     /// SAN-013, journal du service : lignes non écrites déjà signalées, et heure du dernier constat (D-22)
     journal_signale: u64,
     san013_journal: Option<i64>,
+    /// SAN-013, historique mis de côté : nombre de fichiers déjà signalés
+    historiques_signales: usize,
     /// SAN-014 : heure du dernier constat de la configuration non chargée
     san014: Option<i64>,
+    /// SAN-014 : heure du dernier constat de lecteurs.json mal formé
+    san014_lecteurs: Option<i64>,
+    constats_lecteurs: u64,
     /// SAN-016 : sous-catégories déjà signalées depuis le démarrage
     san016: Vec<&'static str>,
 }
+
+/// Texte de SAN-014 pour lecteurs.json mal formé, écrit aussi au journal Application de Windows : sans lecteur, la liste des
+/// alertes n'est lisible qu'en administrateur
+pub const LECTEURS_MAL_FORMES: &str = "deR4Tizer : lecteurs.json (comptes autorisés à lire les données) est présent mais mal formé : aucun compte autorisé \
+    n'a la lecture du dossier de données (retirée en quelques minutes) et l'interface d'un compte standard n'affiche plus rien de neuf ; le fichier n'est \
+    jamais réparé. Que faire, en administrateur : corriger lecteurs.json, ou le supprimer (le compte connecté à la console est \
+    alors ajouté)";
 
 /// Remontée en échec depuis plus d'une heure : constat SAN-004
 pub const DELAI_REMONTEE_S: i64 = 3600;
@@ -257,6 +269,29 @@ impl Sante {
 }
 
 impl Sante {
+    /// SAN-013 pour l'historique des alertes (pure, testée ; décision du mainteneur du 2026-11-30) : fichiers mis de côté
+    /// depuis le démarrage, jamais rechargés (une relecture de plus, en SYSTEM et sous le verrou du moniteur, d'un fichier
+    /// qu'un autre programme tient peut-être) ; une fois par fichier
+    pub fn observer_historique(&mut self, mis_de_cote: &commun::HistoriquesMisDeCote) -> Option<Alerte> {
+        let nouveaux = mis_de_cote.total.saturating_sub(self.historiques_signales);
+        if nouveaux == 0 {
+            return None;
+        }
+        // Noms gardés jusqu'à une borne : au-delà, seul le compte est dit
+        let noms = mis_de_cote.noms.get(self.historiques_signales..).unwrap_or_default().iter().take(5).map(String::as_str).collect::<Vec<_>>();
+        let suite = if nouveaux > noms.len() { "…" } else { "" };
+        let noms = noms.join(", ");
+        self.historiques_signales = mis_de_cote.total;
+        Some(constat(regles::SAN_013, "Alerte", "historique mis de côté",
+            // Numéro en tête : deux mises de côté du même jour n'ont pas la même clé de dédoublonnage (moniteur::cle_alerte, B-2)
+            format!("mise de côté n° {} : {nouveaux} fichier(s) d'historique des alertes ou de suivi des incidents, pas rechargé(s) : {noms}{suite}. Raison dans le \
+                nom : non-lu (tenu ouvert), refuse (propriétaire ou lien), illisible, trop-grand, partiel (copie : le reste est dans la liste). Des alertes ou des \
+                incidents d'avant ne sont plus dans la liste, ils restent dans ces fichiers du dossier de données (rien n'est gardé d'un lien supprimé). Un programme \
+                a pu tenir le fichier ouvert ou l'abîmer", mis_de_cote.total)))
+    }
+}
+
+impl Sante {
     /// SAN-014 (pure, testée ; audit du 2026-11-23, C-3) : config.json présent mais non chargé (illisible, refusé ou mal
     /// formé) : le service tourne avec la configuration par défaut et ne la réécrit pas. Constat dès que l'état est vu, puis
     /// une fois par 24 h au plus tant qu'il dure ; revenu à la normale, un nouvel épisode est signalé aussitôt
@@ -272,6 +307,27 @@ impl Sante {
         Some(constat(regles::SAN_014, "Critique", "configuration",
             "config.json est présent mais n'a pas pu être chargé (illisible, refusé ou mal formé) : deR4Tizer tourne avec la configuration par défaut \
              (réglages, remontée, filtrage) et ne réécrit pas le fichier ; les réglages sont refusés. Voir le journal, corriger ou retirer config.json, puis redémarrer le service".into()))
+    }
+
+    /// SAN-014 pour lecteurs.json mal formé (pure, testée ; décision du mainteneur du 2026-11-30) : plus aucun compte n'a la
+    /// lecture, le fichier n'est pas réparé. Même rythme que `observer_config`, mais un nouvel épisode seulement après une
+    /// liste chargée ou vue absente : pas lue (`non_lus`), l'état d'avant est gardé, sinon un compte qui garde un handle ouvert
+    /// lèverait une alerte critique à chaque verrou posé et retiré (audit du lot A2, A-3)
+    pub fn observer_lecteurs(&mut self, mal_formes: bool, non_lus: bool, t: i64) -> Option<Alerte> {
+        if non_lus {
+            return None;
+        }
+        if !mal_formes {
+            self.san014_lecteurs = None;
+            return None;
+        }
+        if self.san014_lecteurs.is_some_and(|x| t - x < RAPPEL_S) {
+            return None;
+        }
+        self.san014_lecteurs = Some(t);
+        // Numéro en tête : un nouvel épisode ou un rappel n'est pas avalé par le dédoublonnage de 24 h (moniteur::cle_alerte, B-2)
+        self.constats_lecteurs += 1;
+        Some(constat(regles::SAN_014, "Critique", "comptes autorisés", format!("constat n° {} : {LECTEURS_MAL_FORMES}", self.constats_lecteurs)))
     }
 
     /// SAN-016 (pure, testée ; DL-3) : sous-catégories d'audit par défaut de Windows mises à 0 par l'audit.csv d'une version

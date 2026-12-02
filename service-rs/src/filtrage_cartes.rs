@@ -282,7 +282,12 @@ pub fn lire_origine() -> Option<Vec<OrigineCarte>> {
 }
 
 pub fn effacer_origine() {
-    let _ = std::fs::remove_file(commun::dossier().join(FICHIER));
+    let _ = effacer_origine_dans(commun::dossier());
+}
+
+/// Efface l'origine des cartes enregistrée dans `racine`, par son handle vérifié (N-01)
+pub fn effacer_origine_dans(racine: &std::path::Path) -> Result<(), String> {
+    crate::protection::supprimer_verifie(&racine.join(FICHIER))
 }
 
 /// Refus d'activation (D7-5) : raison, ou None (pure à partir des lectures, testée)

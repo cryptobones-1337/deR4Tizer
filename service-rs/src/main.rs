@@ -76,6 +76,7 @@ fn service_principal(_arguments: Vec<OsString>) {
     let (arret_tx, arret_rx) = mpsc::channel();
     let gestionnaire = move |controle| match controle {
         ServiceControl::Stop | ServiceControl::Shutdown => {
+            protection::demander_arret();
             let _ = arret_tx.send(());
             ServiceControlHandlerResult::NoError
         }
@@ -95,13 +96,33 @@ fn service_principal(_arguments: Vec<OsString>) {
     let _ = etat.set_service_status(statut(ServiceState::StartPending, ServiceControlAccept::empty()));
 
     // Avant toute lecture : propriétaire et droits du dossier de données. Racine non sûre (lien tenu ouvert par un autre
-    // compte, C-1) : rien n'est écrit dessous et la surveillance ne démarre pas ; nouvel essai chaque minute, l'échec dit au
-    // journal d'événements de Windows et dans %SystemRoot%\Temp
-    if !protection::securiser() {
+    // compte, C-1) : rien n'est écrit dessous et la surveillance ne démarre pas ; nouveaux essais (protection::delai_avant_essai),
+    // l'échec dit au journal d'événements de Windows et dans %SystemRoot%\Temp. Reprise par copie d'un dossier d'une version
+    // précédente : annoncé en marche avant, Windows Installer n'attend que 30 s
+    // Prise qui ne rend pas la main (J-02) : dite, état « en marche » pour que l'arrêt soit accepté, et l'arrêt demandé aboutit
+    // même si elle attend toujours (la coupure est celle d'un arrêt brutal, reprise au démarrage suivant)
+    let surveiller_la_prise = || protection::garder_prise(protection::DELAI_PRISE, protection::DELAI_ARRET_PRISE, protection::arret_demande,
+        move || {
+            let _ = etat.set_service_status(statut(ServiceState::Running, ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN));
+            protection::signaler_prise_longue();
+        },
+        move || {
+            let _ = etat.set_service_status(statut(ServiceState::Stopped, ServiceControlAccept::empty()));
+            std::process::exit(0);
+        });
+    if protection::reprise_a_prevoir() {
         let _ = etat.set_service_status(statut(ServiceState::Running, ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN));
+    }
+    let garde = surveiller_la_prise();
+    if !protection::securiser() {
+        drop(garde);
+        let _ = etat.set_service_status(statut(ServiceState::Running, ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN));
+        let mut essais = 0u32;
         loop {
-            match arret_rx.recv_timeout(Duration::from_secs(60)) {
+            match arret_rx.recv_timeout(protection::delai_avant_essai(essais)) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                    essais = essais.saturating_add(1);
+                    let _garde = surveiller_la_prise();
                     if protection::securiser() {
                         break;
                     }
@@ -112,6 +133,8 @@ fn service_principal(_arguments: Vec<OsString>) {
                 }
             }
         }
+    } else {
+        drop(garde);
     }
     initialiser_com();
     // Processus en priorité normale (audit du 2026-11-23, A-8-1) : la priorité basse pouvait retarder la suspension d'un
@@ -145,6 +168,8 @@ fn service_principal(_arguments: Vec<OsString>) {
 }
 
 fn main() {
+    // Avant tout chargement de DLL demandé par le code (D-4) : le dossier de l'exécutable n'est plus cherché
+    let recherche_dll = natif::restreindre_recherche_dll();
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--dossier") {
         if let Some(d) = args.get(i + 1) {
@@ -156,6 +181,10 @@ fn main() {
     // par son handle (C-1) ; le service, lui, la reprend dans securiser
     if natif::est_systeme() && !args.iter().any(|a| a == "--supprimer-donnees") {
         let _ = protection::verifier_racine();
+    }
+    // Échec dit sans rien écrire dans le dossier de données ; la surveillance démarre quand même
+    if let Err(e) = recherche_dll {
+        natif::journal_evenements(&format!("recherche des DLL non limitée à System32 ({e})"), true);
     }
 
     // Outils de diagnostic (sans rien modifier)
@@ -333,7 +362,8 @@ fn main() {
         // Désinstallation : remet les valeurs d'origine de toutes les règles appliquées par deR4Tizer
         initialiser_com();
         let toutes: Vec<&baseline::Regle> = baseline::REGLES.iter().collect();
-        let (texte, complet) = match baseline::annuler(&toutes) {
+        // Racine sans preuve de création : refus avant toute modification, ou racine tenue jusqu'à la fin (S-05)
+        let (texte, complet) = match protection::annuler_a_la_desinstallation(&|| baseline::annuler(&toutes)) {
             Ok(r) => r,
             Err(e) => (e, false),
         };
@@ -374,8 +404,9 @@ fn main() {
             }
             Ok((texte, false)) => println!("{texte}"),
             Err(e) => {
-                let texte = format!("deR4Tizer : suppression des données incomplète ({e})");
+                let texte = format!("deR4Tizer : suppression des données incomplète ({e}){}", protection::texte_ecartes(commun::dossier()));
                 println!("{texte}");
+                natif::journal_evenements(&texte, true);
                 natif::compte_rendu_systeme("deR4Tizer-desinstallation", &texte);
             }
         }

@@ -94,7 +94,7 @@ registre! {
     COR_R10 = "COR-R10" : "pilote vulnérable installé (BYOVD)" => Fixes(&["T1068"]);
     INT_001 = "INT-001" : "échec de la protection du dossier de données" => Aucune;
     INT_002 = "INT-002" : "tube de commandes déjà pris par un autre processus" => Aucune;
-    INT_003 = "INT-003" : "dossier d'installation modifiable par un autre compte" => Aucune;
+    INT_003 = "INT-003" : "dossier d'installation modifiable par un autre compte, ou contenu hors du paquet" => Aucune;
     SAN_001 = "SAN-001" : "collecte critique indisponible plus de 30 min" => Aucune;
     SAN_002 = "SAN-002" : "collecte rétablie" => Aucune;
     SAN_003 = "SAN-003" : "Defender (journal et état) illisible plus de 30 min" => Aucune;
@@ -102,8 +102,8 @@ registre! {
     SAN_010 = "SAN-010" : "interface absente d'une session active plus de 15 min" => Aucune;
     SAN_011 = "SAN-011" : "interface arrêtée à répétition (3 fois en une heure)" => Aucune;
     SAN_012 = "SAN-012" : "alertes non suivies (plus de 500 incidents non clos)" => Aucune;
-    SAN_013 = "SAN-013" : "historique du mini-SIEM (événements perdus ou non écrits, plafond du jour, purge par la taille) ou journal du service incomplet" => Aucune;
-    SAN_014 = "SAN-014" : "configuration présente mais non chargée" => Aucune;
+    SAN_013 = "SAN-013" : "historique du mini-SIEM (événements perdus ou non écrits, plafond du jour, purge par la taille), journal du service incomplet, historique des alertes ou suivi des incidents mis de côté" => Aucune;
+    SAN_014 = "SAN-014" : "configuration présente mais non chargée, ou liste des comptes autorisés mal formée" => Aucune;
     SAN_016 = "SAN-016" : "sous-catégories d'audit par défaut de Windows coupées par une version précédente" => Aucune;
     REP_001 = "REP-001" : "action de réponse toujours en cours : relance, jamais une levée" => Aucune;
     REP_002 = "REP-002" : "boucle d'actions arrêtée : actions automatiques retenues par la garde" => Aucune;

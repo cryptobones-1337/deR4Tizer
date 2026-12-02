@@ -770,7 +770,8 @@ pub fn lire_alertes_texte(texte: &str) -> Option<(Vec<Alerte>, usize)> {
 
 /// Ce que le service fait d'alertes.json au démarrage (décision pure, testée ; relecture de #72)
 pub enum DecisionAlertes {
-    /// Lecture refusée (propriétaire, lien, protection) ou fichier absent : rien n'est lu, rien n'est déplacé
+    /// Lecture refusée (propriétaire, lien, protection) ou fichier absent : rien n'est lu, rien n'est déplacé (au démarrage,
+    /// lire_alertes_de retient la réécriture d'un fichier refusé avant d'en venir là : S-08)
     Rien,
     /// Fichier gardé à part sous ce nom de raison, historique repris à vide (jamais écrasé)
     MettreDeCote(&'static str),
@@ -805,31 +806,49 @@ pub(crate) fn lecture_fichier_autorisee(chemin: &Path) -> bool {
 
 /// alertes.json du dossier de données, par la lecture tolérante (decision_alertes). Trop grand, pas en UTF-8 ou pas un
 /// tableau : mis de côté (alertes-<raison>-<horodatage>.json, dans le dossier de données) au lieu d'être écrasé au
-/// premier ajout. Éléments écartés : copie du fichier d'origine gardée (alertes-partiel-<horodatage>.json). Limites :
-/// une erreur de lecture passagère (fichier tenu ailleurs) reprend à vide et le premier ajout réécrit le fichier ; les
-/// fichiers mis de côté ne sont jamais purgés
+/// premier ajout. Éléments écartés : copie du fichier d'origine gardée (alertes-partiel-<horodatage>.json). Présent mais
+/// impossible à lire (tenu ouvert par un autre programme) après `ESSAIS_LECTURE` essais : historique repris à vide, mais le
+/// fichier n'est jamais réécrit avant d'avoir été relu, ou mis de côté (alertes-non-lu-<horodatage>.json) ; avant, le premier
+/// ajout le remplaçait (audit du 2026-11-29, D-3). Limites : un historique mis de côté n'est pas rechargé, il est dit dans la
+/// liste des alertes (SAN-013, avec le nom du fichier gardé) ; les fichiers mis de côté ne sont jamais purgés
 pub fn lire_alertes() -> Vec<Alerte> {
     let f = dossier().join("alertes.json");
-    // Contrôles et contenu par un seul handle (C-8) ; absent à l'ouverture : rien n'est lu
-    let (autorisee, taille, contenu) = match lire_controle_detail(&f, !lisible_en_echec("alertes.json"), TAILLE_MAX_ALERTES) {
+    // Contrôles et contenu par un seul handle (C-8)
+    let mut lire = avec_pause(|| lire_controle_detail(&f, !lisible_en_echec("alertes.json"), TAILLE_MAX_ALERTES));
+    lire_alertes_de(&f, &mut lire, &MISE_DE_COTE_EN_ATTENTE)
+}
+
+/// `lire_alertes` du fichier `f`, lu par `lire`, mise de côté en attente notée dans `attente` (tests : dossier de travail)
+pub fn lire_alertes_de(f: &Path, lire: &mut dyn FnMut() -> Lecture, attente: &MiseDeCoteEnAttente) -> Vec<Alerte> {
+    // Absent à l'ouverture : rien n'est lu
+    let (autorisee, taille, contenu) = match lecture_reessayee(lire) {
         Lecture::Absent => return Vec::new(),
-        Lecture::Refusee(_) => (false, 0, None),
         Lecture::TropGrand => (true, TAILLE_MAX_ALERTES + 1, None),
-        Lecture::Erreur(_) => (true, 0, None),
+        // Refusé (propriétaire, lien) : rien n'en est lu, mais il n'est pas absent, l'écraser perdrait l'historique (S-08)
+        Lecture::Refusee(r) => {
+            *attente.lock().unwrap() = Some((REFUSE, false));
+            journal(&format!("alertes.json refusé ({r}) : historique repris à vide, fichier mis de côté avant la première écriture"));
+            return Vec::new();
+        }
+        Lecture::Erreur(e) => {
+            *attente.lock().unwrap() = Some((NON_LU, false));
+            journal(&format!("alertes.json présent mais illisible ({e}) : historique repris à vide, fichier jamais réécrit avant d'avoir été relu ou mis de côté"));
+            return Vec::new();
+        }
         Lecture::Octets(o) => (true, o.len() as u64, Some(o)),
     };
     match decision_alertes(autorisee, taille, contenu.as_deref()) {
         DecisionAlertes::Rien => Vec::new(),
         DecisionAlertes::MettreDeCote(raison) => {
-            if !mettre_alertes_de_cote(&f, raison, false) {
-                *MISE_DE_COTE_EN_ATTENTE.lock().unwrap() = Some((raison, false));
+            if !mettre_alertes_de_cote(f, raison, false) {
+                *attente.lock().unwrap() = Some((raison, false));
             }
             Vec::new()
         }
         DecisionAlertes::Lire(a, 0) => a,
         DecisionAlertes::Lire(a, n) => {
-            if !mettre_alertes_de_cote(&f, "partiel", true) {
-                *MISE_DE_COTE_EN_ATTENTE.lock().unwrap() = Some(("partiel", true));
+            if !mettre_alertes_de_cote(f, "partiel", true) {
+                *attente.lock().unwrap() = Some(("partiel", true));
             }
             journal(&format!("alertes.json : {n} alerte(s) illisible(s) écartée(s), {} gardée(s)", a.len()));
             a
@@ -837,21 +856,107 @@ pub fn lire_alertes() -> Vec<Alerte> {
     }
 }
 
-/// Mise de côté d'alertes.json qui a échoué au démarrage (fichier tenu ouvert ailleurs) : raison et copie ou renommage
-static MISE_DE_COTE_EN_ATTENTE: std::sync::Mutex<Option<(&'static str, bool)>> = std::sync::Mutex::new(None);
+/// Mise de côté d'alertes.json qui a échoué au démarrage (fichier tenu ouvert ailleurs), ou qui reste à faire parce qu'il
+/// n'a pas pu être lu (D-3) : raison et copie ou renommage
+pub type MiseDeCoteEnAttente = Mutex<Option<(&'static str, bool)>>;
+static MISE_DE_COTE_EN_ATTENTE: MiseDeCoteEnAttente = Mutex::new(None);
+/// Raison d'une mise de côté en attente parce que le fichier n'a pas pu être lu (D-3)
+const NON_LU: &str = "non-lu";
+/// Raison d'une mise de côté d'un fichier refusé par le contrôle (propriétaire, lien, liens physiques : S-08)
+pub const REFUSE: &str = "refuse";
 
-/// Le service peut-il réécrire alertes.json ? Non tant qu'une mise de côté a échoué : elle est retentée à chaque appel,
+/// Mise de côté d'alertes.json en attente : une écriture est à tenter sans attendre une alerte neuve (R-1)
+pub fn alertes_en_attente() -> bool {
+    alertes_en_attente_de(&MISE_DE_COTE_EN_ATTENTE)
+}
+
+/// `alertes_en_attente` (tests)
+pub fn alertes_en_attente_de(attente: &MiseDeCoteEnAttente) -> bool {
+    attente.lock().unwrap().is_some()
+}
+
+/// Le service peut-il réécrire alertes.json ? Non tant qu'une mise de côté est en attente : elle est tentée à chaque appel,
 /// les nouvelles alertes restent en mémoire jusque-là (audit de sécurité de #72, S72-02 : le premier ajout écrasait
-/// l'historique qu'on n'avait pas pu mettre de côté)
-pub fn ecriture_alertes_permise() -> bool {
-    let mut attente = MISE_DE_COTE_EN_ATTENTE.lock().unwrap();
+/// l'historique qu'on n'avait pas pu mettre de côté). Fichier pas encore lu (D-3) : relu d'abord par `lire` (un seul essai,
+/// appel sous le verrou du moniteur) ; entièrement lisible, l'historique est repris en tête de `alertes`, sans les Id déjà
+/// en mémoire, et rien n'est mis de côté (S-03)
+pub fn ecriture_alertes_permise_de(f: &Path, alertes: &mut Vec<Alerte>, lire: &mut dyn FnMut() -> Lecture, attente: &MiseDeCoteEnAttente) -> bool {
+    let mut attente = attente.lock().unwrap();
     let Some((raison, copie)) = *attente else { return true };
-    let f = dossier().join("alertes.json");
-    if fs::symlink_metadata(&f).is_err() || mettre_alertes_de_cote(&f, raison, copie) {
+    // Racine non vérifiée : rien n'est relu, déplacé ni tenu pour absent, l'attente reste (R-2)
+    if garde_racine(f).is_err() {
+        return false;
+    }
+    if raison == NON_LU || raison == REFUSE {
+        if let Lecture::Octets(o) = lire() {
+            if let DecisionAlertes::Lire(mut lues, 0) = decision_alertes(true, o.len() as u64, Some(&o)) {
+                let connus: HashSet<&str> = alertes.iter().map(|a| a.id.as_str()).filter(|id| !id.is_empty()).collect();
+                lues.retain(|a| !connus.contains(a.id.as_str()));
+                journal(&format!("alertes.json relu : {} alerte(s) de l'historique reprise(s)", lues.len()));
+                lues.append(alertes);
+                *alertes = lues;
+                *attente = None;
+                return true;
+            }
+        }
+    }
+    // Seule une absence établie dispense de la mise de côté : toute autre erreur n'est pas une absence (D-3)
+    let absent = fs::symlink_metadata(f).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    if absent || mettre_alertes_de_cote(f, raison, copie) {
         *attente = None;
         return true;
     }
     false
+}
+
+/// Écrit alertes.json, borné aux 1000 dernières. Vrai seulement si le fichier a été remplacé ; faux (écriture retenue ou en
+/// échec) : l'appelant retente (S-02)
+pub fn ecrire_alertes(alertes: &mut Vec<Alerte>) -> bool {
+    let f = dossier().join("alertes.json");
+    let mut lire = || lire_controle_detail(&f, !lisible_en_echec("alertes.json"), TAILLE_MAX_ALERTES);
+    ecrire_alertes_de(&f, alertes, &mut lire, &MISE_DE_COTE_EN_ATTENTE)
+}
+
+/// `ecrire_alertes` dans le fichier `f`, relu par `lire` (tests : dossier de travail)
+pub fn ecrire_alertes_de(f: &Path, alertes: &mut Vec<Alerte>, lire: &mut dyn FnMut() -> Lecture, attente: &MiseDeCoteEnAttente) -> bool {
+    let permise = ecriture_alertes_permise_de(f, alertes, lire, attente);
+    if alertes.len() > 1000 {
+        let surplus = alertes.len() - 1000;
+        alertes.drain(..surplus);
+    }
+    permise && ecrire_suivi("alertes.json", f, alertes).is_ok()
+}
+
+/// Fichiers d'historique des alertes mis de côté depuis le démarrage (noms seulement), dits à l'utilisateur par le fil
+/// « sante » (SAN-013)
+static HISTORIQUES_MIS_DE_COTE: Mutex<HistoriquesMisDeCote> = Mutex::new(HistoriquesMisDeCote { total: 0, noms: Vec::new() });
+
+/// Nombre total, et premiers noms (MAX_HISTORIQUES) : un dossier posé d'avance par un autre compte peut en faire écarter un
+/// très grand nombre, aux noms choisis par lui (B-5)
+#[derive(Clone, Default)]
+pub struct HistoriquesMisDeCote {
+    pub total: usize,
+    pub noms: Vec<String>,
+}
+
+const MAX_HISTORIQUES: usize = 100;
+
+impl HistoriquesMisDeCote {
+    pub fn noter(&mut self, nom: &str) {
+        self.total += 1;
+        if self.noms.len() < MAX_HISTORIQUES {
+            self.noms.push(crate::siem::texte_sur(nom, 120));
+        }
+    }
+}
+
+pub fn historiques_mis_de_cote() -> HistoriquesMisDeCote {
+    HISTORIQUES_MIS_DE_COTE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Fichier d'historique (alertes ou suivi des incidents) mis de côté sous ce nom
+pub fn noter_historique_mis_de_cote(nom: String) {
+    HISTORIQUES_MIS_DE_COTE.lock().unwrap_or_else(|e| e.into_inner()).noter(&nom);
 }
 
 /// Lecture d'alertes.json sans aucun effet (API) : lecture contrôlée et tolérante, rien n'est déplacé
@@ -863,8 +968,11 @@ pub fn lire_alertes_sans_effet() -> Vec<Alerte> {
 }
 
 /// Garde alertes.json à part sous un nom neuf (jamais un fichier existant : horodatage, puis numéro), par renommage, ou
-/// par copie si `copie` (le fichier d'origine reste en place). Vrai si c'est fait
+/// par copie si `copie` (le fichier d'origine reste en place). Vrai si c'est fait. Rien tant que la racine n'est pas sûre (S-06)
 fn mettre_alertes_de_cote(f: &Path, raison: &str, copie: bool) -> bool {
+    if garde_racine(f).is_err() {
+        return false;
+    }
     let horodatage: String = maintenant().chars().filter(|c| c.is_ascii_digit()).collect();
     let Some(dest) = (0..100).map(|i| f.with_file_name(if i == 0 { format!("alertes-{raison}-{horodatage}.json") } else { format!("alertes-{raison}-{horodatage}-{i}.json") }))
         .find(|d| fs::symlink_metadata(d).is_err()) else {
@@ -873,8 +981,7 @@ fn mettre_alertes_de_cote(f: &Path, raison: &str, copie: bool) -> bool {
     };
     // Copie : destination créée neuve (create_new), jamais un fichier ou un lien posé entre-temps (relecture de #72, R4)
     let r = if copie {
-        ouvrir_pour_ecrire(fs::OpenOptions::new().write(true).create_new(true), &dest)
-            .and_then(|mut d| fs::File::open(f).and_then(|mut s| std::io::copy(&mut s, &mut d)).map(|_| ()))
+        copier_neuf(f, &dest)
     } else {
         fs::rename(f, &dest)
     };
@@ -882,6 +989,9 @@ fn mettre_alertes_de_cote(f: &Path, raison: &str, copie: bool) -> bool {
     match r {
         Ok(()) => {
             journal(&format!("alertes.json {raison} : {} ({})", if copie { "copie gardée" } else { "mis de côté, historique repris à vide" }, dest.display()));
+            if let Some(n) = dest.file_name() {
+                noter_historique_mis_de_cote(n.to_string_lossy().to_string());
+            }
             ECHEC_SIGNALE.store(false, std::sync::atomic::Ordering::Relaxed);
             true
         }
@@ -1014,7 +1124,7 @@ pub fn lecture_autorisee(systeme: bool, avec_verrou: bool, echec_protection: boo
         return Ok(());
     }
     if avec_verrou && echec_protection {
-        return Err("protection du dossier non vérifiée");
+        return Err(REFUS_PROTECTION);
     }
     match proprietaire_ok {
         Some(true) => {}
@@ -1029,6 +1139,9 @@ pub fn lecture_autorisee(systeme: bool, avec_verrou: bool, echec_protection: boo
         None => Err("nombre de liens physiques illisible"),
     }
 }
+
+/// Raison d'un refus dû à la protection du dossier de données (passager), pas au fichier
+pub const REFUS_PROTECTION: &str = "protection du dossier non vérifiée";
 
 /// Résultat d'une lecture contrôlée d'un fichier du dossier de données (C-3 : absent n'est pas illisible)
 #[derive(Debug, PartialEq)]
@@ -1101,7 +1214,7 @@ fn lire_controle(chemin: &Path, avec_verrou: bool) -> Option<String> {
     }
 }
 
-/// Lecture avec le seul contrôle du propriétaire (lecteurs.json, pour reprendre après un échec)
+/// Lecture avec le seul contrôle du propriétaire (sans le verrou d'échec de la protection)
 pub fn lire_fichier_proprietaire(chemin: &Path) -> Option<String> {
     lire_controle(chemin, false)
 }
@@ -1142,32 +1255,95 @@ pub enum Lu<T> {
 pub const ESSAIS_LECTURE: u32 = 3;
 
 /// Décision pure (C-3) à partir des lectures successives d'un même fichier : la première lecture qui aboutit (absent,
-/// refus de contrôle, contenu) décide ; une erreur d'ouverture ou de lecture est réessayée, `ESSAIS_LECTURE` fois en tout.
-/// Contenu mal formé : non chargé, sans nouvel essai
-pub fn lu_de<T: DeserializeOwned>(lire: &mut dyn FnMut() -> Lecture) -> Lu<T> {
+/// refus de contrôle, contenu) décide ; une erreur d'ouverture ou de lecture est réessayée, `ESSAIS_LECTURE` fois en tout
+pub fn lecture_reessayee(lire: &mut dyn FnMut() -> Lecture) -> Lecture {
     let mut derniere = String::new();
     for _ in 0..ESSAIS_LECTURE {
         match lire() {
-            Lecture::Absent => return Lu::Absent,
-            Lecture::Refusee(r) => return Lu::NonCharge(format!("lecture refusée : {r}")),
-            Lecture::TropGrand => return Lu::NonCharge("trop grand".into()),
-            Lecture::Octets(o) => {
-                return match std::str::from_utf8(&o).map_err(|e| e.to_string())
-                    .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())) {
-                    Ok(v) => Lu::Valeur(v),
-                    Err(e) => Lu::NonCharge(format!("contenu mal formé : {e}")),
-                };
-            }
-            Lecture::Erreur(e) => derniere = format!("lecture impossible : {e}"),
+            Lecture::Erreur(e) => derniere = e,
+            lue => return lue,
         }
     }
-    Lu::NonCharge(derniere)
+    Lecture::Erreur(derniere)
 }
 
-/// Fichiers présents mais non chargés à leur dernière lecture par `lire_etat` (C-3), en minuscules : jamais réécrits par
-/// `ecrire` tant qu'une lecture ne les a pas chargés ou vus absents. Avant : illisible valait absent, et la première
-/// écriture remplaçait le fichier légitime par les valeurs par défaut (configuration, blocages, bases « connues »)
-static NON_CHARGES: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// `lire` précédé d'une courte pause à partir du deuxième essai (verrou passager)
+fn avec_pause(mut lire: impl FnMut() -> Lecture) -> impl FnMut() -> Lecture {
+    let mut premiere = true;
+    move || {
+        if !premiere {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        premiere = false;
+        lire()
+    }
+}
+
+/// Lecture contrôlée du fichier `nom` du dossier de données, `max` octets au plus ; `reessayer` : comme `lire_etat`, une
+/// erreur est réessayée (sinon un seul essai, pour un appel sous le verrou du moniteur)
+pub fn lecture_suivie(nom: &str, max: u64, reessayer: bool) -> Lecture {
+    let f = dossier().join(nom);
+    let mut lire = avec_pause(|| lire_controle_detail(&f, !lisible_en_echec(nom), max));
+    if reessayer {
+        lecture_reessayee(&mut lire)
+    } else {
+        lire()
+    }
+}
+
+/// Décision pure (C-3) à partir de `lecture_reessayee`. Contenu mal formé : non chargé, sans nouvel essai
+pub fn lu_de<T: DeserializeOwned>(lire: &mut dyn FnMut() -> Lecture) -> Lu<T> {
+    match lecture_reessayee(lire) {
+        Lecture::Absent => Lu::Absent,
+        Lecture::Refusee(r) => Lu::NonCharge(format!("lecture refusée : {r}")),
+        Lecture::TropGrand => Lu::NonCharge("trop grand".into()),
+        Lecture::Octets(o) => match std::str::from_utf8(&o).map_err(|e| e.to_string())
+            .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())) {
+            Ok(v) => Lu::Valeur(v),
+            Err(e) => Lu::NonCharge(format!("{MAL_FORME} : {e}")),
+        },
+        Lecture::Erreur(e) => Lu::NonCharge(format!("lecture impossible : {e}")),
+    }
+}
+
+/// Début de la raison d'un fichier lu dont le contenu n'est pas celui attendu (`lu_de`)
+const MAL_FORME: &str = "contenu mal formé";
+
+/// Décision pure : raison de `lu_de` pour un fichier lu (ni verrou, ni refus) dont le contenu est mal formé
+pub fn raison_mal_forme(raison: &str) -> bool {
+    raison.starts_with(MAL_FORME)
+}
+
+/// Décision pure (A-8) : un contenu mal formé n'est conclu qu'après une seconde lecture, qui décide (fichier édité en place,
+/// lu entre la troncature et l'écriture) ; tout autre résultat est rendu tel quel
+pub fn confirmer_mal_forme<T>(lu: Lu<T>, relire: &mut dyn FnMut() -> Lu<T>) -> Lu<T> {
+    match &lu {
+        Lu::NonCharge(raison) if raison_mal_forme(raison) => relire(),
+        _ => lu,
+    }
+}
+
+/// Attente avant la seconde lecture de `confirmer_mal_forme`
+const DELAI_CONFIRMATION: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Copie `f` vers `dest`, créé neuf (jamais un fichier ou un lien posé à ce nom) ; copie ratée : `dest` ne reste pas, vide ou
+/// tronqué (A-9)
+pub fn copier_neuf(f: &Path, dest: &Path) -> std::io::Result<()> {
+    let mut source = fs::File::open(f)?;
+    let mut d = ouvrir_pour_ecrire(fs::OpenOptions::new().write(true).create_new(true), dest)?;
+    let r = std::io::copy(&mut source, &mut d);
+    drop(d);
+    if r.is_err() {
+        let _ = fs::remove_file(dest);
+    }
+    r.map(|_| ())
+}
+
+/// Fichiers présents mais non chargés à leur dernière lecture par `lire_etat` (C-3), en minuscules, vrai si le contenu a été
+/// lu mais est mal formé : jamais réécrits par `ecrire` tant qu'une lecture ne les a pas chargés ou vus absents. Avant :
+/// illisible valait absent, et la première écriture remplaçait le fichier légitime par les valeurs par défaut
+/// (configuration, blocages, bases « connues »)
+static NON_CHARGES: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
 
 fn cle_fichier(nom: &str) -> String {
     nom.replace('/', "\\").to_lowercase()
@@ -1175,16 +1351,35 @@ fn cle_fichier(nom: &str) -> String {
 
 /// Le fichier `nom` (relatif au dossier de données) était-il présent mais non chargé à sa dernière lecture ?
 pub fn non_charge(nom: &str) -> bool {
-    NON_CHARGES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains(&cle_fichier(nom)))
+    NON_CHARGES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains_key(&cle_fichier(nom)))
 }
 
-fn noter_lecture(nom: &str, charge_ou_absent: bool) {
+/// Le fichier `nom` a-t-il été lu avec un contenu mal formé à sa dernière lecture ? (pas un verrou, pas un refus)
+pub fn mal_forme(nom: &str) -> bool {
+    NON_CHARGES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.get(&cle_fichier(nom)) == Some(&true))
+}
+
+/// Dernière lecture de `nom` : (mal formé, présent mais pas lu) ; (faux, faux) : chargé, vu absent ou jamais lu (A-3)
+pub fn etat_lecture(nom: &str) -> (bool, bool) {
+    match NON_CHARGES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.get(&cle_fichier(nom)).copied()) {
+        None => (false, false),
+        Some(mal_forme) => (mal_forme, !mal_forme),
+    }
+}
+
+/// `non_charge` : None si le fichier a été chargé ou vu absent, sinon la raison de `lu_de` ; mal formé n'est noté que
+/// `confirme` (A-8), sinon l'état d'avant est gardé
+fn noter_lecture(nom: &str, non_charge: Option<&str>, confirme: bool) {
     let mut g = NON_CHARGES.lock().unwrap_or_else(|e| e.into_inner());
-    let s = g.get_or_insert_with(HashSet::new);
-    if charge_ou_absent {
-        s.remove(&cle_fichier(nom));
-    } else {
-        s.insert(cle_fichier(nom));
+    let s = g.get_or_insert_with(HashMap::new);
+    match non_charge {
+        None => {
+            s.remove(&cle_fichier(nom));
+        }
+        Some(raison) => {
+            let avant = s.get(&cle_fichier(nom)) == Some(&true);
+            s.insert(cle_fichier(nom), raison_mal_forme(raison) && (confirme || avant));
+        }
     }
 }
 
@@ -1196,23 +1391,33 @@ pub fn lire_etat<T: DeserializeOwned>(nom: &str) -> Lu<T> {
 
 /// `lire_etat` du fichier `chemin`, suivi sous le nom `nom` (tests : dossier de travail)
 pub fn lire_etat_de<T: DeserializeOwned>(nom: &str, chemin: &Path) -> Lu<T> {
-    let relatif = nom.to_string();
-    let mut premiere = true;
-    let lu = lu_de(&mut || {
-        if !premiere {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        premiere = false;
-        lire_controle_detail(chemin, !lisible_en_echec(&relatif), u64::MAX)
-    });
+    lire_etat_avec(nom, chemin, !lisible_en_echec(nom), false)
+}
+
+/// `lire_etat_de` avec le seul contrôle du propriétaire, sans le verrou d'échec de la protection (lecteurs.json, pour
+/// reprendre après un échec ; D-8). `confirmer` : contenu mal formé relu une fois après DELAI_CONFIRMATION (A-8) ; jamais
+/// sous le verrou du moniteur
+pub fn lire_etat_proprietaire_de<T: DeserializeOwned>(nom: &str, chemin: &Path, confirmer: bool) -> Lu<T> {
+    lire_etat_avec(nom, chemin, false, confirmer)
+}
+
+fn lire_etat_avec<T: DeserializeOwned>(nom: &str, chemin: &Path, avec_verrou: bool, confirmer: bool) -> Lu<T> {
+    let lire = || lu_de(&mut avec_pause(|| lire_controle_detail(chemin, avec_verrou, u64::MAX)));
+    let mut lu = lire();
+    if confirmer {
+        lu = confirmer_mal_forme(lu, &mut || {
+            std::thread::sleep(DELAI_CONFIRMATION);
+            lire()
+        });
+    }
     match &lu {
         Lu::NonCharge(raison) => {
             if !non_charge(nom) {
                 journal(&format!("{nom} présent mais non chargé ({raison}) : il n'est pas réécrit tant qu'il n'a pas été relu"));
             }
-            noter_lecture(nom, false);
+            noter_lecture(nom, Some(raison), confirmer);
         }
-        _ => noter_lecture(nom, true),
+        _ => noter_lecture(nom, None, confirmer),
     }
     lu
 }

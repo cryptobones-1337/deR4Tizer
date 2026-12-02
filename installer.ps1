@@ -7,7 +7,6 @@
 $ErrorActionPreference = 'Stop'
 $source  = Join-Path $PSScriptRoot 'bin'
 $dest    = Join-Path $env:ProgramFiles 'deR4Tizer'
-$donnees = Join-Path $env:ProgramData 'deR4Tizer'
 $menu    = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs'
 
 foreach ($exe in 'deR4TizerSvc.exe', 'deR4Tizer.exe') {
@@ -21,22 +20,12 @@ if (Get-Service deR4Tizer -ErrorAction SilentlyContinue) {
 }
 Get-Process deR4Tizer -ErrorAction SilentlyContinue | Stop-Process -Force
 
-New-Item -ItemType Directory -Force -Path $dest, $donnees | Out-Null
+New-Item -ItemType Directory -Force -Path $dest | Out-Null
 Copy-Item (Join-Path $source 'deR4TizerSvc.exe'), (Join-Path $source 'deR4Tizer.exe') $dest -Force
 
-# Données : SYSTEM et Administrateurs en écriture ; en lecture, seulement le compte connecté (l'interface lit
-# sans droits admin). Les événements, sessions et alertes ne sont pas lisibles par les autres comptes du PC ;
-# un autre compte peut être autorisé depuis l'interface (UAC). Le service repose ces droits toutes les heures.
-$acl = New-Object Security.AccessControl.DirectorySecurity
-$acl.SetAccessRuleProtection($true, $false)
-$droits = [ordered]@{ 'S-1-5-18' = 'FullControl'; 'S-1-5-32-544' = 'FullControl' }
-$connecte = (Get-CimInstance Win32_ComputerSystem).UserName
-if ($connecte) { $droits[(New-Object Security.Principal.NTAccount($connecte)).Translate([Security.Principal.SecurityIdentifier]).Value] = 'ReadAndExecute' }
-foreach ($sid in $droits.Keys) {
-    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
-        (New-Object Security.Principal.SecurityIdentifier $sid), $droits[$sid], 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
-}
-Set-Acl -Path $donnees -AclObject $acl
+# Données (C:\ProgramData\deR4Tizer) : rien n'est créé ni posé ici. Le service crée le dossier avec ses droits (SYSTEM et
+# Administrateurs en écriture ; en lecture, seulement le compte connecté, l'interface lit sans droits admin ; un autre compte
+# peut être autorisé depuis l'interface, UAC), garde la preuve de sa création, et met de côté un dossier qu'il n'a pas créé.
 
 if (-not (Get-Service deR4Tizer -ErrorAction SilentlyContinue)) {
     New-Service -Name deR4Tizer -DisplayName 'deR4Tizer' -StartupType Automatic `

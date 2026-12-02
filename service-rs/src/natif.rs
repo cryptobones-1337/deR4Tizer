@@ -551,6 +551,17 @@ pub fn identite_fichier(chemin: &str) -> Option<IdentiteFichier> {
     identite_par_handle(&ouvrir_identite(chemin).ok()?)
 }
 
+/// Volume et FILE_ID d'un élément ouvert (lecture d'attributs suffit), sans rien lire d'autre
+pub fn volume_et_id(f: &std::fs::File) -> Option<(u64, [u8; 16])> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Storage::FileSystem::{FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO};
+    let mut id = FILE_ID_INFO::default();
+    unsafe {
+        GetFileInformationByHandleEx(HANDLE(f.as_raw_handle()), FileIdInfo, &mut id as *mut _ as *mut c_void, std::mem::size_of::<FILE_ID_INFO>() as u32).ok()?;
+    }
+    Some((id.VolumeSerialNumber, id.FileId.Identifier))
+}
+
 /// Identité lue sur un handle déjà ouvert (lecture d'attributs suffit)
 pub fn identite_par_handle(f: &std::fs::File) -> Option<IdentiteFichier> {
     use std::os::windows::io::AsRawHandle;
@@ -778,6 +789,15 @@ pub fn cle_signataire_verifiee(chemin: &str) -> Option<String> {
 }
 
 // ------------------------------------------------------------ divers
+
+/// Recherche des DLL limitée à System32 pour tout le processus (audit du 2026-11-29, D-4) : première instruction de main.
+/// Vaut pour les DLL demandées ensuite par leur nom, par le service ou par une DLL de Windows ; un chemin complet (serveurs
+/// COM, fournisseurs) se charge toujours. Sans effet sur ce qui est chargé avant main : les imports du service dépendent de
+/// /DEPENDENTLOADFLAG (.cargo/config.toml), qui ne vaut que pour les imports du module qui le porte
+pub fn restreindre_recherche_dll() -> Result<(), String> {
+    use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }.map_err(|e| e.to_string())
+}
 
 /// Vide le cache DNS de Windows (fonction non documentée de dnsapi.dll, comme ipconfig /flushdns)
 pub fn vider_cache_dns() {
@@ -1110,18 +1130,54 @@ pub fn lire_securite(chemin: &std::path::Path) -> Option<Securite> {
 /// handle doit avoir READ_CONTROL
 pub fn lire_securite_handle(f: &std::fs::File) -> Option<Securite> {
     use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+    use windows::Win32::Security::Authorization::SE_FILE_OBJECT;
+    lire_securite_objet(HANDLE(f.as_raw_handle()), SE_FILE_OBJECT)
+}
+
+/// Propriétaire et droits d'une clé de registre déjà ouverte (READ_CONTROL)
+pub fn lire_securite_cle(k: &winreg::RegKey) -> Option<Securite> {
+    use windows::Win32::Security::Authorization::SE_REGISTRY_KEY;
+    lire_securite_objet(HANDLE(k.raw_handle() as *mut c_void), SE_REGISTRY_KEY)
+}
+
+fn lire_securite_objet(h: HANDLE, genre: windows::Win32::Security::Authorization::SE_OBJECT_TYPE) -> Option<Securite> {
+    use windows::Win32::Security::Authorization::GetSecurityInfo;
     use windows::Win32::Security::{ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
     unsafe {
         let mut proprietaire = PSID::default();
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut sd = PSECURITY_DESCRIPTOR::default();
-        let r = GetSecurityInfo(HANDLE(f.as_raw_handle()), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+        let r = GetSecurityInfo(h, genre, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
             Some(&mut proprietaire), None, Some(&mut dacl), None, Some(&mut sd));
         if r.0 != 0 {
             return None;
         }
         analyser_descripteur(proprietaire, dacl, sd)
+    }
+}
+
+/// Propriétaire et DACL d'un élément ouvert (READ_CONTROL), en SDDL : pour recréer un fichier avec les mêmes droits
+pub fn sddl_par_handle(f: &std::fs::File) -> Option<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::{ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT};
+    use windows::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+    let quoi = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    unsafe {
+        let r = GetSecurityInfo(HANDLE(f.as_raw_handle()), SE_FILE_OBJECT, quoi, None, None, None, None, Some(&mut sd));
+        if r.0 != 0 || sd.0.is_null() {
+            return None;
+        }
+        let mut p = PWSTR::null();
+        let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, quoi, &mut p, None).is_ok();
+        let _ = LocalFree(HLOCAL(sd.0));
+        if !ok || p.is_null() {
+            return None;
+        }
+        let t = p.to_string().ok();
+        let _ = LocalFree(HLOCAL(p.0 as *mut c_void));
+        t
     }
 }
 
@@ -1192,13 +1248,23 @@ unsafe fn analyser_descripteur(proprietaire: windows::Win32::Security::PSID, dac
 /// propriétaire, WRITE_DAC) : propriétaire puis DACL entière, héritage coupé
 pub fn poser_droits_handle(f: &std::fs::File, sddl: &str) -> Result<(), String> {
     use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Security::Authorization::SE_FILE_OBJECT;
+    poser_droits_objet(HANDLE(f.as_raw_handle()), SE_FILE_OBJECT, sddl)
+}
+
+/// `poser_droits_handle` pour une clé de registre déjà ouverte (WRITE_OWNER, WRITE_DAC)
+pub fn poser_droits_cle(k: &winreg::RegKey, sddl: &str) -> Result<(), String> {
+    use windows::Win32::Security::Authorization::SE_REGISTRY_KEY;
+    poser_droits_objet(HANDLE(k.raw_handle() as *mut c_void), SE_REGISTRY_KEY, sddl)
+}
+
+fn poser_droits_objet(h: HANDLE, genre: windows::Win32::Security::Authorization::SE_OBJECT_TYPE, sddl: &str) -> Result<(), String> {
     use windows::Win32::Foundation::{BOOL, HLOCAL, LocalFree};
-    use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT};
+    use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SetSecurityInfo, SDDL_REVISION_1};
     use windows::Win32::Security::{
         GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
         PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     };
-    let h = HANDLE(f.as_raw_handle());
     let s = large(sddl);
     unsafe {
         let mut sd = PSECURITY_DESCRIPTOR::default();
@@ -1214,13 +1280,13 @@ pub fn poser_droits_handle(f: &std::fs::File, sddl: &str) -> Result<(), String> 
             r = GetSecurityDescriptorOwner(sd, &mut proprietaire, &mut defaut).map_err(|e| e.to_string());
         }
         if r.is_ok() && !proprietaire.is_invalid() {
-            let e = SetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, proprietaire, PSID::default(), None, None);
+            let e = SetSecurityInfo(h, genre, OWNER_SECURITY_INFORMATION, proprietaire, PSID::default(), None, None);
             if e.0 != 0 {
                 r = Err(format!("propriétaire : {}", windows::core::Error::from(e)));
             }
         }
         if r.is_ok() {
-            let e = SetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, PSID::default(),
+            let e = SetSecurityInfo(h, genre, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, PSID::default(),
                 PSID::default(), Some(dacl), None);
             if e.0 != 0 {
                 r = Err(format!("droits : {}", windows::core::Error::from(e)));
@@ -1349,26 +1415,36 @@ fn arreter(message: String) {
 /// privilège de restauration, s'il est actif, accorde DELETE sans toucher au propriétaire ni aux droits). Les
 /// liens ne sont pas suivis. Échoue si l'élément est tenu ouvert sans partage de suppression.
 pub fn renommer_par_handle(source: &std::path::Path, destination: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::io::FromRawHandle;
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FileRenameInfo, SetFileInformationByHandle, DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, SYNCHRONIZE,
+        CreateFileW, DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING, SYNCHRONIZE,
     };
     let src = large(&source.to_string_lossy());
-    let dst: Vec<u16> = destination.to_string_lossy().encode_utf16().collect();
-    unsafe {
+    let f = unsafe {
         let h = CreateFileW(PCWSTR(src.as_ptr()), (DELETE | SYNCHRONIZE).0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None,
             OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, HANDLE::default())
             .map_err(|e| format!("ouverture : {e}"))?;
-        // FILE_RENAME_INFO est de taille variable : nom de destination à la suite de la structure
+        std::fs::File::from_raw_handle(h.0 as _)
+    };
+    renommer_handle(&f, destination)
+}
+
+/// Renomme l'élément déjà ouvert (accès DELETE), donc l'objet même qui a été examiné. Ne remplace jamais rien : échoue si
+/// `destination` existe
+pub fn renommer_handle(f: &std::fs::File, destination: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Storage::FileSystem::{FileRenameInfo, SetFileInformationByHandle, FILE_RENAME_INFO};
+    let dst: Vec<u16> = destination.to_string_lossy().encode_utf16().collect();
+    unsafe {
+        // FILE_RENAME_INFO est de taille variable (ReplaceIfExists à zéro : jamais de remplacement) : nom de destination à la suite de la structure
         let decalage = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
         let taille = decalage + (dst.len() + 1) * 2;
         let mut tampon = vec![0u64; taille.div_ceil(8)];
         let info = tampon.as_mut_ptr() as *mut FILE_RENAME_INFO;
         (*info).FileNameLength = (dst.len() * 2) as u32;
         std::ptr::copy_nonoverlapping(dst.as_ptr(), (tampon.as_mut_ptr() as *mut u8).add(decalage) as *mut u16, dst.len());
-        let r = SetFileInformationByHandle(h, FileRenameInfo, tampon.as_ptr() as *const c_void, taille as u32).map_err(|e| format!("renommage : {e}"));
-        let _ = CloseHandle(h);
-        r
+        SetFileInformationByHandle(HANDLE(f.as_raw_handle()), FileRenameInfo, tampon.as_ptr() as *const c_void, taille as u32).map_err(|e| format!("renommage : {e}"))
     }
 }
 
@@ -1732,6 +1808,56 @@ pub fn ouvrir_verifie(chemin: &std::path::Path, acces: u32, partage: u32, dossie
     Ok(f)
 }
 
+/// Ouvre un fichier ou un dossier pour lire ses droits et attributs seulement, sans suivre de lien, chemin final vérifié. Si
+/// ses droits le refusent, nouvel essai avec le privilège de sauvegarde, sur ce fil et pour cette seule ouverture : le
+/// contenu n'est jamais lu avec lui
+pub fn ouvrir_droits(chemin: &std::path::Path) -> Result<std::fs::File, ErreurOuverture> {
+    // READ_CONTROL, FILE_READ_ATTRIBUTES ; sémantique de sauvegarde (dossiers, et pour que le privilège agisse)
+    let ouvrir = || ouvrir_verifie(chemin, 0x0002_0080, 0x7, true);
+    match ouvrir() {
+        Err(ErreurOuverture::Autre(e)) => match avec_privilege("SeBackupPrivilege", ouvrir) {
+            Ok(r) => r,
+            Err(_) => Err(ErreurOuverture::Autre(e)),
+        },
+        r => r,
+    }
+}
+
+/// Échec de réouverture du contenu
+#[derive(Debug, Clone, PartialEq)]
+pub enum ErreurContenu {
+    /// Tenu ouvert sans partage par un autre programme (passager)
+    Tenu(String),
+    Autre(String),
+}
+
+/// Erreur passagère : violation de partage (32) ou de verrou (33)
+pub fn erreur_passagere(code: Option<i32>) -> bool {
+    matches!(code, Some(32) | Some(33))
+}
+
+/// Rouvre en lecture le contenu de l'objet déjà ouvert (ReOpenFile : le même objet, sans repasser par son chemin), sans
+/// privilège
+pub fn rouvrir_contenu(f: &std::fs::File) -> Result<std::fs::File, ErreurContenu> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, GENERIC_READ};
+    use windows::Win32::Storage::FileSystem::{ReOpenFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE};
+    match unsafe { ReOpenFile(HANDLE(f.as_raw_handle()), GENERIC_READ.0, FILE_SHARE_MODE(0x7), FILE_FLAGS_AND_ATTRIBUTES(0)) } {
+        Ok(h) => Ok(unsafe { std::fs::File::from_raw_handle(h.0 as _) }),
+        Err(e) if e.code() == ERROR_SHARING_VIOLATION.to_hresult() || e.code() == ERROR_LOCK_VIOLATION.to_hresult() => Err(ErreurContenu::Tenu(e.to_string())),
+        Err(e) => Err(ErreurContenu::Autre(e.to_string())),
+    }
+}
+
+/// Octets libres pour ce compte sur le volume du dossier
+pub fn espace_libre(dossier: &std::path::Path) -> Option<u64> {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let n = large(&dossier.to_string_lossy());
+    let mut libre = 0u64;
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(n.as_ptr()), Some(&mut libre), None, None) }.ok()?;
+    Some(libre)
+}
+
 /// Crée un fichier qui n'existe pas encore, sans suivre de lien, et vérifie son chemin final réel ; s'il ne
 /// correspond pas, le fichier créé est supprimé par son handle et la création refusée. Le handle permet
 /// lecture, écriture et suppression.
@@ -1768,6 +1894,21 @@ pub fn supprimer_par_handle(f: &std::fs::File) -> Result<(), String> {
         SetFileInformationByHandle(HANDLE(f.as_raw_handle()), FileDispositionInfo, &info as *const _ as *const c_void,
             std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32)
     }.map_err(|e| e.to_string())
+}
+
+/// `supprimer_par_handle` qui libère le nom tout de suite, comme DeleteFile (un autre handle encore ouvert ne le retient pas) ;
+/// système de fichiers qui ne le sait pas : à la fermeture du dernier handle
+pub fn supprimer_nom_par_handle(f: &std::fs::File) -> Result<(), String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Storage::FileSystem::{
+        FileDispositionInfoEx, SetFileInformationByHandle, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS,
+    };
+    let info = FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_INFO_EX_FLAGS(FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0) };
+    let r = unsafe {
+        SetFileInformationByHandle(HANDLE(f.as_raw_handle()), FileDispositionInfoEx, &info as *const _ as *const c_void,
+            std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32)
+    };
+    r.or_else(|_| supprimer_par_handle(f))
 }
 
 /// Ajoute des attributs (caché, système…) au fichier ouvert, par son handle (accès FILE_WRITE_ATTRIBUTES requis)

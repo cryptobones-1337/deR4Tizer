@@ -64,7 +64,9 @@ drawn from 4663 events, is recorded as `Leurres`; a PRC alert coming from a 4688
 
 - **Reading old files**: absent fields take their default value (`Modele` 0, empty texts).
 - **Tolerant reading** (PR 3.1, `commun::lire_alertes`, decision `decision_alertes`). Order of the checks:
-  - reading refused (owner, folder protection): nothing is read or moved, even if the file is too large;
+  - reading refused (owner, links): nothing is read, even if the file is too large; set aside before the first write
+    (`alertes-refuse-…`; before, overwritten), unless it is accepted when read again at that moment. At startup the sorting
+    of the data folder already moves such a file to `ecartes` (a link is deleted): SAN-013 says so too;
   - more than 16 MB: set aside (`alertes-trop-grand-<horodatage>.json`, in the data folder);
   - content that is not UTF-8, or that is not a JSON array: set aside (`alertes-illisible-…`);
   - otherwise, each element is read separately; an unreadable element is discarded and counted (one line in the log), the others
@@ -74,9 +76,19 @@ drawn from 4663 events, is recorded as `Leurres`; a PRC alert coming from a 4688
   aside that fails (file held open elsewhere) is retried at each write, and `alertes.json` is not rewritten
   as long as it has not succeeded: new alerts stay in memory. The set-aside name never overwrites an
   existing file.
-- **Limits**: a transient read error (file held open elsewhere during the read) restarts empty, and the
-  first addition rewrites the file; set-aside files are never purged; only the decision is tested in the
-  lab, the setting aside itself (renaming, copy) is tested neither in the lab nor in a VM.
+- **File present but impossible to read** (held open or locked elsewhere, after 3 attempts; audit of 2026-11-29, D-3):
+  the history restarts empty in memory. Before the first write, the file is read again through the same checks: read in
+  full, its alerts are put back first (without the `Id` already in memory, 1000 alerts at most in all); otherwise it is
+  set aside (`alertes-non-lu-…`). Only a file that no longer exists does without it. Before, the first addition replaced
+  the history. A write held back or failed is tried again every 30 seconds and at the service stop, without waiting for a
+  new alert. The incident tracking is still written while `alertes.json` is held. Nothing is moved as long as the root of
+  the data folder is not verified. Unit tests `d3_*`; first version run and tried once in a VM.
+- **Limits**: a history set aside because it could not be read in full is not loaded back (the file is kept, and finding
+  SAN-013 names it in the list of alerts; run in a VM on this batch alone, and once, green, on the integrated tree); as long
+  as another program holds `alertes.json` without sharing deletion, at start or at any time, new alerts stay in memory
+  (1000 at most, not shown in the interface, which reads the file) and are lost if it is still held when the service
+  stops; set-aside files are never purged; the setting aside by copy is tested
+  only by a unit test (`d3_historique_mis_de_cote_dit`), run in a VM on this batch alone, and once, green, on the integrated tree, and the one by renaming by the unit tests above.
 - **Capped fields** (security audit of #72, S72-01, S72-06, S72-07): in `ajouter_alerte_brute`, decisions are
   made on the **whole** text (MITRE technique, strong signal, learning), then the alert is capped (`borner_alerte`)
   before any use (log, export, notifications, SIEM, `alertes.json`). `Raisons` is kept to 1000 characters,
@@ -225,12 +237,18 @@ as `alertes.json` and after each transition. `incidents.json` (SIEM correlations
 - **Reading** (`incidents::decision_suivi`): owner checked, element by element (an unreadable element is
   discarded and counted, the others are kept and capped to the same bounds as at creation).
   - Read in part: an original copy is set aside (`suivi-incidents-partiel-<horodatage>.json`) before allowing
-    the rewrite; if the copy fails, the tracking file is not rewritten (review of #95, D1).
+    the rewrite; if the copy fails, the tracking file is not rewritten (review of #95, D1), and it is tried again; the
+    incidents already in memory then win over a correction made in the file meanwhile.
   - More than 64 MB: set aside (`suivi-incidents-trop-grand-<horodatage>.json`), tracking restarted empty (audit of #95,
     S95-01). The bounds guarantee that a full tracking file (500 incidents at worst) stays under this size.
-  - Unreadable (permissions, not a JSON array): empty tracking, **never rewritten**, `incident` command refused **until a
-    manual intervention** (moving the file). This is more cautious than for `alertes.json`, and it will be reported by
-    health (PR 4.4b).
+  - Present but impossible to read (held open, after 3 attempts): nothing is concluded; no write, no timeline deleted,
+    `incident` command refused; read again every 30 s without waiting for a new alert, at each `incident` command and at the service stop, then
+    completed with the incidents opened meanwhile (same cap; one that does not fit is counted, SAN-012). Two open incidents
+    of the same entity may remain. Unit tests `d3_suivi_*`, run in a VM on this batch alone, and once, green, on the integrated tree; not tried in a VM.
+  - Malformed (not a JSON array): set aside intact (`suivi-incidents-illisible-…`), tracking restarted empty. Refused (owner,
+    links): read again, then set aside the same way (`suivi-incidents-refuse-…`) if it is still refused; refused because the
+    protection of the folder fails: only read again. A setting aside that fails is tried again, nothing is written until
+    then. Each one is named by SAN-013 (first 100 since the start; counted beyond). Unit test `d3_suivi_illisible_jamais_pris_pour_absent`, run in a VM on this batch alone, and once, green, on the integrated tree.
 - **Rollback** to a version without tracking: the file is ignored, then picked up as is at the next
   upgrade.
 
@@ -239,11 +257,16 @@ as `alertes.json` and after each transition. `incidents.json` (SIEM correlations
 `chronologies\<id>.json` (data folder): for each tracked incident, a dated and ordered list, recomputed by
 the service **outside the monitor lock** ("chronologies" thread, every minute) when the incident changes (new
 attached alert, new transition), 50 incidents at most per round. The interface reads it without asking for anything; the
-files of incidents that are no longer tracked are deleted.
+file of an incident is deleted only when this run of the service had it in the tracking and removed it (closed, beyond the
+cap), never because it is merely absent from the tracking (moved, set aside, read in part): such files stay, as does the one
+of an incident removed just before a service stop. Unit test `d3_chronologies_jamais_effacees_par_simple_absence`, run in a VM on this batch alone, and once, green, on the integrated tree.
 
 - **Folder**: prepared like `restaurations`: nothing is written or deleted when the data folder protection
   fails; the folder is created with the permissions of the data folder (SYSTEM and administrators, readers with read access),
-  opened without following links, its permissions checked. The name of a file is the identifier of the incident, checked
+  opened without following links, its permissions checked. List of readers (`lecteurs.json`) read but malformed: no reader, from the
+  next minute (run in a VM on this batch alone, and once, green, on the integrated tree). Present but not read: the permissions in place are kept as long as nobody but SYSTEM and the administrators can write, until the next service
+  start, which takes the readers out (D-8, S-01; one trial in a VM with one file already present; only the permissions of
+  the folder are read back). The name of a file is the identifier of the incident, checked
   (`[A-Za-z0-9-]`, 64 characters): an incident read back with another identifier is discarded; the cleanup only deletes
   regular files named this way.
 

@@ -4,7 +4,7 @@
 //! déjà dans la session (mutex). Un compte standard ne peut pas modifier une tâche posée par SYSTEM.
 
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,8 @@ const GROUPE_UTILISATEURS: &str = "S-1-5-32-545";
 /// Droits de la tâche, posés explicitement : SYSTEM et administrateurs ; lecture et exécution seules pour les autres.
 /// Audit de #101, S101-01 : le nom est public, un compte standard a pu créer la tâche avant nous
 const DROITS_TACHE: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;AU)";
+/// Droits du fichier de définition : SYSTEM et administrateurs seuls, posés dès la création
+const DROITS_DEFINITION: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)";
 /// `schtasks` peut poser une question : pas d'entrée, et 60 s au plus. L'action du MSI est synchrone, le service attend
 /// (audit de #101, S101-08)
 const DUREE_MAX_SCHTASKS: Duration = Duration::from_secs(60);
@@ -95,20 +97,71 @@ fn schtasks(arguments: &[&str]) -> Result<(), String> {
 
 /// Tâche relue conforme à ce qui a été posé (pur, testé) : commande, arguments, groupe, jamais élevée. `relue` est la sortie
 /// de `schtasks /Query /XML` : Windows y omet les valeurs par défaut, dont `<RunLevel>LeastPrivilege` (constaté en VM le
-/// 2026-10-31), et y échappe le chemin de la même façon
+/// 2026-10-31), et y échappe le chemin de la même façon. Une seule action, un seul compte, et aucun élément que
+/// `definition_tache` ne pose pas parmi les actions, les déclencheurs et les données libres (D-4, suite) ; les autres éléments ne sont pas comparés
 pub fn definition_conforme(relue: &str, interface: &str) -> bool {
-    let r = relue.to_lowercase();
-    r.contains(&format!("<command>{}</command>", echappe_xml(interface).to_lowercase()))
+    let Some(r) = sans_commentaires(&relue.to_lowercase()) else { return false };
+    let noms = elements(&r);
+    let nombre = |n: &str| noms.iter().filter(|e| **e == n).count();
+    ["actions", "exec", "command", "arguments", "principal", "groupid"].iter().all(|n| nombre(n) == 1)
+        && ["comhandler", "sendemail", "showmessage", "data", "userid"].iter().all(|n| nombre(n) == 0)
+        && noms.iter().all(|e| !e.ends_with("trigger") || (["logontrigger", "timetrigger"].contains(e) && nombre(e) == 1))
+        && r.contains(&format!("<command>{}</command>", echappe_xml(interface).to_lowercase()))
         && r.contains("<arguments>--cache --relance</arguments>")
         && r.contains(&format!("<groupid>{}</groupid>", GROUPE_UTILISATEURS.to_lowercase()))
         && !r.contains("highestavailable")
         && !r.contains("<userid>")
 }
 
+/// Texte sans commentaires ni CDATA, dont le contenu n'est pas du balisage ; None si l'un d'eux n'est jamais fermé (pur)
+fn sans_commentaires(x: &str) -> Option<String> {
+    let mut sortie = String::with_capacity(x.len());
+    let mut reste = x;
+    while let Some(p) = reste.find("<!") {
+        let (ouverture, fin) = if reste[p..].starts_with("<!--") { ("<!--", "-->") } else if reste[p..].starts_with("<![cdata[") { ("<![cdata[", "]]>") } else { return None };
+        sortie.push_str(&reste[..p]);
+        let apres = &reste[p + ouverture.len()..];
+        reste = &apres[apres.find(fin)? + fin.len()..];
+    }
+    sortie.push_str(reste);
+    Some(sortie)
+}
+
+/// Noms des éléments ouverts, sans préfixe d'espace de noms (pur) ; `x` est en minuscules et sans commentaires
+fn elements(x: &str) -> Vec<&str> {
+    x.split('<').skip(1).filter(|b| !b.starts_with(['/', '?']))
+        .map(|b| b.split(|c: char| c.is_whitespace() || c == '>' || c == '/').next().unwrap_or(""))
+        .map(|n| n.rsplit(':').next().unwrap_or(n)).collect()
+}
+
+/// Fichier de définition, dans le profil de SYSTEM : hors du dossier d'installation, qui peut être choisi ailleurs que dans
+/// Program Files. Service en 64 bits, comme le `schtasks.exe` de System32 : même chemin pour les deux
+pub fn fichier_definition() -> PathBuf {
+    Path::new(&crate::natif::dossier_systeme()).join("config").join("systemprofile").join("deR4Tizer-relance-tache.xml")
+}
+
+/// Écrit la définition dans un fichier neuf (droits dès la création), le passe à `lancer`, puis le retire dans tous les cas.
+/// Un reste d'un arrêt brutal est retiré d'abord ; un lien de ce nom l'est sans être suivi, un dossier fait échouer
+pub fn avec_definition(fichier: &Path, octets: &[u8], droits: &str, lancer: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
+    struct Retrait<'a>(&'a Path);
+    impl Drop for Retrait<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.0);
+        }
+    }
+    let _retrait = Retrait(fichier);
+    match std::fs::remove_file(fichier) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{} : {e}", fichier.display())),
+        _ => {}
+    }
+    crate::natif::ecrire_fichier_protege(fichier, octets, droits).map_err(|e| format!("{} : {e}", fichier.display()))?;
+    lancer(fichier)
+}
+
 /// Pose la tâche : action du MSI, en SYSTEM. Toute tâche de ce nom est d'abord supprimée (S101-01 : `/F` pourrait garder les
 /// droits d'une tâche créée par un compte standard), puis la création se fait sans `/F` : si quelqu'un l'a recréée
 /// entre-temps, elle échoue, et SAN-010 finira par le signaler. Relecture ensuite : commande et droits ; écart, tâche retirée.
-/// Le fichier de définition passe par le dossier d'installation (administrateurs seulement), puis il est effacé
+/// La définition passe par un fichier neuf du profil de SYSTEM, jamais par le dossier d'installation (D-4, suite), retiré ensuite
 pub fn poser() -> Result<(), String> {
     retirer()?;
     // À échéance : l'action du MSI attend ici, service arrêté, et un compte standard peut bloquer cette suppression (S103-01)
@@ -118,12 +171,9 @@ pub fn poser() -> Result<(), String> {
     let service = std::env::current_exe().map_err(|e| e.to_string())?;
     let dossier = service.parent().ok_or("dossier du service introuvable")?;
     let interface = dossier.join("deR4Tizer.exe");
-    let fichier = dossier.join("relance-tache.xml");
     let octets: Vec<u8> = "\u{feff}".encode_utf16().chain(definition_tache(&interface.to_string_lossy()).encode_utf16()).flat_map(u16::to_le_bytes).collect();
-    crate::commun::ecrire_fichier(&fichier, octets).map_err(|e| format!("{} : {e}", fichier.display()))?;
-    let resultat = schtasks(&["/Create", "/TN", NOM_TACHE, "/XML", &fichier.to_string_lossy()]);
-    let _ = std::fs::remove_file(Path::new(&fichier));
-    resultat?;
+    avec_definition(&fichier_definition(), &octets, DROITS_DEFINITION,
+        |fichier| schtasks(&["/Create", "/TN", NOM_TACHE, "/XML", &fichier.to_string_lossy()]))?;
     if let Err(e) = verifier(&interface.to_string_lossy()) {
         let _ = retirer();
         return Err(format!("tâche retirée : {e}"));

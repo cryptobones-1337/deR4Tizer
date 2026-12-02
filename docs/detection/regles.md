@@ -1194,14 +1194,16 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
 |---|---|---|---|---|
 | INT-001 | Failure of the protection of the data folder (fail closed) | `protection.rs` | Critical | aucune (none) |
 | INT-002 | Command pipe already taken by another process (squatting) | `canal.rs` | Critical | aucune (none) |
-| INT-003 | Installation folder modifiable by another account (audit of 2026-11-23, A-4-1) | `protection.rs` | Critical | aucune (none) |
+| INT-003 | Installation folder modifiable by another account (audit of 2026-11-23, A-4-1), or containing an element that is not part of the package (audit of 2026-11-29, D-4) | `protection.rs` | Critical | aucune (none) |
 
 - **Rationale**: a badly protected data folder or a squatted pipe would give control over the service; an installation
   folder modifiable by another account would let a program or a DLL be run there as SYSTEM.
 - **Telemetry**: none external (checks by the service itself).
-- **Expected false positives**: none known.
+- **Expected false positives**: INT-003: a file added by an administrator in the installation folder (log, copy of a
+  program, temporary file left by an interrupted installation). INT-001, INT-002: none known.
 - **Tests**: existing: `lot1_alerte_critique_locale_en_echec` (INT-001), `lot5_canal_squat_pid_et_alerte_critique`
-  (INT-002), `audit_a_4_1_dossier_installation_protege` (INT-003, decision and wiring); 3a (first startup in
+  (INT-002), `audit_a_4_1_dossier_installation_protege` and
+  `audit_d_4_contenu_du_dossier_d_installation` (INT-003, decision and wiring); 3a (first startup in
   fail closed) for INT-001. INT-003 on a real redirected installation: to be measured in a VM.
 
 ## SAN: deR4Tizer health (phase 4)
@@ -1215,8 +1217,8 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
 | SAN-010 | Interface absent from an active session for more than 15 min (after a grace period of 5 min at session opening or at service startup), despite the restart task | `sante.rs`, `natif.rs` | Critical (maintainer's decision, 2026-10-31: without an interface, a local finding is seen by no one) | aucune (none) |
 | SAN-011 | Interface repeatedly stopped: 3 disappearances within one hour in the same session | `sante.rs`, `natif.rs` | Alert | aucune (none) |
 | SAN-012 | Alerts not followed for lack of room: more than 500 unclosed incidents (the alert stays in `alertes.json`) | `sante.rs` | Critical | aucune (none) |
-| SAN-013 | Mini-SIEM history incomplete: events lost (queue of 20,000 full), events not written (file of the day at the cap of 1 GB / 30, about 34 MB, or impossible to open or to write, or event with an unreadable time), or file of a previous day deleted because of the total size (1 GB); or service log incomplete (lines not written to `journal.txt`) | `sante.rs`, `siem.rs`, `commun.rs` | Alert | aucune (none) |
-| SAN-014 | Configuration present but not loaded: `config.json` unreadable, refused (owner, hard links) or malformed after three attempts; the service runs with the default configuration and does not rewrite the file | `sante.rs`, `moniteur.rs`, `commun.rs` | Critical | aucune (none) |
+| SAN-013 | Mini-SIEM history incomplete: events lost (queue of 20,000 full), events not written (file of the day at the cap of 1 GB / 30, about 34 MB, or impossible to open or to write, or event with an unreadable time), or file of a previous day deleted because of the total size (1 GB); or service log incomplete (lines not written to `journal.txt`); or history of alerts or incident tracking set aside (each one said, numbered since the start; several files seen together in one finding) | `sante.rs`, `siem.rs`, `commun.rs` | Alert | aucune (none) |
+| SAN-014 | Configuration present but not loaded: `config.json` unreadable, refused (owner, hard links) or malformed after three attempts; the service runs with the default configuration and does not rewrite the file. Also `lecteurs.json` read but malformed: no account keeps the read access | `sante.rs`, `moniteur.rs`, `commun.rs`, `protection.rs` | Critical | aucune (none) |
 | SAN-016 | Default audit subcategories of Windows 11 read at 0 on a machine where an earlier version of deR4Tizer wrote `audit.csv`, which set to 0 every subcategory absent from the file | `baseline.rs`, `sante.rs` | Alert | aucune (none) |
 
 - **Rationale**: a switched-off collection silences the rules that depend on it; without a finding, this silence looks like
@@ -1307,7 +1309,11 @@ VM (Defender is untouchable) and remain at best "tested in the lab".
   malformed content or a refusal); if not loaded at startup, the configuration stays the default one, `config.json` is
   never rewritten until the next startup, the commands that would write it are refused with the reason, the Health page
   says so ("Configuration" line) and SAN-014 is raised immediately, then once per 24 h at most as long as the state lasts. No
-  finding when the protection of the folder fails (INT-001 already says so). The same rule applies to any file read by
+  finding when the protection of the folder fails (INT-001 already says so). Also raised, once per episode then once per
+  24 h, when `lecteurs.json` is read but malformed (no reader, file never repaired; numbered, so a new episode of the same day is not dropped as a repeat); the same text goes to the Windows event
+  log (Application), since a standard account can then no longer read the list of alerts; tests
+  `d8_lecteurs_non_charges_jamais_reecrits`, `d8_lecteurs_mal_formes_dits_et_fermes`, run in a VM on this batch alone, and once, green, on the integrated tree. SAN-013, history of alerts
+  set aside: test `d3_historique_mis_de_cote_dit`, run in a VM on this batch alone, and once, green, on the integrated tree. The rule of `config.json` applies to any file read by
   `commun::lire` (blocks, "known" databases, firewall history, network state…): present but not loaded, it
   is no longer rewritten as long as a read has not loaded it or seen it absent. Tests: `lot_a_lecture_absent_distinct_de_illisible`,
   `lot_a_fichier_non_charge_jamais_reecrit`, `lot_a_configuration_non_chargee_et_san014`. Trial in a VM still to be done.

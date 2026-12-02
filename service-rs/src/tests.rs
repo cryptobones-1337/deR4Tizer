@@ -3727,6 +3727,819 @@ fn lot_a_fichier_non_charge_jamais_reecrit() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// D-3 : alertes.json présent mais impossible à lire (verrou) : nouvel essai borné, puis rien n'est réécrit avant une mise
+/// de côté réussie ; absent ou lu : comme avant
+#[test]
+fn d3_lecture_impossible_retient_la_reecriture() {
+    use crate::commun::{ecriture_alertes_permise_de, lire_alertes_de, Lecture, MiseDeCoteEnAttente, ESSAIS_LECTURE};
+    let d = dossier_test("d3-lecture-impossible");
+    let f = d.join("alertes.json");
+    let une = || Lecture::Octets(br#"[{"Id":"a"}]"#.to_vec());
+    // Verrou durable
+    let attente = MiseDeCoteEnAttente::default();
+    let mut n = 0;
+    assert!(lire_alertes_de(&f, &mut || { n += 1; Lecture::Erreur("verrou".into()) }, &attente).is_empty());
+    assert!(attente.lock().unwrap().is_some_and(|(_, copie)| !copie), "réécriture retenue jusqu'à une mise de côté (déplacement)");
+    assert_eq!(n, ESSAIS_LECTURE, "nouvel essai borné");
+    // Présence du fichier impossible à établir (nom refusé par Windows) : ce n'est pas une absence
+    let mut rien = Vec::new();
+    assert!(!ecriture_alertes_permise_de(&d.join("al\0ertes.json"), &mut rien, &mut || Lecture::Erreur("nom".into()), &attente), "illisible pris pour absent");
+    assert!(attente.lock().unwrap().is_some());
+    // Témoin : fichier disparu entre-temps, rien à perdre
+    assert!(ecriture_alertes_permise_de(&f, &mut rien, &mut || Lecture::Absent, &attente) && rien.is_empty() && attente.lock().unwrap().is_none(), "absent : écriture permise");
+    // Témoins : verrou passager, absent
+    let attente = MiseDeCoteEnAttente::default();
+    let mut n = 0;
+    let lues = lire_alertes_de(&f, &mut || { n += 1; if n < ESSAIS_LECTURE { Lecture::Erreur("verrou".into()) } else { une() } }, &attente);
+    assert!(lues.len() == 1 && attente.lock().unwrap().is_none(), "verrou passager : historique lu");
+    assert!(lire_alertes_de(&f, &mut || Lecture::Absent, &attente).is_empty() && attente.lock().unwrap().is_none());
+    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "rien n'a été créé");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// D-3 : alertes.json tenu sans partage pendant la lecture du démarrage : rien n'est écrit tant qu'il est tenu, et l'échec
+/// est rendu (S-02). Relâché : relu et fusionné en tête, sans doublon d'Id, sans mise de côté (S-03) ; toujours illisible,
+/// ou lu en partie : mis de côté, intact (avant : remplacé par la liste en mémoire)
+#[test]
+fn d3_alertes_tenues_au_demarrage_jamais_perdues() {
+    use crate::commun::{ecrire_alertes_de, lire_alertes_de, lire_controle_avec, Alerte, Lecture, MiseDeCoteEnAttente, TAILLE_MAX_ALERTES};
+    use std::os::windows::fs::OpenOptionsExt;
+    let alerte = |id: &str| Alerte { id: id.into(), ..Default::default() };
+    let ids = |l: &[Alerte]| l.iter().map(|a| a.id.clone()).collect::<Vec<_>>();
+    // (nom, contenu d'origine, lecture rendue illisible après le relâchement, fusion attendue)
+    for (cas, origine, illisible, fusion) in [
+        ("fusion", &br#"[{"Id":"a"},{"Id":"b"},{"Id":"nouvelle"},{"Id":""},{"Id":""}]"#[..], false, true),
+        ("illisible", &br#"[{"Id":"a"},{"Id":"b"}]"#[..], true, false),
+        ("partiel", &br#"[{"Id":"a"},{"Score":"x"}]"#[..], false, false),
+        ("mal-forme", &b"{"[..], false, false),
+    ] {
+        let d = dossier_test(&format!("d3-alertes-{cas}"));
+        let f = d.join("alertes.json");
+        std::fs::write(&f, origine).unwrap();
+        let mut lire = || lire_controle_avec(&f, false, false, false, TAILLE_MAX_ALERTES, &|_| true);
+        let attente = MiseDeCoteEnAttente::default();
+        let mut alertes;
+        {
+            let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+            alertes = lire_alertes_de(&f, &mut lire, &attente);
+            assert!(alertes.is_empty(), "{cas} : fichier tenu, rien n'est lu");
+            alertes.push(alerte("nouvelle"));
+            assert!(!ecrire_alertes_de(&f, &mut alertes, &mut lire, &attente), "{cas} : fichier tenu, échec rendu");
+            assert_eq!(ids(&alertes), ["nouvelle"], "{cas} : gardée en mémoire");
+        }
+        assert_eq!(std::fs::read(&f).unwrap(), origine, "{cas} : réécriture retenue");
+        // Relâché, sans alerte neuve
+        let ecrit = if illisible {
+            ecrire_alertes_de(&f, &mut alertes, &mut || Lecture::Erreur("verrou".into()), &attente)
+        } else {
+            ecrire_alertes_de(&f, &mut alertes, &mut lire, &attente)
+        };
+        assert!(ecrit && attente.lock().unwrap().is_none(), "{cas} : relâché, écrit");
+        let attendus: &[&str] = if fusion { &["a", "b", "", "", "nouvelle"] } else { &["nouvelle"] };
+        assert_eq!(ids(&alertes), attendus, "{cas}");
+        assert_eq!(ids(&serde_json::from_slice::<Vec<Alerte>>(&std::fs::read(&f).unwrap()).unwrap()), attendus, "{cas} : fichier");
+        let cote: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()).filter(|p| *p != f).collect();
+        assert_eq!(cote.len(), usize::from(!fusion), "{cas} : {cote:?}");
+        if let Some(c) = cote.first() {
+            assert_eq!(std::fs::read(c).unwrap(), origine, "{cas} : historique d'origine intact");
+            let nom = c.file_name().unwrap().to_string_lossy().to_string();
+            assert!(crate::commun::historique_alertes_existe(&[nom.clone()]), "{nom} compte comme historique");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+/// Historique des alertes mis de côté (décision du 2026-11-30) : jamais rechargé, mais dit à l'utilisateur par SAN-013 dans la
+/// liste des alertes, avec le nom du fichier gardé. Déplacement et copie partielle ; une fois par fichier
+#[test]
+fn d3_historique_mis_de_cote_dit() {
+    use crate::commun::{historiques_mis_de_cote, lire_alertes_de, Lecture, MiseDeCoteEnAttente};
+    // Mise de côté réelle : son nom est retenu (dossier de travail ; d'autres tests peuvent en ajouter)
+    for (cas, contenu) in [("illisible", &b"{"[..]), ("partiel", &br#"[{"Id":"a"},{"Score":"x"}]"#[..])] {
+        let d = dossier_test(&format!("d3-dit-{cas}"));
+        let f = d.join("alertes.json");
+        std::fs::write(&f, contenu).unwrap();
+        lire_alertes_de(&f, &mut || Lecture::Octets(contenu.to_vec()), &MiseDeCoteEnAttente::default());
+        let cote = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).find(|n| n != "alertes.json").expect("mis de côté");
+        assert!(cote.contains(cas) && historiques_mis_de_cote().noms.contains(&cote), "{cas} : {cote}");
+        assert_eq!(std::fs::read(d.join(&cote)).unwrap(), contenu, "{cas} : gardé tel quel");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    // Constat
+    let notes = |noms: &[String]| {
+        let mut h = crate::commun::HistoriquesMisDeCote::default();
+        noms.iter().for_each(|n| h.noter(n));
+        h
+    };
+    let mut s = crate::sante::Sante::default();
+    assert!(s.observer_historique(&notes(&[])).is_none());
+    let un = ["alertes-non-lu-20261201000000.json".to_string()];
+    let a = s.observer_historique(&notes(&un)).expect("dit dès qu'il est vu");
+    let premiere = crate::moniteur::cle_alerte(&a);
+    assert_eq!(sante_regles(&[a.clone()]), [("SAN-013".to_string(), "Alerte".to_string(), "historique mis de côté".to_string())]);
+    assert!(a.raisons.contains(&un[0]) && a.raisons.contains("ne sont plus dans la liste") && a.raisons.contains("pas rechargé"), "{}", a.raisons);
+    assert!(a.raisons.contains("refuse") && a.raisons.contains("incidents") && !a.raisons.contains("illisible en entier"), "{}", a.raisons);
+    assert!(s.observer_historique(&notes(&un)).is_none(), "une fois par fichier");
+    // B-2 : seconde mise de côté le même jour : clé de dédoublonnage (24 h) différente, sinon la seconde serait avalée, même
+    // sous le même nom (élément écarté au démarrage)
+    for second in ["alertes-partiel-20261201000001.json", "alertes-non-lu-20261201000000.json"] {
+        let mut s = crate::sante::Sante::default();
+        s.observer_historique(&notes(&un)).unwrap();
+        let deux = [un[0].clone(), second.to_string()];
+        let a = s.observer_historique(&notes(&deux)).expect("fichier de plus");
+        assert!(a.raisons.contains(second) && (second == un[0] || !a.raisons.contains(&un[0])), "{}", a.raisons);
+        assert_ne!(crate::moniteur::cle_alerte(&a), premiere, "{}", a.raisons);
+    }
+    // Liste longue : texte borné, le compte reste exact, noms gardés bornés (B-5)
+    let beaucoup: Vec<String> = (0..250).map(|i| format!("alertes-illisible-{i}.json")).collect();
+    let h = notes(&beaucoup);
+    assert_eq!((h.total, h.noms.len()), (250, 100));
+    let mut s = crate::sante::Sante::default();
+    let a = s.observer_historique(&h).unwrap();
+    assert!(a.raisons.contains("250 fichier(s)") && a.raisons.chars().count() < 1000, "{}", a.raisons);
+    assert!(s.observer_historique(&h).is_none());
+    let mut un_de_plus = h.clone();
+    un_de_plus.noter("alertes-non-lu-9.json");
+    let b = s.observer_historique(&un_de_plus).expect("au-delà des noms gardés, le compte le dit encore");
+    assert!(b.raisons.contains("1 fichier(s)") && crate::moniteur::cle_alerte(&b) != crate::moniteur::cle_alerte(&a), "{}", b.raisons);
+    // Nom choisi par un autre compte (élément écarté) : ni contrôle, ni sens d'écriture, longueur bornée
+    let h = notes(&[format!("alertes-\u{202E}\u{200B}\n{}.json", "x".repeat(500))]);
+    assert!(h.noms[0].chars().count() <= 120 && !h.noms[0].chars().any(|c| c.is_control() || crate::siem::mise_en_forme(c)), "{:?}", h.noms[0]);
+    assert!(include_str!("moniteur.rs").contains("constats.extend(sante.observer_historique(&commun::historiques_mis_de_cote()));"));
+}
+
+/// S-08 : alertes.json refusé par le contrôle (propriétaire, lien, liens physiques) n'est jamais remplacé : rien n'en est lu,
+/// il est mis de côté avant la première écriture (avant : écrasé) ; contrôle de nouveau bon à ce moment, il est repris
+#[test]
+fn d3_alertes_refusees_jamais_ecrasees() {
+    use crate::commun::{ecrire_alertes_de, lire_alertes_de, Alerte, Lecture, MiseDeCoteEnAttente};
+    let origine = br#"[{"Id":"a"}]"#;
+    for (cas, repris) in [("refuse", false), ("repris", true)] {
+        let d = dossier_test(&format!("d3-{cas}"));
+        let f = d.join("alertes.json");
+        std::fs::write(&f, origine).unwrap();
+        let attente = MiseDeCoteEnAttente::default();
+        let mut n = 0;
+        assert!(lire_alertes_de(&f, &mut || { n += 1; Lecture::Refusee("propriétaire") }, &attente).is_empty(), "{cas} : rien n'est lu");
+        assert_eq!(n, 1, "{cas} : un refus n'est pas réessayé");
+        assert!(attente.lock().unwrap().is_some(), "{cas} : réécriture retenue");
+        assert_eq!(std::fs::read(&f).unwrap(), origine, "{cas} : rien n'est déplacé à la lecture");
+        let mut alertes = vec![Alerte { id: "n".into(), ..Default::default() }];
+        let mut lire = || if repris { Lecture::Octets(origine.to_vec()) } else { Lecture::Refusee("propriétaire") };
+        assert!(ecrire_alertes_de(&f, &mut alertes, &mut lire, &attente) && attente.lock().unwrap().is_none(), "{cas} : écrit");
+        let ecrites: Vec<String> = serde_json::from_slice::<Vec<Alerte>>(&std::fs::read(&f).unwrap()).unwrap().into_iter().map(|a| a.id).collect();
+        assert_eq!(ecrites, if repris { vec!["a", "n"] } else { vec!["n"] }, "{cas}");
+        let cote: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()).filter(|p| *p != f).collect();
+        assert_eq!(cote.len(), usize::from(!repris), "{cas} : {cote:?}");
+        assert!(cote.iter().all(|c| std::fs::read(c).unwrap() == origine), "{cas} : fichier refusé intact");
+        assert!(cote.iter().all(|c| c.file_name().unwrap().to_string_lossy().starts_with("alertes-refuse-")), "{cas} : raison du nom");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    // Lien à la place du fichier : le lien seul est déplacé, sa cible n'est ni lue ni écrite
+    let d = dossier_test("d3-refuse-lien");
+    let (f, cible) = (d.join("alertes.json"), d.join("cible"));
+    std::fs::create_dir(&cible).unwrap();
+    jonction(&f, &cible);
+    let attente = MiseDeCoteEnAttente::default();
+    lire_alertes_de(&f, &mut || Lecture::Refusee("lien"), &attente);
+    let mut alertes = vec![Alerte { id: "n".into(), ..Default::default() }];
+    assert!(ecrire_alertes_de(&f, &mut alertes, &mut || Lecture::Refusee("lien"), &attente));
+    assert!(std::fs::symlink_metadata(&f).unwrap().is_file() && std::fs::read_dir(&cible).unwrap().next().is_none());
+    let liens: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("alertes-")).collect();
+    assert_eq!(liens.len(), 1, "lien gardé de côté");
+    for e in liens {
+        std::fs::remove_dir(e.path()).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// S-03 : l'historique relu ne dépasse pas la borne de 1000 (les plus anciennes partent) ; sans attente, aucune relecture
+#[test]
+fn d3_historique_relu_borne() {
+    use crate::commun::{ecrire_alertes_de, Alerte, Lecture, MiseDeCoteEnAttente};
+    let d = dossier_test("d3-borne");
+    let f = d.join("alertes.json");
+    let vieilles: Vec<Alerte> = (0..1000).map(|i| Alerte { id: format!("v{i}"), ..Default::default() }).collect();
+    let octets = serde_json::to_vec(&vieilles).unwrap();
+    std::fs::write(&f, &octets).unwrap();
+    let attente: MiseDeCoteEnAttente = std::sync::Mutex::new(Some(("non-lu", false)));
+    let mut alertes = vec![Alerte { id: "n".into(), ..Default::default() }];
+    assert!(ecrire_alertes_de(&f, &mut alertes, &mut || Lecture::Octets(octets.clone()), &attente));
+    assert_eq!((alertes.len(), alertes[0].id.as_str(), alertes[999].id.as_str()), (1000, "v1", "n"));
+    let mut lectures = 0;
+    assert!(ecrire_alertes_de(&f, &mut alertes, &mut || { lectures += 1; Lecture::Absent }, &attente));
+    assert_eq!(lectures, 0, "pas d'attente : pas de relecture");
+    // Remplacement impossible (tenu sans partage de suppression) : échec rendu, à retenter
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(&f).unwrap();
+        assert!(!ecrire_alertes_de(&f, &mut alertes, &mut || Lecture::Absent, &attente), "remplacement impossible : échec rendu");
+    }
+    assert!(ecrire_alertes_de(&f, &mut alertes, &mut || Lecture::Absent, &attente), "relâché : écrit");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// S-02 : alertes non écrites retentées sans alerte neuve, à cadence bornée, et à l'arrêt ; le drapeau n'est levé qu'après
+/// un succès
+#[test]
+fn d3_alertes_non_ecrites_retentees() {
+    use crate::moniteur::essai_alertes_du;
+    use std::time::Duration;
+    let (zero, long) = (Duration::ZERO, Duration::from_secs(30));
+    assert!(essai_alertes_du(true, false, zero) && essai_alertes_du(true, true, zero), "alerte neuve : aussitôt");
+    assert!(!essai_alertes_du(false, false, long), "rien à écrire");
+    assert!(!essai_alertes_du(false, true, long - Duration::from_secs(1)), "cadence bornée");
+    assert!(essai_alertes_du(false, true, long), "nouvel essai sans alerte neuve");
+    let m = include_str!("moniteur.rs").replace("\r\n", "\n");
+    let corps = |debut: &str| {
+        let c = &m[m.find(debut).unwrap_or_else(|| panic!("{debut}"))..];
+        c[..c.find("\n    }\n").unwrap()].to_string()
+    };
+    assert!(corps("    fn passage(&mut self) {").contains("if essai_alertes_du(alertes_modifiees, self.alertes_a_ecrire, self.dernier_essai_alertes.elapsed()) {\n            self.ecrire_alertes();"));
+    assert!(corps("    pub fn arreter(&mut self) {").contains("if modifiees || self.alertes_a_ecrire {\n            self.ecrire_alertes();"));
+    assert!(corps("    fn ecrire_alertes(&mut self) {").contains("self.alertes_a_ecrire = !commun::ecrire_alertes(&mut self.alertes);\n        self.dernier_essai_alertes = Instant::now();"));
+    assert_eq!(m.matches("self.alertes_a_ecrire = ").count(), 1);
+}
+
+/// R-1 : historique pas lu au démarrage : une écriture est à tenter sans alerte neuve, qui le relit et l'écrit
+#[test]
+fn d3_historique_non_lu_repris_sans_alerte_neuve() {
+    use crate::commun::{alertes_en_attente_de, ecrire_alertes_de, lire_alertes_de, Lecture, MiseDeCoteEnAttente};
+    let d = dossier_test("d3-sans-alerte-neuve");
+    let f = d.join("alertes.json");
+    let origine = br#"[{"Id":"a"}]"#;
+    std::fs::write(&f, origine).unwrap();
+    let attente = MiseDeCoteEnAttente::default();
+    let mut lue = || Lecture::Octets(origine.to_vec());
+    assert_eq!(lire_alertes_de(&f, &mut lue, &attente).len(), 1);
+    assert!(!alertes_en_attente_de(&attente), "témoin : lu, rien à écrire");
+    let mut alertes = lire_alertes_de(&f, &mut || Lecture::Erreur("verrou".into()), &attente);
+    assert!(alertes.is_empty() && alertes_en_attente_de(&attente), "pas lu : écriture à tenter");
+    assert!(ecrire_alertes_de(&f, &mut alertes, &mut lue, &attente) && !alertes_en_attente_de(&attente));
+    assert_eq!(alertes.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["a"], "historique repris");
+    let _ = std::fs::remove_dir_all(&d);
+    let m = include_str!("moniteur.rs");
+    let i = m.find("alertes_a_ecrire: commun::alertes_en_attente(),").expect("drapeau initial");
+    assert!(m.find("alertes: commun::lire_alertes(),").unwrap() < i, "évalué après la lecture");
+}
+
+/// R-2 : racine non vérifiée : ni relecture, ni absence retenue, ni mise de côté (structure : hors SYSTEM, la garde laisse
+/// toujours passer)
+#[test]
+fn d3_attente_gardee_si_la_racine_n_est_pas_verifiee() {
+    let c = include_str!("commun.rs").replace("\r\n", "\n");
+    let c = &c[c.find("pub fn ecriture_alertes_permise_de(").unwrap()..];
+    let c = &c[..c.find("\n}\n").unwrap()];
+    let garde = c.find("if garde_racine(f).is_err() {\n        return false;").expect("garde absente");
+    for suite in ["= lire()", "symlink_metadata(f)", "mettre_alertes_de_cote(f", "*attente = None"] {
+        assert!(garde < c.find(suite).unwrap(), "{suite} avant la garde");
+    }
+}
+
+/// S-06 : la mise de côté, renommage compris, passe par la garde de la racine
+#[test]
+fn d3_mise_de_cote_par_la_garde_de_la_racine() {
+    let c = include_str!("commun.rs").replace("\r\n", "\n");
+    let c = &c[c.find("fn mettre_alertes_de_cote(").unwrap()..];
+    let c = &c[..c.find("\n}\n").unwrap()];
+    let garde = c.find("if garde_racine(f).is_err() {\n        return false;").expect("garde absente");
+    assert!(garde < c.find("fs::rename(f, &dest)").unwrap());
+}
+
+/// S-04 : lecteurs.json lisible mais pas remplaçable (tenu sans partage de suppression) : l'échec est rendu, aucun droit
+/// n'est posé
+#[test]
+fn d8_liste_non_enregistree_aucun_droit_pose() {
+    use crate::protection::{autoriser_dans, Lecteur};
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = dossier_test("d8-non-enregistree");
+    let nom = "d8-non-enregistree.json";
+    let f = d.join(nom);
+    let un = serde_json::to_vec(&[lecteur_test(1)]).unwrap();
+    std::fs::write(&f, &un).unwrap();
+    let poses = std::cell::Cell::new(0);
+    let poser = |_: Option<&[Lecteur]>| {
+        poses.set(poses.get() + 1);
+        Ok::<(), String>(())
+    };
+    let compte = |_: &str| "compte".to_string();
+    {
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(&f).unwrap();
+        let e = autoriser_dans(nom, &f, &lecteur_test(2).sid, &compte, &poser).unwrap_err();
+        assert!(e.contains("non enregistrée"), "{e}");
+        assert_eq!(poses.get(), 0, "aucun droit posé");
+        // Témoin : compte déjà inscrit, rien à enregistrer, droits reposés
+        assert!(autoriser_dans(nom, &f, &lecteur_test(1).sid, &compte, &poser).is_ok() && poses.get() == 1);
+    }
+    assert_eq!(std::fs::read(&f).unwrap(), un, "liste intacte");
+    assert!(autoriser_dans(nom, &f, &lecteur_test(2).sid, &compte, &poser).is_ok() && poses.get() == 2, "relâché : enregistré");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// S-01 : comptes autorisés non chargés au démarrage : les lecteurs sont retirés d'un sous-dossier à droits propres
+/// (chronologies), fichiers déjà présents compris ; absent, il n'est pas créé
+#[test]
+fn d8_lecteurs_retires_des_chronologies_au_demarrage() {
+    use crate::natif::{lire_securite, poser_droits};
+    use crate::protection::{droits_conformes_pour, retirer_lecteurs_avec, SID_ADMINISTRATEURS as BA, SID_SYSTEME as SY};
+    let d = dossier_test("d8-chronologies");
+    let (moi, _) = sddl_test(&d);
+    let lecteur = "S-1-5-32-546";
+    let sans = format!("O:{moi}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{moi})");
+    let conforme = |s: &crate::natif::Securite| droits_conformes_pour(s, &|o: &str| o == moi, &[SY, BA, moi.as_str()], &[]);
+    let retirer = || retirer_lecteurs_avec(&d, "chronologies", &sans, &conforme);
+    let c = d.join("chronologies");
+    assert!(retirer().is_ok() && !c.exists(), "absent : rien n'est créé");
+    std::fs::create_dir(&c).unwrap();
+    poser_droits(&c, &format!("{sans}(A;OICI;0x1200a9;;;{lecteur})")).unwrap();
+    std::fs::write(c.join("a.json"), b"{}").unwrap();
+    let lu = |p: &std::path::Path| lire_securite(p).unwrap().aces.iter().any(|a| a.autorise && a.sid == lecteur);
+    assert!(lu(&c) && lu(&c.join("a.json")), "témoin : le lecteur a l'accès");
+    retirer().unwrap();
+    assert!(!lu(&c), "dossier : lecteur retiré");
+    assert!(!lu(&c.join("a.json")), "fichier déjà présent : lecteur retiré");
+    assert!(conforme(&lire_securite(&c).unwrap()).is_ok() && c.join("a.json").exists());
+    // Jonction à la place : refus, la cible n'est pas touchée
+    std::fs::remove_dir_all(&c).unwrap();
+    let cible = d.join("cible");
+    std::fs::create_dir(&cible).unwrap();
+    let avant = lire_securite(&cible).unwrap().aces;
+    jonction(&c, &cible);
+    assert!(retirer().is_err());
+    assert_eq!(lire_securite(&cible).unwrap().aces, avant);
+    std::fs::remove_dir(&c).unwrap();
+    let _ = std::fs::remove_dir_all(&d);
+    // Câblage : au démarrage seulement, quand la liste n'est pas chargée, avant la fin de la prise en charge
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let i = &p[p.find("fn imposer(").unwrap()..];
+    let i = &i[..i.find("\n}\n").unwrap()];
+    assert!(i.contains("let lecteurs = lecteurs();\n    if "), "{i}");
+    assert_eq!(p.matches("retirer_lecteurs(racine, ").count(), 1);
+}
+
+/// D-3 : alertes.json retenu ne retient pas le suivi des incidents (un compte lecteur qui tient alertes.json ne doit pas
+/// empêcher d'enregistrer suivi-incidents.json)
+#[test]
+fn d3_suivi_des_incidents_ecrit_meme_si_les_alertes_sont_retenues() {
+    let m = include_str!("moniteur.rs").replace("\r\n", "\n");
+    let e = &m[m.find("    fn ecrire_alertes(&mut self) {").unwrap()..];
+    let e = &e[..e.find("\n    }\n").unwrap()];
+    assert!(e.trim_end().ends_with("self.ecrire_suivi();") && e.contains("commun::ecrire_alertes("), "{e}");
+    assert!(!e.contains("return") && !e.contains("if "), "{e}");
+}
+
+/// suivi-incidents.json (décision du 2026-11-30), même règle qu'alertes.json : illisible (verrou, erreur) n'est jamais pris
+/// pour absent, le fichier n'est pas réécrit et sera relu ; mal formé, partiel, trop grand : mis de côté, dit (A-7) ; refusé :
+/// à relire, puis mis de côté s'il l'est toujours ; refus dû à la protection : seulement à relire (A-2)
+#[test]
+fn d3_suivi_illisible_jamais_pris_pour_absent() {
+    use crate::commun::{historiques_mis_de_cote, lire_controle_avec, Lecture, REFUS_PROTECTION};
+    use crate::incidents::{lire_suivi_de, TAILLE_MAX_SUIVI};
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = dossier_test("d3-suivi");
+    let f = d.join("suivi-incidents.json");
+    let origine = br#"[{"Id":"a"},{"Id":"b"}]"#;
+    std::fs::write(&f, origine).unwrap();
+    let lire = || lire_controle_avec(&f, false, false, false, TAILLE_MAX_SUIVI, &|_| true);
+    {
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        for relecture in [false, true] {
+            assert_eq!(lire_suivi_de(&f, lire(), relecture), None, "tenu : à relire, rien n'est conclu");
+        }
+    }
+    // Présence impossible à établir (nom refusé par Windows) : pas une absence
+    assert_eq!(lire_suivi_de(&d.join("su\0ivi.json"), Lecture::Erreur("nom".into()), true), None, "illisible pris pour absent");
+    let (s, permise) = lire_suivi_de(&f, lire(), false).expect("relâché : relu");
+    assert!(s.len() == 2 && permise);
+    // Refus : rien à la première lecture, rien jamais s'il tient à la protection du dossier
+    assert_eq!(lire_suivi_de(&f, Lecture::Refusee("propriétaire"), false), None, "refusé : à relire");
+    for relecture in [false, true] {
+        assert_eq!(lire_suivi_de(&f, Lecture::Refusee(REFUS_PROTECTION), relecture), None, "protection en échec : à relire");
+    }
+    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "rien de déplacé");
+    assert_eq!(std::fs::read(&f).unwrap(), origine);
+    // Décidé par la lecture seule, pas par une seconde question au disque
+    assert_eq!(lire_suivi_de(&f, Lecture::Absent, false), Some((Vec::new(), true)), "absent : vide, écriture permise");
+    // Mis de côté, intact, sous un nom dit à l'utilisateur ; tenu sans partage de suppression : rien n'est permis, à reprendre
+    for (cas, lu, relecture, garde) in [("partiel", Lecture::Octets(br#"[{"Id":"a"},{"Id":5}]"#.to_vec()), false, 1),
+                                        ("illisible", Lecture::Octets(b"{".to_vec()), false, 0), ("illisible", Lecture::Octets(b"\xff".to_vec()), false, 0),
+                                        ("trop-grand", Lecture::TropGrand, false, 0), ("refuse", Lecture::Refusee("propriétaire"), true, 0)] {
+        std::fs::write(&f, origine).unwrap();
+        let copie_de = || match &lu { Lecture::Octets(o) => Lecture::Octets(o.clone()), Lecture::Refusee(r) => Lecture::Refusee(r), _ => Lecture::TropGrand };
+        if cas != "partiel" {
+            let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(&f).unwrap();
+            assert_eq!(lire_suivi_de(&f, copie_de(), relecture), Some((Vec::new(), false)), "{cas} : mise de côté impossible, rien n'est permis");
+            assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "{cas}");
+        }
+        let (s, permise) = lire_suivi_de(&f, copie_de(), relecture).unwrap();
+        assert!(s.len() == garde && permise, "{cas}");
+        assert_eq!(f.exists(), cas == "partiel", "{cas}");
+        let cote = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()).find(|p| *p != f).unwrap_or_else(|| panic!("{cas} : rien de côté"));
+        let nom = cote.file_name().unwrap().to_string_lossy().to_string();
+        assert!(nom.starts_with(&format!("suivi-incidents-{cas}-")) && historiques_mis_de_cote().noms.contains(&nom), "{cas} : {nom}");
+        assert_eq!(std::fs::read(&cote).unwrap(), origine, "{cas} : intact");
+        std::fs::remove_file(&cote).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&d);
+    // Mise de côté par la garde de la racine, comme pour les alertes (S-06)
+    let i = include_str!("incidents.rs").replace("\r\n", "\n");
+    let c = &i[i.find("fn deplacer_de_cote(").unwrap()..];
+    let c = &c[..c.find("\n}\n").unwrap()];
+    assert!(c.find("commun::garde_racine(f).is_err()").expect("garde absente") < c.find("std::fs::rename(f, &cote)").unwrap());
+    assert_eq!(i.matches("std::fs::rename(f, &cote)").count(), 1);
+    // A-2 : racine non vérifiée : ni relu, ni tenu pour absent (structure : hors SYSTEM, la garde laisse toujours passer)
+    for fonction in ["pub fn lire_suivi() ", "pub fn relire_suivi() "] {
+        let c = &i[i.find(fonction).unwrap()..];
+        let c = &c[..c.find("\n}\n").unwrap()];
+        assert!(c.find("if commun::garde_racine(&f).is_err() {\n        return None;").expect("garde absente") < c.find("commun::lecture_suivie(").unwrap());
+    }
+}
+
+/// A-1 : le ménage n'efface que la chronologie d'un incident que ce processus a suivi puis retiré ; jamais celles d'incidents
+/// seulement absents du suivi : fichier absent (déplacé par l'administrateur), trop grand ou illisible mis de côté, lu en partie
+#[test]
+fn d3_chronologies_jamais_effacees_par_simple_absence() {
+    use crate::commun::Lecture;
+    use crate::incidents::{lire_suivi_de, menage_chronologies};
+    use std::collections::HashSet;
+    let ids = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<HashSet<String>>();
+    for (cas, lu) in [("absent", Lecture::Absent), ("trop-grand", Lecture::TropGrand), ("illisible", Lecture::Octets(b"{".to_vec())),
+                      ("partiel", Lecture::Octets(br#"[{"Id":"a"},{"Id":5}]"#.to_vec()))] {
+        let d = dossier_test(&format!("a1-menage-{cas}"));
+        let f = d.join("suivi-incidents.json");
+        if cas != "absent" {
+            std::fs::write(&f, b"[]").unwrap();
+        }
+        let (suivis, permise) = lire_suivi_de(&f, lu, false).unwrap();
+        assert!(permise, "{cas} : écriture permise");
+        let c = d.join("chronologies");
+        std::fs::create_dir(&c).unwrap();
+        for n in ["a.json", "ecarte.json", "lu.txt"] {
+            std::fs::write(c.join(n), b"{}").unwrap();
+        }
+        let present = |n: &str| c.join(n).exists();
+        let mut connus = HashSet::new();
+        let suivis: HashSet<String> = suivis.into_iter().map(|i| i.id).collect();
+        for _ in 0..2 {
+            menage_chronologies(&c, &mut connus, &suivis, true);
+            assert!(present("a.json") && present("ecarte.json") && present("lu.txt"), "{cas} : rien d'effacé");
+        }
+        // Incident suivi par ce processus, puis retiré : sa chronologie seule part, quand elle peut
+        std::fs::write(c.join("neuf.json"), b"{}").unwrap();
+        menage_chronologies(&c, &mut connus, &ids(&["neuf"]), true);
+        assert!(present("neuf.json"), "{cas} : encore suivi");
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(c.join("neuf.json")).unwrap();
+            menage_chronologies(&c, &mut connus, &HashSet::new(), true);
+            assert!(present("neuf.json"), "{cas} : tenu, à reprendre");
+        }
+        // B-4 : suivi pas chargé : rien n'est effacé, mais l'incident vu alors est connu, et sa chronologie part ensuite
+        std::fs::write(c.join("aveugle.json"), b"{}").unwrap();
+        menage_chronologies(&c, &mut connus, &ids(&["aveugle"]), false);
+        menage_chronologies(&c, &mut connus, &HashSet::new(), false);
+        assert!(present("neuf.json") && present("aveugle.json"), "{cas} : suivi pas chargé, rien d'effacé");
+        menage_chronologies(&c, &mut connus, &HashSet::new(), true);
+        assert!(!present("aveugle.json"), "{cas} : vu pendant que le suivi n'était pas chargé");
+        assert!(!present("neuf.json") && present("ecarte.json") && present("lu.txt"), "{cas}");
+        assert!(!connus.contains("neuf"), "{cas} : liste des connus bornée, oublié une fois effacé");
+        // Nom hors de la forme d'un identifiant : jamais suivi sur le disque
+        std::fs::write(d.join("hors.json"), b"{}").unwrap();
+        let mut connus = ids(&[r"..\hors"]);
+        menage_chronologies(&c, &mut connus, &HashSet::new(), true);
+        assert!(d.join("hors.json").exists(), "{cas}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+/// Suivi relu après coup : les incidents du fichier d'abord, ceux ouverts en mémoire ensuite, sans doublon ni perte d'un
+/// incident non clos du fichier ; plafond tenu, ce qui n'y tient pas est compté (SAN-012)
+#[test]
+fn d3_suivi_relu_fusionne() {
+    use crate::incidents::{fusionner_suivi, EtatIncident, IncidentSuivi, MAX_INCIDENTS};
+    let inc = |id: &str, etat| IncidentSuivi { id: id.into(), etat, ..Default::default() };
+    let (o, c) = (EtatIncident::Ouvert, EtatIncident::Clos);
+    let ids = |s: &[IncidentSuivi]| s.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+    let (s, perdus) = fusionner_suivi(vec![inc("a", c), inc("b", o)], vec![inc("b", c), inc("n", o)]);
+    assert_eq!((ids(&s), perdus), (vec!["a".to_string(), "b".into(), "n".into()], 0));
+    assert_eq!(s[1].etat, c, "suivi lu en partie puis relu : la version en mémoire, complétée depuis, l'emporte");
+    assert_eq!(fusionner_suivi(Vec::new(), vec![inc("n", o)]).0.len(), 1);
+    // Plein d'incidents non clos : ceux du fichier restent, les nouveaux sont comptés
+    let pleins: Vec<_> = (0..MAX_INCIDENTS).map(|i| inc(&format!("v{i}"), o)).collect();
+    let (s, perdus) = fusionner_suivi(pleins.clone(), vec![inc("n", o), inc("m", o)]);
+    assert_eq!((s.len(), perdus, ids(&s)), (MAX_INCIDENTS, 2, ids(&pleins)));
+    // Plein avec des clos : les plus anciens clos partent
+    let mut avec_clos = pleins;
+    avec_clos[3].etat = c;
+    let (s, perdus) = fusionner_suivi(avec_clos, vec![inc("n", o), inc("m", o)]);
+    assert_eq!((s.len(), perdus), (MAX_INCIDENTS, 1));
+    assert!(ids(&s).contains(&"n".to_string()) && !ids(&s).contains(&"v3".to_string()));
+}
+
+/// Câblage du moniteur : suivi relu avant toute écriture (à cadence bornée), à la commande `incident` et à l'arrêt, une seule
+/// lecture ; à relire tant que l'écriture n'est pas permise (A-2) ; ménage des chronologies seulement si elle l'est
+#[test]
+fn d3_suivi_non_lu_chronologies_gardees_et_relu() {
+    let m = include_str!("moniteur.rs").replace("\r\n", "\n");
+    let corps = |debut: &str| {
+        let c = &m[m.find(debut).unwrap_or_else(|| panic!("{debut}"))..];
+        c[..c.find("\n    }\n").unwrap()].to_string()
+    };
+    let e = corps("    fn ecrire_suivi(&mut self) {");
+    assert!(e.find("self.reprendre_suivi(false);").expect("relecture absente") < e.find("if self.suivi_modifie && self.suivi_ecriture_permise {").unwrap());
+    let r = corps("    fn reprendre_suivi(&mut self, aussitot: bool) {");
+    assert!(r.contains("if self.suivi_ecriture_permise || !(aussitot || self.dernier_essai_suivi.elapsed() >= CADENCE_ALERTES) {\n            return;"), "{r}");
+    assert!(r.contains("let Some((lus, true)) = crate::incidents::relire_suivi() else { return };"), "rien n'est conclu sans écriture permise : {r}");
+    assert!(r.contains("crate::incidents::fusionner_suivi(") && r.contains("self.non_suivies += "));
+    let c = &m[m.find("            \"incident\" => {").unwrap()..];
+    assert!(c.find("self.reprendre_suivi(true);").unwrap() < c.find("if !self.suivi_ecriture_permise {").unwrap());
+    assert!(corps("    pub fn arreter(&mut self) {").contains("self.reprendre_suivi(true);\n        self.ecrire_suivi();"));
+    assert!(m.contains("calculer_chronologies(&a_faire, &ids, charge, &mut connus, &mut calcules)") && m.contains("g.suivi_ecriture_permise"));
+    let i = include_str!("incidents.rs").replace("\r\n", "\n");
+    assert!(i.contains("\n    menage_chronologies(&dossier, connus, suivis_ids, suivi_charge);\n}"));
+    // B-3 : reprise et écriture retentées dans le cycle, sans alerte neuve, à cadence bornée
+    use crate::moniteur::essai_suivi_du;
+    use std::time::Duration;
+    let (court, long) = (Duration::from_secs(29), Duration::from_secs(30));
+    assert!(essai_suivi_du(false, false, long) && essai_suivi_du(false, true, long), "pas lu : relu sans alerte neuve");
+    assert!(essai_suivi_du(true, true, long), "écriture ratée : retentée");
+    assert!(!essai_suivi_du(true, false, long), "rien à faire");
+    assert!(!essai_suivi_du(false, true, court) && !essai_suivi_du(true, true, court), "cadence bornée");
+    let p = corps("    fn passage(&mut self) {");
+    assert!(p.contains("if essai_suivi_du(self.suivi_ecriture_permise, self.suivi_modifie, self.dernier_essai_suivi.elapsed()) {\n            self.ecrire_suivi();\n            self.dernier_essai_suivi = Instant::now();"));
+    // Lecture réessayée au démarrage, et une seule fois sous le verrou du moniteur
+    let i = include_str!("incidents.rs").replace("\r\n", "\n");
+    assert!(i.contains("commun::lecture_suivie(FICHIER_SUIVI, TAILLE_MAX_SUIVI, true)") && i.contains("commun::lecture_suivie(FICHIER_SUIVI, TAILLE_MAX_SUIVI, false)"));
+}
+
+/// Comptes d'essai de lecteurs.json (D-8)
+fn lecteur_test(n: u32) -> crate::protection::Lecteur {
+    crate::protection::Lecteur { sid: format!("S-1-5-21-1-2-3-{n}"), nom: format!("compte{n}") }
+}
+
+/// D-8 : lecteurs.json de deux comptes rendu illisible (tenu sans partage, puis mal formé) : le passage de la boucle et la
+/// commande autoriser ne réécrivent rien. Tenu : aucun droit posé (None : droits en place gardés). Mal formé (décision du
+/// 2026-11-30) : échec fermé, droits posés sans aucun lecteur
+#[test]
+fn d8_lecteurs_non_charges_jamais_reecrits() {
+    use crate::commun::{mal_forme, non_charge};
+    use crate::protection::{autoriser_dans, passage_lecteurs, Lecteur};
+    use std::cell::{Cell, RefCell};
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = dossier_test("d8-lecteurs");
+    let nom = "d8-lecteurs.json";
+    let f = d.join(nom);
+    // Droits demandés : None (gardés) ou comptes
+    let poses: RefCell<Vec<Option<Vec<String>>>> = RefCell::new(Vec::new());
+    let poser = |l: Option<&[Lecteur]>| {
+        poses.borrow_mut().push(l.map(|l| l.iter().map(|x| x.sid.clone()).collect()));
+        Ok::<(), String>(())
+    };
+    let console_lue = Cell::new(0);
+    let console = || {
+        console_lue.set(console_lue.get() + 1);
+        Some(lecteur_test(1))
+    };
+    let compte = |_: &str| "compte3".to_string();
+    let sids = |n: &[u32]| n.iter().map(|&n| lecteur_test(n).sid).collect::<Vec<_>>();
+    let lus = || serde_json::from_slice::<Vec<Lecteur>>(&std::fs::read(&f).unwrap()).unwrap().into_iter().map(|l| l.sid).collect::<Vec<_>>();
+    // Témoin : absent, le compte de la console est écrit et reçoit la lecture
+    let (l, r) = passage_lecteurs(nom, &f, &console, &poser);
+    assert!(l.len() == 1 && r.is_ok() && lus() == sids(&[1]));
+    assert_eq!(poses.take(), [Some(sids(&[1]))]);
+    // Témoin : deux comptes lus, rien de réécrit, les deux gardent la lecture
+    let deux = serde_json::to_vec(&[lecteur_test(1), lecteur_test(2)]).unwrap();
+    std::fs::write(&f, &deux).unwrap();
+    console_lue.set(0);
+    let (l, r) = passage_lecteurs(nom, &f, &console, &poser);
+    assert!(l.len() == 2 && r.is_ok() && console_lue.get() == 0);
+    assert_eq!(poses.take(), [Some(sids(&[1, 2]))]);
+    // Tenu sans partage
+    {
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        let (l, r) = passage_lecteurs(nom, &f, &console, &poser);
+        assert_eq!(poses.take(), [None], "tenu : droits en place gardés");
+        assert!(l.is_empty() && r.is_ok(), "liste inconnue : nouvel essai bientôt");
+        assert_eq!(console_lue.get(), 0, "tenu : le compte de la console n'est pas ajouté");
+        assert!(non_charge(nom) && !mal_forme(nom), "noté non chargé, pas mal formé");
+        assert!(autoriser_dans(nom, &f, &lecteur_test(3).sid, &compte, &poser).is_err(), "tenu : commande refusée");
+        assert!(poses.take().is_empty(), "tenu : aucun droit posé par la commande");
+    }
+    assert_eq!(std::fs::read(&f).unwrap(), deux, "deux comptes gardés");
+    // Mal formé
+    for abime in [&b"[{\"Sid\":\"S-1-5-21-1-2-3-1\"},{\"Sid\":"[..], b"", b"null", b"{}", b"[1]", b"\xff\xfe[\0]\0"] {
+        std::fs::write(&f, abime).unwrap();
+        let (l, r) = passage_lecteurs(nom, &f, &console, &poser);
+        assert_eq!(poses.take(), [Some(Vec::new())], "mal formé : aucun lecteur ({abime:?})");
+        assert!(l.is_empty() && r.is_ok(), "mal formé : nouvel essai bientôt");
+        assert_eq!(console_lue.get(), 0, "mal formé : le compte de la console n'est pas ajouté");
+        assert!(non_charge(nom) && mal_forme(nom), "noté mal formé ({abime:?})");
+        assert!(autoriser_dans(nom, &f, &lecteur_test(3).sid, &compte, &poser).is_err(), "mal formé : commande refusée");
+        assert!(poses.take().is_empty(), "mal formé : aucun droit posé par la commande");
+        assert_eq!(std::fs::read(&f).unwrap(), abime, "fichier intact, jamais réparé");
+    }
+    // Un échec de la pose sans lecteur reste un échec (la protection le dit, INT-001)
+    assert!(passage_lecteurs(nom, &f, &console, &|_| Err("refus".into())).1.is_err());
+    // De nouveau lisible : les deux comptes et la commande, comme avant
+    std::fs::write(&f, &deux).unwrap();
+    assert_eq!(autoriser_dans(nom, &f, &lecteur_test(3).sid, &compte, &poser), Ok("compte3".into()));
+    assert!(!mal_forme(nom), "corrigé par l'administrateur");
+    assert_eq!(lus(), sids(&[1, 2, 3]));
+    assert_eq!(poses.take(), [Some(sids(&[1, 2, 3]))]);
+    // Un échec de la pose reste un échec
+    let (_, r) = passage_lecteurs(nom, &f, &console, &|_| Err("refus".into()));
+    assert!(r.is_err());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// lecteurs.json mal formé (décision du 2026-11-30) : SAN-014 aussitôt puis une fois par 24 h au plus, dit aussi au journal
+/// Application (plus aucun compte n'a la lecture : la liste des alertes n'est visible qu'en administrateur) ; au démarrage,
+/// chronologies fermées comme la racine ; en marche, droits sans lecteur pour les deux. Câblage
+#[test]
+fn d8_lecteurs_mal_formes_dits_et_fermes() {
+    let mut s = crate::sante::Sante::default();
+    assert!(s.observer_lecteurs(false, false, 0).is_none());
+    let a = s.observer_lecteurs(true, false, 10).expect("constat dès l'état vu");
+    let premiere = crate::moniteur::cle_alerte(&a);
+    assert_eq!(sante_regles(&[a.clone()]), [("SAN-014".to_string(), "Critique".to_string(), "comptes autorisés".to_string())]);
+    assert!(a.raisons.contains("lecteurs.json") && a.raisons.contains("aucun compte") && a.raisons.contains("administrateur"), "{}", a.raisons);
+    assert!(s.observer_lecteurs(true, false, 100).is_none(), "pas avant 24 h");
+    assert!(s.observer_lecteurs(true, false, 10 + crate::sante::RAPPEL_S).is_some(), "rappel après 24 h");
+    // A-3 : mal formé, tenu, mal formé, en boucle : une seule alerte (un compte qui garde un handle ne peut pas inonder)
+    for i in 0..1000 {
+        let t = 20 + crate::sante::RAPPEL_S + i;
+        assert!(s.observer_lecteurs(i % 2 == 0, i % 2 == 1, t).is_none(), "tenu entre deux : pas un nouvel épisode");
+    }
+    assert!(s.observer_lecteurs(false, true, 10 + 2 * crate::sante::RAPPEL_S).is_none(), "tenu : pas de constat");
+    assert!(s.observer_lecteurs(true, false, 10 + 2 * crate::sante::RAPPEL_S).is_some(), "rappel après 24 h");
+    assert!(s.observer_lecteurs(false, false, 200_000).is_none());
+    let a = s.observer_lecteurs(true, false, 200_010).expect("chargé ou absent entre deux : nouvel épisode aussitôt");
+    assert_ne!(crate::moniteur::cle_alerte(&a), premiere, "B-2 : nouvel épisode pas avalé par le dédoublonnage de 24 h");
+    assert_ne!(crate::moniteur::cle_alerte(&a), crate::moniteur::cle_alerte(&crate::sante::Sante::default().observer_config(true, 0).unwrap()));
+    // Indépendant du constat sur config.json
+    assert!(s.observer_config(true, 200_010).is_some());
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let corps = |debut: &str| {
+        let c = &p[p.find(debut).unwrap_or_else(|| panic!("{debut}"))..];
+        c[..c.find("\n}\n").unwrap()].to_string()
+    };
+    let i = corps("fn imposer(");
+    assert!(i.contains("if !matches!(lecteurs, Lecteurs::Lus(_)) {\n        retirer_lecteurs(racine, crate::incidents::DOSSIER_CHRONOLOGIES)?;\n    }\n    poser_lecteurs(lecteurs.a_servir())"), "{i}");
+    assert!(corps("pub fn droits_lecture(").contains("droits_lecture_de(lecteurs().a_servir())"), "chronologies : aucun lecteur aussi");
+    // Liste lue mal formée entre deux passages horaires (fil « chronologies », chaque minute) : passage sans attendre l'heure
+    assert!(corps("pub fn demarrer(").contains("if commun::mal_forme(LECTEURS) {"));
+    let m = include_str!("moniteur.rs").replace("\r\n", "\n");
+    assert!(m.contains("let (mal_formes, non_lus) = commun::etat_lecture(\"lecteurs.json\");\n                    if let Some(a) = sante.observer_lecteurs(mal_formes, non_lus, t) {\n                        natif::journal_evenements(crate::sante::LECTEURS_MAL_FORMES, true);"));
+}
+
+/// A-8 : contenu mal formé confirmé par une seconde lecture (édition en place lue au mauvais instant) : la seconde décide,
+/// une seule fois ; chargé, absent ou pas lu : pas de seconde lecture. Câblage : jamais dans la commande (verrou du moniteur)
+#[test]
+fn d8_mal_forme_confirme_par_une_seconde_lecture() {
+    use crate::commun::{confirmer_mal_forme, lire_etat_de, lu_de, mal_forme, Lecture, Lu};
+    let lu = |t: &'static [u8]| lu_de::<Vec<u32>>(&mut || Lecture::Octets(t.to_vec()));
+    let mut n = 0;
+    assert_eq!(confirmer_mal_forme(lu(b"["), &mut || { n += 1; lu(b"[1]") }), Lu::Valeur(vec![1]), "complet à la seconde lecture");
+    assert!(matches!(confirmer_mal_forme(lu(b"["), &mut || { n += 1; lu(b"[2") }), Lu::NonCharge(r) if crate::commun::raison_mal_forme(&r)), "confirmé");
+    assert!(matches!(confirmer_mal_forme(lu(b"["), &mut || { n += 1; Lu::NonCharge("lecture impossible : verrou".into()) }), Lu::NonCharge(r) if !crate::commun::raison_mal_forme(&r)),
+        "tenu à la seconde lecture : pas confirmé");
+    assert_eq!(n, 3, "une seule seconde lecture");
+    let mut n = 0;
+    for premiere in [lu(b"[1]"), Lu::Absent, Lu::NonCharge("lecture impossible : verrou".into()), Lu::NonCharge("lecture refusée : x".into())] {
+        let _ = confirmer_mal_forme(premiere, &mut || { n += 1; Lu::Absent });
+    }
+    assert_eq!(n, 0);
+    // Non confirmé (commande, autres fichiers) : jamais noté mal formé
+    let d = dossier_test("a8-non-confirme");
+    std::fs::write(d.join("a8.json"), b"{").unwrap();
+    assert!(matches!(lire_etat_de::<Vec<u32>>("a8.json", &d.join("a8.json")), Lu::NonCharge(_)) && !mal_forme("a8.json"));
+    let _ = std::fs::remove_dir_all(&d);
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let corps = |debut: &str| {
+        let c = &p[p.find(debut).unwrap_or_else(|| panic!("{debut}"))..];
+        c[..c.find("\n}\n").unwrap()].to_string()
+    };
+    assert!(corps("pub fn autoriser_dans(").contains("lecteurs_de(nom_fichier, chemin, false)"), "commande sous le verrou du moniteur : une seule lecture");
+    assert!(corps("pub fn passage_lecteurs(").contains("lecteurs_de(nom, chemin, true)") && corps("fn lecteurs()").contains("true)"));
+}
+
+/// A-4 : alertes ou suivi écartés par le tri du démarrage (autre propriétaire, lien) : dits par SAN-013, pas seulement au journal
+#[test]
+fn a4_historique_ecarte_au_demarrage_dit() {
+    use crate::protection::historique_ecarte;
+    for e in ["alertes.json", "Alertes.json", "alertes-refuse-20261201000000.json", "suivi-incidents.json", "suivi-incidents-refuse-1.json", "alertes.json (lien supprimé)"] {
+        assert!(historique_ecarte(e).is_some_and(|n| n.contains(e)), "{e}");
+    }
+    assert!(historique_ecarte("alertes.json").unwrap().contains("ecartes"));
+    for e in ["config.json", r"x\alertes.json", "alertes.json.tmp", "etat.json", "alertes", "alertes.json (IMPOSSIBLE À ÉCARTER : x)"] {
+        assert!(historique_ecarte(e).is_none(), "{e}");
+    }
+    let p = include_str!("protection.rs");
+    assert!(p.contains("ecartes.iter().filter_map(|e| historique_ecarte(e)).for_each(commun::noter_historique_mis_de_cote);"));
+}
+
+/// A-9 : copie de côté ratée (source absente, ou région verrouillée) : aucun fichier vide ou tronqué ne reste ; une destination
+/// déjà prise n'est jamais touchée
+#[test]
+fn a9_copie_ratee_ne_laisse_rien() {
+    use crate::commun::copier_neuf;
+    let d = dossier_test("a9-copie");
+    let (f, dest) = (d.join("a.json"), d.join("copie.json"));
+    assert!(copier_neuf(&f, &dest).is_err() && !dest.exists(), "source absente");
+    std::fs::write(&f, b"contenu").unwrap();
+    {
+        let tenu = std::fs::OpenOptions::new().read(true).write(true).open(&f).unwrap();
+        tenu.lock().unwrap();
+        assert!(copier_neuf(&f, &dest).is_err(), "source verrouillée");
+        assert!(!dest.exists(), "rien ne reste");
+    }
+    copier_neuf(&f, &dest).unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"contenu");
+    std::fs::write(&dest, b"autre").unwrap();
+    assert!(copier_neuf(&f, &dest).is_err());
+    assert_eq!(std::fs::read(&dest).unwrap(), b"autre", "destination déjà prise : intacte");
+    let _ = std::fs::remove_dir_all(&d);
+    let r = crate::regles::REGLES.iter().find(|r| r.id == "SAN-014").unwrap();
+    assert!(r.titre.contains("comptes autorisés"), "intitulé");
+}
+
+/// Mesure du démarrage (lot A2) : durée sans lecture des comptes autorisés dite une fois, seulement quand un compte la
+/// retrouve. Câblage : départ juste avant la pose de prendre_racine, rien d'autre ne dépend de la mesure
+#[test]
+fn d8_duree_sans_lecture_mesuree_au_demarrage() {
+    use crate::protection::lecture_rendue;
+    let fermee = std::sync::Mutex::new(Some(std::time::Instant::now()));
+    assert!(lecture_rendue(&fermee, 0, true).is_none() && lecture_rendue(&fermee, 2, false).is_none(), "pas encore rendue");
+    assert!(lecture_rendue(&fermee, 2, true).is_some(), "rendue");
+    assert!(lecture_rendue(&fermee, 2, true).is_none(), "dite une fois");
+    assert!(lecture_rendue(&Default::default(), 1, true).is_none(), "commande hors démarrage : rien à dire");
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let c = &p[p.find("fn prendre_racine(").unwrap()..];
+    assert!(c[..c.find("\n}\n").unwrap()].ends_with("= Some(std::time::Instant::now());\n    appliquer(&[])"));
+    assert_eq!(p.matches("FERMEE_DEPUIS").count(), 3);
+}
+
+/// R-3 (essai VM du 2026-11-30) : des droits sans la lecture d'un compte autorisé ne sont pas conformes, sinon un
+/// sous-dossier fermé pendant que la liste était illisible n'est jamais rendu à ses lecteurs
+#[test]
+fn d8_r3_lecteur_absent_des_droits_non_conforme() {
+    use crate::protection::droits_lecture_de;
+    const SY: &str = "S-1-5-18";
+    const BA: &str = "S-1-5-32-544";
+    let (un, deux) = (lecteur_test(1), lecteur_test(2));
+    let ferme = securite(BA, true, &[(true, 0x1f01ff, SY), (true, 0x1f01ff, BA)]);
+    let pour_un = securite(BA, true, &[(true, 0x1f01ff, SY), (true, 0x1f01ff, BA), (true, 0x1200a9, &un.sid)]);
+    let partiel = securite(BA, true, &[(true, 0x1f01ff, SY), (true, 0x1f01ff, BA), (true, 0x100080, &un.sid)]);
+    let refus = securite(BA, true, &[(false, 0x1200a9, &un.sid), (true, 0x1f01ff, SY), (true, 0x1f01ff, BA)]);
+    let (_, conforme) = droits_lecture_de(Some(&[un.clone()]));
+    assert!(conforme(&ferme).is_err(), "lecteur absent");
+    assert!(conforme(&partiel).is_err(), "lecture incomplète");
+    assert!(conforme(&refus).is_err(), "entrée de refus seule");
+    assert!(conforme(&pour_un).is_ok());
+    let (_, conforme) = droits_lecture_de(Some(&[un.clone(), deux]));
+    assert!(conforme(&pour_un).is_err(), "second lecteur absent");
+    let (_, conforme) = droits_lecture_de(Some(&[]));
+    assert!(conforme(&ferme).is_ok(), "aucun lecteur : droits fermés conformes");
+    let (_, conforme) = droits_lecture_de(None);
+    assert!(conforme(&ferme).is_ok(), "liste non chargée : droits fermés conformes");
+}
+
+/// D-8 : comptes autorisés non chargés : les droits déjà en place d'un sous-dossier lu par l'interface (chronologies) sont
+/// gardés (lecture d'un compte permise, écriture jamais) ; comptes chargés : la règle exacte, comme avant. Câblage
+#[test]
+fn d8_droits_en_place_gardes_si_lecteurs_non_charges() {
+    use crate::protection::droits_lecture_de;
+    const SY: &str = "S-1-5-18";
+    const BA: &str = "S-1-5-32-544";
+    let un = lecteur_test(1);
+    let lecture = securite(BA, true, &[(true, 0x1f01ff, SY), (true, 0x1f01ff, BA), (true, 0x1200a9, &un.sid)]);
+    let ecriture = securite(BA, true, &[(true, 0x1f01ff, SY), (true, 0x1f01ff, BA), (true, 0x1301bf, &un.sid)]);
+    let (sddl, conforme) = droits_lecture_de(Some(&[un.clone()]));
+    assert!(sddl.contains(&un.sid) && conforme(&lecture).is_ok() && conforme(&ecriture).is_err());
+    let (sddl, conforme) = droits_lecture_de(Some(&[]));
+    assert!(!sddl.contains(&un.sid) && conforme(&lecture).is_err(), "aucun compte autorisé : la lecture est retirée");
+    let (sddl, conforme) = droits_lecture_de(None);
+    assert!(conforme(&lecture).is_ok(), "non chargés : lecture en place gardée");
+    assert!(conforme(&ecriture).is_err(), "non chargés : écriture d'un tiers jamais admise");
+    assert!(conforme(&securite(BA, false, &[(true, 0x1f01ff, SY)])).is_err(), "héritage");
+    assert!(conforme(&securite(&un.sid, true, &[(true, 0x1f01ff, SY)])).is_err(), "propriétaire");
+    assert!(sddl.contains(";;;SY)") && !sddl.contains(&un.sid), "création sans lecteur");
+    // Câblage : racine (démarrage, boucle, commande) et chronologies
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let corps = |debut: &str| {
+        let c = &p[p.find(debut).unwrap_or_else(|| panic!("{debut}"))..];
+        c[..c.find("\n}\n").unwrap()].to_string()
+    };
+    assert!(corps("fn poser_lecteurs(").contains("Some(l) => appliquer(l),\n        None => relire_racine(),"), "non chargés : rien n'est posé, la racine est relue");
+    let boucle = corps("pub fn demarrer(");
+    assert!(boucle.contains("passage_lecteurs(LECTEURS, &commun::dossier().join(LECTEURS), &utilisateur_console, &poser_lecteurs)") && !boucle.contains("appliquer("));
+    assert!(corps("pub fn autoriser(").contains("autoriser_dans(LECTEURS, &commun::dossier().join(LECTEURS), sid, &nom_de, &poser_lecteurs)"));
+    // Relecture par le handle de la racine, sans verrou d'échec de la protection pour la liste
+    assert!(corps("fn relire_racine(").contains("ouvrir_racine()") && corps("fn relire_racine(").contains("racine_conforme(&s)"));
+    assert!(corps("fn lecteurs_de(").contains("lire_etat_proprietaire_de"));
+    assert!(include_str!("incidents.rs").contains("let (sddl, conforme) = crate::protection::droits_lecture();"));
+}
+
 #[test]
 fn lot_a_configuration_non_chargee_et_san014() {
     use crate::moniteur::configuration_non_chargee_selon;
@@ -3843,8 +4656,8 @@ fn lot1_tri_au_demarrage_proprietaire_non_verifie_ecarte() {
     }
 }
 
-/// C-2 : au tri, un fichier à plusieurs liens physiques est écarté quel que soit son propriétaire ; première prise en
-/// charge : tout est mis de côté
+/// C-2 : au tri, un fichier à plusieurs liens physiques est écarté quel que soit son propriétaire ; dossier jamais pris en
+/// charge par une version précédente
 #[test]
 fn lot_a_tri_liens_physiques_et_premiere_prise_en_charge() {
     use crate::protection::{premiere_prise_en_charge, trier_element_liens, Tri};
@@ -3852,18 +4665,13 @@ fn lot_a_tri_liens_physiques_et_premiere_prise_en_charge() {
     assert_eq!(trier_element_liens(false, Some(true), Some(2)), Tri::Ecarter, "lien dur");
     assert_eq!(trier_element_liens(false, Some(true), None), Tri::Ecarter, "nombre de liens illisible");
     assert_eq!(trier_element_liens(true, Some(true), Some(2)), Tri::SupprimerLien);
-    // Marqueur absent : etat.json de confiance (version précédente) : reprise ; sinon première prise en charge
+    // Marqueur absent : etat.json de confiance (version précédente) ; sinon jamais pris en charge, rien n'en est repris
     assert!(premiere_prise_en_charge(None, false));
     assert!(!premiere_prise_en_charge(None, true));
-    assert!(premiere_prise_en_charge(Some(false), true), "démarrage interrompu : reprise de la première prise en charge");
+    assert!(premiere_prise_en_charge(Some(false), true), "prise en charge d'une version précédente jamais finie");
     assert!(!premiere_prise_en_charge(Some(true), false));
-    // « ecartes » : mis de côté à la première prise en charge sans marqueur ; à la reprise (marqueur « à faire »), créé par le
-    // service, jugé sur son propriétaire et gardé (CI de #288 : contenu remis de côté, imbriqué)
-    use crate::protection::ecartes_juge_au_proprietaire;
-    assert!(!ecartes_juge_au_proprietaire(true, None));
-    assert!(ecartes_juge_au_proprietaire(true, Some(false)), "reprise : ecartes du premier passage gardé");
-    assert!(ecartes_juge_au_proprietaire(false, None) && ecartes_juge_au_proprietaire(false, Some(true)));
-    assert!(include_str!("protection.rs").contains("preparer_quarantaine_avec(&quarantaine, if ecartes_juge_au_proprietaire(premiere, marqueur) { proprietaire } else { de_confiance })?;"));
+    // « ecartes » de la racine prise (créée par le service) : jugé sur son propriétaire
+    assert!(include_str!("protection.rs").contains("preparer_quarantaine_avec(&quarantaine, &crate::natif::proprietaire_de_confiance)?;"));
     // Vrai dossier : fichier à deux liens physiques (propriétaire de confiance) écarté, fichier à un lien gardé
     let d = dossier_test("lot-a-tri-liens");
     std::fs::write(d.join("seul.json"), b"1").unwrap();
@@ -3874,13 +4682,1526 @@ fn lot_a_tri_liens_physiques_et_premiere_prise_en_charge() {
     assert!(d.join("seul.json").exists(), "{ecartes:?}");
     assert!(!d.join("double.json").exists() && !d.join("autre-nom.json").exists(), "{ecartes:?}");
     assert_eq!(ecartes.iter().filter(|e| !e.contains("IMPOSSIBLE")).count(), 2, "{ecartes:?}");
-    // Le marqueur de prise en charge n'est jamais trié
-    std::fs::write(d.join(crate::protection::MARQUEUR), b"{}").unwrap();
-    let mut ecartes = Vec::new();
-    crate::protection::trier_avec(&d, &d, &d.join("ecartes"), &mut ecartes, &|_| Some(false));
-    assert!(d.join(crate::protection::MARQUEUR).exists(), "{ecartes:?}");
-    assert!(!d.join("seul.json").exists(), "première prise en charge : tout le reste mis de côté");
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Marqueur de prise en charge trié comme le reste : épargné seulement s'il est un fichier ordinaire, de confiance, à un
+/// seul lien physique ; un dossier de ce nom (quelle que soit la casse), un lien dur ou un fichier d'un autre propriétaire
+/// est mis de côté, et le marqueur peut ensuite être écrit
+#[test]
+fn donnees_marqueur_trie_comme_le_reste() {
+    use crate::protection::{trier_avec, MARQUEUR};
+    let trier = |d: &std::path::Path, confiance: bool| {
+        let mut ecartes = Vec::new();
+        trier_avec(d, d, &d.join("ecartes"), &mut ecartes, &move |_| Some(confiance));
+        ecartes
+    };
+    // Témoin : marqueur ordinaire de confiance gardé
+    let d = dossier_test("marqueur-trie");
+    std::fs::write(d.join(MARQUEUR), b"{}").unwrap();
+    assert!(trier(&d, true).is_empty());
+    assert!(d.join(MARQUEUR).is_file(), "marqueur ordinaire de confiance gardé");
+    // Propriétaire non vérifié
+    assert!(!trier(&d, false).is_empty());
+    assert!(!d.join(MARQUEUR).exists(), "marqueur d'un autre propriétaire mis de côté");
+    // Dossier de ce nom, même de confiance, autre casse comprise
+    for nom in [MARQUEUR.to_string(), MARQUEUR.to_uppercase()] {
+        std::fs::create_dir(d.join(&nom)).unwrap();
+        std::fs::write(d.join(&nom).join("x"), b"1").unwrap();
+        let e = trier(&d, true);
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(!d.join(MARQUEUR).exists(), "dossier {nom} mis de côté : {e:?}");
+        crate::commun::ecrire_dans(&d.join(MARQUEUR), &crate::protection::PriseEnCharge::default()).expect("marqueur inscriptible après le tri");
+        std::fs::remove_file(d.join(MARQUEUR)).unwrap();
+    }
+    // Lien dur
+    std::fs::write(d.join("origine.txt"), b"1").unwrap();
+    std::fs::hard_link(d.join("origine.txt"), d.join(MARQUEUR)).unwrap();
+    trier(&d, true);
+    assert!(!d.join(MARQUEUR).exists(), "marqueur à plusieurs liens physiques mis de côté");
+    // Ailleurs qu'à la racine, le nom n'a aucun sens particulier
+    std::fs::create_dir_all(d.join("sous").join(MARQUEUR)).unwrap();
+    assert!(trier(&d, true).is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+    // Câblage : le marqueur n'est écrit qu'après le tri
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let i = &p[p.find("fn imposer(").unwrap()..];
+    let i = &i[..i.find("\n}\n").unwrap()];
+    assert!(i.find("trier_avec(").unwrap() < i.find("ecrire_marqueur(").unwrap(), "marqueur écrit avant le tri");
+}
+
+/// Prise en charge de la racine : la création n'est jamais sautée parce que le chemin existe, ni décidée sur le seul
+/// propriétaire lu par le chemin ; le paquet, installer.ps1 ne posent ni propriétaire ni droits sur un dossier existant
+#[test]
+fn donnees_racine_jamais_adoptee_structure() {
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let i = p.find("fn prendre_racine(").unwrap();
+    let f = &p[i..];
+    let f = &f[..f.find("\n}\n").unwrap()];
+    assert!(!f.contains("symlink_metadata(racine).is_err() && !crate::natif::creer_dossier_protege(racine"), "création sautée si le chemin existe");
+    assert!(!f.contains("proprietaire_de_confiance(racine)"), "racine gardée sur son propriétaire lu par le chemin");
+    let wxs = include_str!("../../installeur/deR4Tizer.wxs").replace("\r\n", "\n");
+    assert!(!wxs.contains("<DirectoryRef Id=\"DONNEES\">") && !wxs.contains("Component Id=\"Donnees\""), "composant Donnees du paquet");
+    // A3 (D-4, suite) : les deux programmes reçoivent aussi leurs droits ; rien hors du dossier des programmes
+    assert_eq!(wxs.matches("<PermissionEx ").count(), 3, "seuls le dossier des programmes et ses deux programmes reçoivent des droits du paquet");
+    let programmes = &wxs[wxs.find("<DirectoryRef Id=\"INSTALLFOLDER\">").unwrap()..];
+    let programmes = &programmes[..programmes.find("</DirectoryRef>").unwrap()];
+    assert_eq!(programmes.matches("<PermissionEx ").count(), 3, "droits posés hors du dossier des programmes");
+    assert!(wxs.contains("<Component Id=\"DossierProgrammes\""), "témoin : le fichier lu est bien celui du paquet");
+    let ps = include_str!("../../installer.ps1");
+    assert!(ps.contains("New-Service"), "témoin");
+    assert!(!ps.contains("Set-Acl"), "installer.ps1 pose des droits sur le dossier de données");
+}
+
+/// Preuve de création : lecture stricte de la clé (identité, dossier en attente), droits exigés de la clé
+#[test]
+fn donnees_preuve_lecture_stricte_et_droits_de_la_cle() {
+    use crate::natif::{Ace, Securite};
+    use crate::protection::{cle_conforme, lire_attente, IdentiteRacine, SID_ADMINISTRATEURS, SID_SYSTEME};
+    let id = IdentiteRacine { volume: 0x1234_5678_9abc_def0, id: [7; 16] };
+    assert_eq!(IdentiteRacine::lire(&id.texte()), Some(id));
+    for t in ["", ":", "0:0", "1234567812345678:", &id.texte()[1..], &format!("{}0", id.texte()), &id.texte().replace('7', "g"),
+        "1234567812345678:00000000000000000000000000000000", "1234567812345678:ffffffffffffffffffffffffffffffff", "+234567812345678:07070707070707070707070707070707"] {
+        assert_eq!(IdentiteRacine::lire(t), None, "{t}");
+    }
+    let nom = format!("deR4Tizer.neuf-{}", crate::commun::nouvel_id());
+    use crate::protection::{lire_nom_et_identite, Attente};
+    let simple = Attente { nom: nom.clone(), id, ancien: None };
+    let complete = Attente { ancien: Some((crate::protection::nom_ecarte("2026-11-29 10:00:00", &crate::commun::nouvel_id()), id)), ..simple.clone() };
+    for a in [&simple, &complete] {
+        assert_eq!(lire_attente(&a.texte()).as_ref(), Some(a));
+        torturer_texte(&a.texte(), &mut |t| { let _ = lire_attente(t); });
+    }
+    assert_eq!(lire_nom_et_identite(&simple.texte(), "deR4Tizer.neuf-"), Some((nom.clone(), id)));
+    assert_eq!(lire_attente(&format!("{}|x", simple.texte())), None, "nombre de champs");
+    assert_eq!(lire_attente(&format!("{}|{nom}|{}", simple.texte(), id.texte())), None, "nom d'écart au mauvais préfixe");
+    for n in ["deR4Tizer.neuf-", "deR4Tizer", r"deR4Tizer.neuf-a\b", "deR4Tizer.neuf-../x", "deR4Tizer.neuf-a:b", "deR4Tizer.neuf-a.", "", r"..\deR4Tizer.neuf-a"] {
+        assert_eq!(lire_attente(&format!("{n}|{}", id.texte())), None, "{n}");
+    }
+    assert_eq!(lire_attente(&nom), None);
+    torturer_texte(&id.texte(), &mut |t| { let _ = IdentiteRacine::lire(t); });
+    // Clé : SYSTEM ou Administrateurs propriétaire, aucun autre compte n'y écrit ; la lecture est permise
+    let ace = |sid: &str, masque: u32| Ace { autorise: true, masque, sid: sid.into(), heritage_seul: false };
+    let s = |proprietaire: &str, autres: Vec<Ace>| {
+        let mut aces = vec![ace(SID_SYSTEME, 0xf003f), ace(SID_ADMINISTRATEURS, 0xf003f), ace("S-1-5-32-545", 0x20019)];
+        aces.extend(autres);
+        Securite { proprietaire: proprietaire.into(), protege: true, aces, ace_inconnue: false }
+    };
+    assert!(cle_conforme(&s(SID_ADMINISTRATEURS, vec![])).is_ok() && cle_conforme(&s(SID_SYSTEME, vec![])).is_ok());
+    assert!(cle_conforme(&s("S-1-5-21-1-2-3-1001", vec![])).is_err(), "propriétaire");
+    for m in [0x2u32, 0x4, 0x20, 0x1_0000, 0x4_0000, 0x8_0000, 0x1000_0000, 0x4000_0000, 0x0200_0000] {
+        assert!(cle_conforme(&s(SID_SYSTEME, vec![ace("S-1-5-32-545", m)])).is_err(), "{m:#x}");
+    }
+    assert!(cle_conforme(&s(SID_SYSTEME, vec![Ace { heritage_seul: true, ..ace("S-1-3-0", 0xf003f) }])).is_ok(), "héritage seul : aucun droit sur la clé");
+    assert!(cle_conforme(&Securite { ace_inconnue: true, ..s(SID_SYSTEME, vec![]) }).is_err());
+}
+
+/// Décision sur la racine : gardée seulement reconnue par la preuve ET conforme ; reprise seulement sans racine enregistrée,
+/// droits conformes et dossier d'une version précédente ; dossier en attente jamais périmé
+#[test]
+fn donnees_decision_de_prise_de_la_racine() {
+    use crate::protection::{Attente, EtatRacine, IdentiteRacine, Preuve, Prise};
+    use crate::protection::decider_prise as juger;
+    let a = IdentiteRacine { volume: 1, id: [1; 16] };
+    let b = IdentiteRacine { volume: 1, id: [2; 16] };
+    let autre_volume = IdentiteRacine { volume: 2, id: [1; 16] };
+    let d = |conforme: bool, identite: IdentiteRacine| EtatRacine::Dossier { conforme, identite, proprietaire_ok: true };
+    let vide = Preuve::default();
+    let connue = Preuve { enregistree: true, identite: Some(a), ..Preuve::default() };
+    let illisible = Preuve { enregistree: true, ..Preuve::default() };
+    let en_attente = Preuve { attente: Some(Attente { nom: "deR4Tizer.neuf-x".into(), id: b, ancien: None }), ..Preuve::default() };
+    let en_preparation = Preuve { preparation: Some(("deR4Tizer.neuf-x".into(), b)), ..Preuve::default() };
+    let neuf = |reprise: bool, attente: bool| Prise::Remplacer { reprise, attente };
+    assert_eq!(juger(&d(true, a), &connue, false, false, None, false), Prise::Garder);
+    for (etat, quoi) in [(d(true, b), "autre dossier"), (d(false, a), "droits changés"), (d(true, autre_volume), "autre volume")] {
+        assert_eq!(juger(&etat, &connue, false, false, None, true), neuf(false, false), "{quoi} : écarté, rien de repris");
+    }
+    // Version d'avant la preuve : les deux conditions
+    assert_eq!(juger(&d(true, a), &vide, false, false, None, true), neuf(true, false));
+    assert_eq!(juger(&d(true, a), &vide, false, false, None, false), neuf(false, false), "jamais pris en charge");
+    assert_eq!(juger(&d(false, a), &vide, false, false, None, true), neuf(false, false), "droits non conformes avant toute pose");
+    assert_eq!(juger(&d(true, a), &illisible, false, false, None, true), neuf(false, false), "valeur illisible : racine enregistrée, jamais reprise");
+    assert_eq!(juger(&d(true, b), &en_preparation, false, false, None, false), neuf(false, false), "dossier en préparation : jamais reconnu");
+    for etat in [EtatRacine::Absente, EtatRacine::Autre, EtatRacine::Lien] {
+        assert_eq!(juger(&etat, &vide, false, false, None, true), neuf(false, false), "jamais de reprise");
+    }
+    // Dossier en attente
+    assert_eq!(juger(&d(true, b), &en_attente, false, false, None, true), Prise::Garder, "mis en place, preuve finale pas encore écrite");
+    assert_eq!(juger(&EtatRacine::Absente, &en_attente, true, true, None, true), neuf(false, true), "arrêt entre les deux renommages : fini");
+    assert_eq!(juger(&EtatRacine::Absente, &en_attente, true, false, None, true), neuf(false, false), "ancien non écarté par le service : refusé");
+    assert_eq!(juger(&EtatRacine::Absente, &en_attente, false, true, None, true), neuf(false, false), "attente non vérifiée");
+    assert_eq!(juger(&d(true, a), &en_attente, true, false, Some(true), true), neuf(false, true), "même processus, même décision : copie réutilisée");
+    assert_eq!(juger(&d(true, a), &en_attente, true, false, Some(false), true), neuf(true, false), "même processus, décision sans reprise plus valable : refaite");
+    assert_eq!(juger(&d(false, a), &en_attente, true, false, Some(true), false), neuf(false, false), "la reprise n'est plus permise");
+    assert_eq!(juger(&d(true, a), &en_attente, true, true, None, true), neuf(true, false), "autre processus : l'ancien dossier a pu changer, copie refaite");
+    assert_eq!(juger(&d(false, a), &en_attente, true, true, None, true), neuf(false, false), "autre processus, racine présente : refusée");
+}
+
+/// Dossier d'une version précédente : seul absent vaut absent ; illisible, trop grand ou mal formé : Err ; refusé : pas de
+/// confiance
+#[test]
+fn donnees_version_precedente_absent_distinct_de_illisible() {
+    use crate::commun::Lecture;
+    use crate::protection::{deja_prise_en_charge, MARQUEUR};
+    let juger = |marqueur: &dyn Fn() -> Lecture, etat: &dyn Fn() -> Lecture| {
+        deja_prise_en_charge(std::path::Path::new(r"C:\x"), &|p| if p.ends_with(MARQUEUR) { marqueur() } else { etat() })
+    };
+    let absent = || Lecture::Absent;
+    let texte = |t: &'static str| move || Lecture::Octets(t.as_bytes().to_vec());
+    assert_eq!(juger(&texte("{\"Faite\":true}"), &absent), Ok(true));
+    assert_eq!(juger(&texte("\u{feff}{\"Faite\":true}"), &absent), Ok(true), "BOM");
+    assert_eq!(juger(&texte("{\"Faite\":false}"), &texte("{}")), Ok(false), "prise en charge jamais finie");
+    assert_eq!(juger(&absent, &texte("{}")), Ok(true));
+    assert_eq!(juger(&absent, &absent), Ok(false));
+    assert_eq!(juger(&|| Lecture::Refusee("propriétaire"), &absent), Ok(false));
+    assert_eq!(juger(&absent, &|| Lecture::Refusee("lien")), Ok(false));
+    let non_utf8 = || Lecture::Octets(vec![0xff, 0xfe, 0x00]);
+    let erreur = || Lecture::Erreur("tenu".into());
+    let trop = || Lecture::TropGrand;
+    let mal_forme = texte("{ mal forme");
+    for (quoi, l) in [("erreur", &erreur as &dyn Fn() -> Lecture), ("trop grand", &trop), ("UTF-8", &non_utf8), ("JSON", &mal_forme)] {
+        assert!(juger(l, &texte("{}")).is_err(), "marqueur : {quoi}");
+        assert!(juger(&absent, l).is_err(), "etat.json : {quoi}");
+    }
+    let mut n = 0u32;
+    torturer(b"{\"Faite\":true}", &mut |o| {
+        let _ = juger(&|| Lecture::Octets(o.to_vec()), &absent);
+        n += 1;
+    });
+    assert!(n > 1000);
+}
+
+/// Marqueur et etat.json tenus ouverts sans partage : échec, rien n'est créé ni écarté ; libérés : reprise complète
+#[test]
+fn donnees_version_precedente_tenue_puis_reprise() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for nom in [crate::protection::MARQUEUR, "etat.json"] {
+        let e = EssaiPrise::nouveau("prise-tenue");
+        e.ancienne();
+        std::fs::write(e.racine.join(nom), b"{\"Faite\":true}").unwrap();
+        std::fs::write(e.racine.join("config.json"), b"{}").unwrap();
+        let avant = e.identite();
+        let lire = |p: &std::path::Path| crate::commun::lire_controle_avec(p, true, false, false, 1 << 20, &|_| true);
+        let version = |r: &std::path::Path| crate::protection::deja_prise_en_charge(r, &lire);
+        {
+            let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0).open(e.racine.join(nom)).unwrap();
+            for _ in 0..2 {
+                assert!(e.prendre_avec(&version, &|| {}).0.is_err(), "{nom}");
+                assert_eq!(e.identite(), avant);
+                assert!(e.voisins("deR4Tizer.").is_empty(), "{:?}", e.voisins("deR4Tizer."));
+                assert_eq!(*e.preuve.preuve.borrow(), crate::protection::Preuve::default());
+            }
+        }
+        let (r, messages) = e.prendre_avec(&version, &|| {});
+        assert!(r.is_ok(), "{r:?}");
+        assert!(e.racine.join("config.json").exists() && e.racine.join(nom).exists(), "{messages:?}");
+        let _ = std::fs::remove_dir_all(&e.base);
+    }
+}
+
+/// Place libre vérifiée avant la copie ; essais espacés après un échec de copie ; reprise dite à son début
+#[test]
+fn donnees_reprise_place_et_delais() {
+    use crate::protection::{delai_apres_copie, espace_suffisant, MARGE_REPRISE};
+    assert!(espace_suffisant(10, MARGE_REPRISE + 10) && !espace_suffisant(10, MARGE_REPRISE + 9) && !espace_suffisant(u64::MAX, u64::MAX - 1));
+    assert_eq!(delai_apres_copie(0), None);
+    let d: Vec<u64> = (1..6).map(|n| delai_apres_copie(n).unwrap().as_secs()).collect();
+    assert_eq!(d, vec![10, 30, 60, 300, 300]);
+    assert!(crate::natif::espace_libre(&std::env::temp_dir()).is_some_and(|l| l > 0));
+    assert!(crate::natif::erreur_passagere(Some(32)) && crate::natif::erreur_passagere(Some(33)));
+    assert!(!crate::natif::erreur_passagere(Some(5)) && !crate::natif::erreur_passagere(None));
+    let e = EssaiPrise::nouveau("prise-place");
+    e.ancienne();
+    std::fs::write(e.racine.join("config.json"), b"{}").unwrap();
+    for (libre, n) in [(Some(MARGE_REPRISE), 1), (None, 2)] {
+        e.libre.set(libre);
+        let (r, _) = e.prendre(true, &|| {});
+        assert!(r.as_ref().is_err_and(|m| m.contains("place insuffisante")), "{r:?}");
+        assert_eq!(e.echecs.load(std::sync::atomic::Ordering::SeqCst), n);
+        assert!(e.voisins("deR4Tizer.").is_empty());
+    }
+    e.libre.set(Some(u64::MAX));
+    assert!(e.prendre(true, &|| {}).0.is_ok());
+    assert_eq!(e.echecs.load(std::sync::atomic::Ordering::SeqCst), 0, "remis à zéro");
+    assert!(e.dits.borrow().iter().any(|m| m.starts_with("reprise par copie") && m.contains("début")));
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// Dossier en préparation d'un démarrage interrompu pendant la copie : retiré, jamais mis en place ; un autre dossier de ce
+/// nom n'est pas touché ; un retrait impossible est dit
+#[test]
+fn donnees_dossier_en_preparation_retire() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let e = EssaiPrise::nouveau("prise-preparation");
+    let prep = e.base.join("deR4Tizer.neuf-essai");
+    assert!(crate::natif::creer_dossier_protege(&prep, &e.sddl));
+    std::fs::write(prep.join("partiel.json"), b"1").unwrap();
+    let id = crate::protection::identite_racine(&crate::natif::ouvrir_sans_lien(&prep, 0x80, 0x7, true).unwrap()).unwrap();
+    let noter = |id| *e.preuve.preuve.borrow_mut() = crate::protection::Preuve { preparation: Some(("deR4Tizer.neuf-essai".into(), id)), ..Default::default() };
+    noter(id);
+    {
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0).open(prep.join("partiel.json")).unwrap();
+        assert!(e.prendre(false, &|| {}).0.is_ok());
+        assert!(prep.exists());
+        assert!(e.dits.borrow().iter().any(|m| m.contains("non supprimé")), "{:?}", e.dits.borrow());
+        assert!(!e.racine.join("partiel.json").exists(), "jamais mis en place");
+    }
+    noter(id);
+    assert!(e.prendre(false, &|| {}).0.is_ok());
+    assert!(!prep.exists(), "retiré");
+    assert_eq!(e.preuve.preuve.borrow().preparation, None);
+    std::fs::create_dir(&prep).unwrap();
+    noter(id);
+    assert!(e.prendre(false, &|| {}).0.is_ok());
+    assert!(prep.exists(), "autre dossier de ce nom : pas touché");
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// Reprise élément par élément : propriétaire, entrées, écriture d'un tiers, liens physiques
+#[test]
+fn donnees_decision_de_reprise_d_un_element() {
+    use crate::natif::{Ace, Securite};
+    use crate::protection::{decider_reprise, proprietaire_acceptable, SID_ADMINISTRATEURS, SID_SYSTEME};
+    let ace = |sid: &str, masque: u32| Ace { autorise: true, masque, sid: sid.into(), heritage_seul: false };
+    let s = |p: &str, aces: Vec<Ace>| Securite { proprietaire: p.into(), protege: false, aces, ace_inconnue: false };
+    let juger = |s: Option<&Securite>, dossier: bool, liens: Option<u32>| decider_reprise(s, dossier, liens, &proprietaire_acceptable);
+    let lecteur = s(SID_ADMINISTRATEURS, vec![ace(SID_SYSTEME, 0x1f01ff), ace("S-1-5-21-1-2-3-1001", 0x1200a9)]);
+    assert!(juger(Some(&lecteur), false, Some(1)).is_ok() && juger(Some(&lecteur), true, None).is_ok());
+    assert!(juger(None, false, Some(1)).is_err(), "droits illisibles");
+    assert!(juger(Some(&lecteur), false, Some(2)).is_err() && juger(Some(&lecteur), false, None).is_err());
+    assert!(juger(Some(&s("S-1-5-21-1-2-3-1001", vec![])), false, Some(1)).is_err(), "propriétaire");
+    assert!(juger(Some(&s("", vec![])), false, Some(1)).is_err(), "propriétaire vide");
+    let ecrit = s(SID_SYSTEME, vec![ace("S-1-5-32-545", 0x2)]);
+    assert!(juger(Some(&ecrit), false, Some(1)).is_err(), "écriture d'un autre compte");
+    let herite = s(SID_SYSTEME, vec![Ace { heritage_seul: true, ..ace("S-1-3-0", 0x1000_0000) }]);
+    assert!(juger(Some(&herite), true, None).is_ok(), "entrée qui ne vaut que pour les enfants");
+    assert!(juger(Some(&Securite { ace_inconnue: true, ..lecteur.clone() }), false, Some(1)).is_err());
+}
+
+/// Preuve en mémoire, pour les prises de racine d'essai ; `refus` : écriture refusée
+#[derive(Default)]
+struct PreuveEssai {
+    preuve: std::cell::RefCell<crate::protection::Preuve>,
+    refus: std::cell::Cell<bool>,
+}
+
+impl crate::protection::RegistrePreuve for PreuveEssai {
+    fn lire(&self) -> Result<crate::protection::Preuve, String> {
+        Ok(self.preuve.borrow().clone())
+    }
+    fn ecrire(&self, p: &crate::protection::Preuve) -> Result<(), String> {
+        if self.refus.get() {
+            return Err("écriture refusée (essai)".into());
+        }
+        *self.preuve.borrow_mut() = p.clone();
+        Ok(())
+    }
+}
+
+/// Prise de racine sur de vrais dossiers : l'essai est à côté de `base`, avec le compte du test à la place de SYSTEM
+struct EssaiPrise {
+    base: std::path::PathBuf,
+    racine: std::path::PathBuf,
+    moi: String,
+    sddl: String,
+    preuve: PreuveEssai,
+    prete: crate::protection::AttentePrete,
+    libre: std::cell::Cell<Option<u64>>,
+    dits: std::cell::RefCell<Vec<String>>,
+    echecs: std::sync::atomic::AtomicU32,
+    collision: std::sync::atomic::AtomicBool,
+    /// Le compte du test n'est pas de confiance (propriétaire de ce qu'il a créé d'avance)
+    tiers: std::cell::Cell<bool>,
+}
+
+impl EssaiPrise {
+    fn nouveau(nom: &str) -> EssaiPrise {
+        let base = dossier_test(nom);
+        let moi = crate::natif::lire_securite(&base).unwrap().proprietaire;
+        let sddl = format!("O:{moi}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{moi})");
+        EssaiPrise { racine: base.join("deR4Tizer"), base, moi, sddl, preuve: PreuveEssai::default(), prete: Default::default(),
+            libre: std::cell::Cell::new(Some(u64::MAX)), dits: Default::default(), echecs: Default::default(), collision: Default::default(), tiers: Default::default() }
+    }
+
+    fn prendre(&self, ancienne: bool, avant: &dyn Fn()) -> (Result<crate::protection::IdentiteRacine, String>, Vec<String>) {
+        self.prendre_avec(&|_| Ok(ancienne), avant)
+    }
+
+    fn prendre_avec(&self, ancienne: &dyn Fn(&std::path::Path) -> Result<bool, String>, avant: &dyn Fn()) -> (Result<crate::protection::IdentiteRacine, String>, Vec<String>) {
+        self.jouer(ancienne, avant, crate::protection::prendre_racine_avec)
+    }
+
+    fn jouer(&self, ancienne: &dyn Fn(&std::path::Path) -> Result<bool, String>, avant: &dyn Fn(),
+             prise: fn(&std::path::Path, &crate::protection::OutilsPrise, &mut Vec<String>) -> Result<crate::protection::IdentiteRacine, String>)
+             -> (Result<crate::protection::IdentiteRacine, String>, Vec<String>) {
+        use crate::natif::Securite;
+        let moi = self.moi.clone();
+        let ok = move |sid: &str| sid == moi || crate::protection::proprietaire_acceptable(sid);
+        let conforme = |s: &Securite| -> Result<(), String> {
+            let tiers = s.aces.iter().any(|a| a.autorise && !ok(&a.sid));
+            if s.protege && ok(&s.proprietaire) && !s.ace_inconnue && !tiers { Ok(()) } else { Err("droits non conformes".into()) }
+        };
+        let mut messages = Vec::new();
+        let r = prise(&self.racine, &crate::protection::OutilsPrise {
+            registre: &self.preuve,
+            sddl: &self.sddl,
+            conforme: &conforme,
+            proprietaire_ok: &|sid: &str| ok(sid) && !(self.tiers.get() && sid == self.moi),
+            ancienne_version: ancienne,
+            prete: &self.prete,
+            avant_mise_en_place: avant,
+            arret: &|| false,
+            libre: &|_| self.libre.get(),
+            dire: &|m| self.dits.borrow_mut().push(m.to_string()),
+            echecs_copie: &self.echecs,
+            collision: &self.collision,
+        }, &mut messages);
+        (r, messages)
+    }
+
+    fn identite(&self) -> Option<crate::protection::IdentiteRacine> {
+        let f = crate::natif::ouvrir_sans_lien(&self.racine, 0x80, 0x7, true).ok()?;
+        crate::protection::identite_racine(&f)
+    }
+
+    /// Dossiers à côté de la racine dont le nom commence par `prefixe`
+    fn voisins(&self, prefixe: &str) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(&self.base).unwrap().flatten().map(|e| e.path())
+            .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(prefixe))).collect()
+    }
+
+    /// Racine d'une version précédente : protégée, jamais enregistrée
+    fn ancienne(&self) {
+        assert!(crate::natif::creer_dossier_protege(&self.racine, &self.sddl));
+    }
+}
+
+/// Racine absente : créée, protégée, preuve écrite ; gardée ensuite, sans rien écarter
+#[test]
+fn donnees_racine_absente_creee_puis_gardee() {
+    let e = EssaiPrise::nouveau("prise-absente");
+    let id = e.prendre(false, &|| {}).0.expect("créée");
+    assert_eq!(e.identite(), Some(id));
+    assert!(crate::natif::lire_securite(&e.racine).unwrap().protege);
+    assert_eq!(*e.preuve.preuve.borrow(), crate::protection::Preuve { enregistree: true, identite: Some(id), ..Default::default() });
+    std::fs::write(e.racine.join("config.json"), b"{}").unwrap();
+    let (r, messages) = e.prendre(false, &|| {});
+    assert_eq!(r, Ok(id));
+    assert!(messages.is_empty(), "{messages:?}");
+    assert!(e.racine.join("config.json").exists());
+    assert!(e.voisins("deR4Tizer.").is_empty(), "ni écarté ni neuf laissé : {:?}", e.voisins("deR4Tizer."));
+    // Preuve non écrite : échec, rien n'est adopté ni laissé
+    let f = EssaiPrise::nouveau("prise-sans-preuve");
+    f.preuve.refus.set(true);
+    assert!(f.prendre(false, &|| {}).0.is_err());
+    assert!(!f.racine.exists() && f.voisins("deR4Tizer.").is_empty());
+    let _ = std::fs::remove_dir_all(&e.base);
+    let _ = std::fs::remove_dir_all(&f.base);
+}
+
+/// Dossier déjà là, aux droits conformes et au bon propriétaire, mais non créé par le service : jamais adopté ; un handle
+/// ouvert dessus avant désigne ensuite le dossier écarté, pas la racine
+#[test]
+fn donnees_racine_preexistante_jamais_adoptee() {
+    for enregistree in [false, true] {
+        let e = EssaiPrise::nouveau("prise-precreee");
+        e.ancienne();
+        std::fs::write(e.racine.join("etat.json"), b"{}").unwrap();
+        if enregistree {
+            *e.preuve.preuve.borrow_mut() = crate::protection::Preuve {
+                enregistree: true, identite: Some(crate::protection::IdentiteRacine { volume: 1, id: [1; 16] }), ..Default::default() };
+        }
+        // WRITE_DAC et READ_CONTROL : ouvert avant la prise, comme par un autre programme
+        let tenu = crate::natif::ouvrir_sans_lien(&e.racine, 0x0006_0080, 0x7, true).unwrap();
+        let avant = crate::protection::identite_racine(&tenu);
+        // Racine enregistrée : même un dossier d'une « version précédente » n'est pas repris
+        let (r, messages) = e.prendre(enregistree, &|| {});
+        let id = r.expect("prise");
+        assert_ne!(Some(id), avant, "l'objet du handle n'est pas la racine");
+        assert_eq!(e.identite(), Some(id));
+        assert_eq!(crate::protection::identite_racine(&tenu), avant);
+        assert!(!e.racine.join("etat.json").exists(), "rien de repris");
+        let ecartes = e.voisins("deR4Tizer.ecarte-");
+        assert_eq!(ecartes.len(), 1);
+        assert!(ecartes[0].join("etat.json").exists(), "jamais supprimé");
+        assert!(messages.iter().any(|m| m.contains("écarté vers")), "{messages:?}");
+        let _ = std::fs::remove_dir_all(&e.base);
+    }
+}
+
+/// Chemin réapparu entre la mise à l'écart et la mise en place : échec, le dossier réapparu n'est ni adopté ni complété, et
+/// l'essai suivant finit avec le dossier neuf déjà prêt
+#[test]
+fn donnees_racine_reapparue_echec_ferme_puis_reprise() {
+    let e = EssaiPrise::nouveau("prise-reapparue");
+    e.ancienne();
+    std::fs::write(e.racine.join("config.json"), b"legitime").unwrap();
+    let racine = e.racine.clone();
+    let (r, _) = e.prendre(true, &|| {
+        std::fs::create_dir(&racine).unwrap();
+        std::fs::write(racine.join("config.json"), b"autre").unwrap();
+    });
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(std::fs::read(e.racine.join("config.json")).unwrap(), b"autre", "dossier réapparu intact, non adopté");
+    let attente = e.preuve.preuve.borrow().attente.clone().expect("dossier neuf en attente");
+    assert!(!e.preuve.preuve.borrow().enregistree);
+    let (r, _) = e.prendre(true, &|| {});
+    assert_eq!(r, Ok(attente.id), "le dossier prêt, pas un autre");
+    assert_eq!(std::fs::read(e.racine.join("config.json")).unwrap(), b"legitime");
+    assert_eq!(e.voisins("deR4Tizer.ecarte-").len(), 2);
+    assert!(e.voisins("deR4Tizer.neuf-").is_empty());
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// Arrêt entre les deux renommages (racine absente, dossier prêt, autre processus) : fini au démarrage suivant. Copie
+/// périmée (l'ancien dossier a continué de servir) : refaite
+#[test]
+fn donnees_racine_mise_en_place_interrompue() {
+    let e = EssaiPrise::nouveau("prise-interrompue");
+    e.ancienne();
+    std::fs::write(e.racine.join("config.json"), b"1").unwrap();
+    let racine = e.racine.clone();
+    let (r, _) = e.prendre(true, &|| std::fs::create_dir(&racine).unwrap());
+    assert!(r.is_err());
+    std::fs::remove_dir(&e.racine).unwrap();
+    *e.prete.lock().unwrap() = None; // autre processus
+    let (r, messages) = e.prendre(true, &|| {});
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(std::fs::read(e.racine.join("config.json")).unwrap(), b"1");
+    assert!(messages.iter().any(|m| m.contains("interrompue")), "{messages:?}");
+    let _ = std::fs::remove_dir_all(&e.base);
+    // Copie prête, puis retour à la version précédente, qui change son fichier
+    let f = EssaiPrise::nouveau("prise-perimee");
+    f.ancienne();
+    std::fs::write(f.racine.join("config.json"), b"avant").unwrap();
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Tenu ouvert en partage total : la copie réussit, le renommage du dossier non
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0x7).open(f.racine.join("config.json")).unwrap();
+        let (r, _) = f.prendre(true, &|| {});
+        assert!(r.is_err(), "un fichier ouvert dedans empêche de renommer le dossier : {r:?}");
+        assert!(f.racine.join("config.json").exists(), "ancien dossier en place");
+        assert_eq!(f.voisins("deR4Tizer.neuf-").len(), 1, "copie prête");
+    }
+    *f.prete.lock().unwrap() = None;
+    std::fs::write(f.racine.join("config.json"), b"apres").unwrap();
+    assert!(f.prendre(true, &|| {}).0.is_ok());
+    assert_eq!(std::fs::read(f.racine.join("config.json")).unwrap(), b"apres", "copie périmée jamais mise en place");
+    assert!(f.voisins("deR4Tizer.neuf-").is_empty());
+    let _ = std::fs::remove_dir_all(&f.base);
+}
+
+/// Reprise par copie d'une version précédente : fichiers et sous-dossiers recopiés, droits propres gardés, originaux
+/// intacts ; lien dur, jonction et « ecartes » laissés et dits ; fichier illisible : rien ne change
+#[test]
+fn donnees_reprise_par_copie() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let e = EssaiPrise::nouveau("prise-reprise");
+    e.ancienne();
+    let r = &e.racine;
+    std::fs::create_dir_all(r.join("siem")).unwrap();
+    std::fs::write(r.join("siem").join("a.ndjson"), vec![b'x'; 200_000]).unwrap();
+    std::fs::write(r.join("config.json"), b"{}").unwrap();
+    std::fs::create_dir_all(r.join("ecartes")).unwrap();
+    std::fs::write(r.join("ecartes").join("piege"), b"1").unwrap();
+    std::fs::write(r.join("double.json"), b"2").unwrap();
+    std::fs::hard_link(r.join("double.json"), e.base.join("ailleurs.json")).unwrap();
+    let canari = e.base.join("canari");
+    std::fs::create_dir(&canari).unwrap();
+    std::fs::write(canari.join("temoin.txt"), b"canari").unwrap();
+    let mk = std::process::Command::new("cmd.exe").args(["/c", "mklink", "/J"]).arg(r.join("lien")).arg(&canari).output().unwrap();
+    assert!(mk.status.success(), "{}", String::from_utf8_lossy(&mk.stderr));
+    // Fichier et dossier aux droits propres (sans le compte Administrateurs : se distinguent des droits hérités)
+    let propre = format!("O:{0}D:P(A;;FA;;;SY)(A;;FA;;;{0})", e.moi);
+    crate::natif::ecrire_fichier_protege(&r.join("jeton"), b"secret", &propre).unwrap();
+    assert!(crate::natif::creer_dossier_protege(&r.join("secrets"), &format!("O:{0}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{0})", e.moi)));
+    std::fs::write(r.join("secrets").join("s"), b"s").unwrap();
+    // Fichier tenu sans partage : la reprise s'interrompt, rien n'a changé
+    let avant = e.identite();
+    {
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0).open(r.join("config.json")).unwrap();
+        let (x, _) = e.prendre(true, &|| {});
+        assert!(x.as_ref().is_err_and(|m| m.contains("reprise")), "{x:?}");
+    }
+    assert_eq!(e.identite(), avant);
+    assert!(e.voisins("deR4Tizer.").is_empty(), "aucun dossier neuf laissé : {:?}", e.voisins("deR4Tizer."));
+    let (x, messages) = e.prendre(true, &|| {});
+    assert!(x.is_ok(), "{x:?}");
+    assert_ne!(e.identite(), avant);
+    assert_eq!(std::fs::read(r.join("config.json")).unwrap(), b"{}");
+    assert_eq!(std::fs::read(r.join("siem").join("a.ndjson")).unwrap().len(), 200_000);
+    assert_eq!(std::fs::read(r.join("jeton")).unwrap(), b"secret");
+    assert_eq!(std::fs::read(r.join("secrets").join("s")).unwrap(), b"s");
+    for absent in ["ecartes", "double.json", "lien"] {
+        assert!(std::fs::symlink_metadata(r.join(absent)).is_err(), "{absent} repris");
+    }
+    let texte = messages.join(" ");
+    assert!(texte.contains("4 fichier(s)") && texte.contains("double.json") && texte.contains("lien"), "{texte}");
+    // Droits : propres gardés, les autres hérités du dossier neuf
+    let lire = |p: &std::path::Path| crate::natif::lire_securite(p).unwrap();
+    let administrateurs = |s: &crate::natif::Securite| s.aces.iter().any(|a| a.sid == crate::protection::SID_ADMINISTRATEURS);
+    for p in ["jeton", "secrets"] {
+        let s = lire(&r.join(p));
+        assert!(s.protege, "{p} : héritage coupé gardé");
+        assert!(e.moi == crate::protection::SID_ADMINISTRATEURS || !administrateurs(&s), "{p} : droits propres gardés");
+    }
+    let s = lire(&r.join("config.json"));
+    assert!(!s.protege && administrateurs(&s), "droits hérités du dossier neuf");
+    // Originaux intacts, recopiés et non déplacés ; jonction jamais traversée
+    let ecarte = &e.voisins("deR4Tizer.ecarte-")[0];
+    for p in ["config.json", "jeton", "double.json", "ecartes"] {
+        assert!(ecarte.join(p).exists(), "{p}");
+    }
+    assert_eq!(std::fs::read(canari.join("temoin.txt")).unwrap(), b"canari");
+    let _ = std::fs::remove_dir(ecarte.join("lien"));
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// Un élément illisible ne bloque pas la reprise : laissé dans l'ancien dossier et dit, le reste est repris
+#[test]
+fn donnees_reprise_element_illisible_laisse_et_dit() {
+    let e = EssaiPrise::nouveau("prise-illisible");
+    e.ancienne();
+    std::fs::write(e.racine.join("config.json"), b"{}").unwrap();
+    let ferme = e.racine.join("ferme.json");
+    std::fs::write(&ferme, b"1").unwrap();
+    // DACL vide : le propriétaire garde la lecture des droits, pas celle du contenu. Sur le runner de la CI (run 46837109587),
+    // /inheritance:r seul laissait SYSTEM et Administrateurs en entrées explicites : elles sont retirées aussi
+    let f = ferme.to_string_lossy();
+    assert!(crate::protection::icacls(&[&f, "/inheritance:r", "/Q"]));
+    let sid_moi = format!("*{}", e.moi);
+    assert!(crate::protection::icacls(&[&f, "/remove:g", "*S-1-5-18", "*S-1-5-32-544", &sid_moi, "/Q"]));
+    assert!(crate::natif::lire_securite(&ferme).unwrap().aces.is_empty(), "témoin : DACL vide");
+    assert!(std::fs::read(&ferme).is_err(), "témoin : contenu illisible");
+    let (r, messages) = e.prendre(true, &|| {});
+    let ecarte = e.voisins("deR4Tizer.ecarte-");
+    for d in ecarte.iter().chain([&e.racine]) {
+        crate::protection::icacls(&[&d.join("ferme.json").to_string_lossy(), "/reset", "/Q"]);
+    }
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(std::fs::read(e.racine.join("config.json")).unwrap(), b"{}");
+    assert!(!e.racine.join("ferme.json").exists());
+    assert!(messages.join(" ").contains("ferme.json"), "{messages:?}");
+    assert!(ecarte[0].join("ferme.json").exists());
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// Dossier neuf dont les droits relus ne conviennent pas : supprimé, rien n'est laissé
+#[test]
+fn donnees_dossier_neuf_non_conforme_supprime() {
+    let mut e = EssaiPrise::nouveau("prise-neuf-refuse");
+    // Un compte de plus dans les droits du neuf : refusés par le contrôle de l'essai
+    e.sddl.push_str("(A;OICI;FA;;;S-1-5-32-546)");
+    assert!(e.prendre(false, &|| {}).0.is_err());
+    assert!(!e.racine.exists());
+    assert!(e.voisins("deR4Tizer.").is_empty(), "{:?}", e.voisins("deR4Tizer."));
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// Copie prête d'un autre processus : jamais mise en place si l'ancien dossier n'a pas été écarté par le service (racine
+/// retirée par un administrateur)
+#[test]
+fn donnees_attente_sans_ancien_ecarte_refusee() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let e = EssaiPrise::nouveau("prise-attente-refusee");
+    e.ancienne();
+    std::fs::write(e.racine.join("config.json"), b"avant").unwrap();
+    {
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0x7).open(e.racine.join("config.json")).unwrap();
+        assert!(e.prendre(true, &|| {}).0.is_err());
+    }
+    assert_eq!(e.voisins("deR4Tizer.neuf-").len(), 1, "témoin : copie prête");
+    *e.prete.lock().unwrap() = None; // autre processus
+    std::fs::remove_dir_all(&e.racine).unwrap();
+    assert!(e.prendre(true, &|| {}).0.is_ok());
+    assert!(!e.racine.join("config.json").exists(), "copie périmée mise en place");
+    assert!(e.voisins("deR4Tizer.neuf-").is_empty());
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// Accès des lecteurs d'un élément aux droits propres : absents du dossier neuf tant qu'il n'est pas en place, rendus ensuite
+#[test]
+fn donnees_acces_des_lecteurs_apres_la_mise_en_place() {
+    const LECTEUR: &str = "S-1-5-32-546";
+    let e = EssaiPrise::nouveau("prise-lecteurs");
+    e.ancienne();
+    let sddl = format!("O:{0}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{0})(A;OICI;0x1200a9;;;{LECTEUR})", e.moi);
+    assert!(crate::natif::creer_dossier_protege(&e.racine.join("chronologies"), &sddl));
+    std::fs::write(e.racine.join("chronologies").join("a.json"), b"[]").unwrap();
+    let lit = |p: &std::path::Path| crate::natif::lire_securite(p).unwrap().aces.iter().any(|a| a.autorise && a.sid == LECTEUR);
+    assert!(lit(&e.racine.join("chronologies")), "témoin");
+    let vu = std::cell::Cell::new(None);
+    let (r, _) = e.prendre(true, &|| vu.set(Some(e.voisins("deR4Tizer.neuf-").iter().any(|n| lit(&n.join("chronologies"))))));
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(vu.get(), Some(false), "dossier neuf ouvert à un lecteur avant sa mise en place");
+    for p in ["chronologies", r"chronologies\a.json"] {
+        assert!(lit(&e.racine.join(p)), "{p} : lecture rendue");
+    }
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// Fenêtre où la racine n'existe pas (entre la mise à l'écart et la mise en place) : le dossier neuf est ouvert et vérifié
+/// AVANT la mise à l'écart ; s'il ne peut pas l'être, l'ancien dossier reste en place
+#[test]
+fn donnees_neuf_tenu_avant_la_mise_a_l_ecart() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let e = EssaiPrise::nouveau("prise-neuf-tenu");
+    e.ancienne();
+    std::fs::write(e.racine.join("config.json"), b"{}").unwrap();
+    let avant = e.identite();
+    {
+        // Fichier ouvert en partage total : copie faite, renommage de l'ancien dossier refusé ; le neuf est prêt
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0x7).open(e.racine.join("config.json")).unwrap();
+        assert!(e.prendre(true, &|| {}).0.is_err());
+    }
+    let neuf = e.voisins("deR4Tizer.neuf-").pop().expect("témoin : copie prête");
+    {
+        // Dossier neuf tenu sans partage de suppression : il ne peut pas être renommé
+        let _tenu = std::fs::OpenOptions::new().access_mode(0x1).share_mode(0x3).custom_flags(0x0200_0000).open(&neuf).unwrap();
+        assert!(e.prendre(true, &|| {}).0.is_err());
+        assert_eq!(e.identite(), avant, "ancien dossier écarté alors que le neuf ne pouvait pas prendre sa place");
+        assert!(e.voisins("deR4Tizer.ecarte-").is_empty());
+    }
+    assert!(e.prendre(true, &|| {}).0.is_ok());
+    assert_eq!(std::fs::read(e.racine.join("config.json")).unwrap(), b"{}");
+    let _ = std::fs::remove_dir_all(&e.base);
+    // Câblage : rien d'autre que les deux renommages entre l'un et l'autre, et nouveaux essais immédiats en service
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let corps = |debut: &str| {
+        let f = &p[p.find(debut).unwrap_or_else(|| panic!("{debut}"))..];
+        f[..f.find("\n}\n").unwrap()].to_string()
+    };
+    let a = corps("pub fn prendre_racine_avec(");
+    let fin = &a[a.find("ecarter_racine(racine, &nom)").unwrap()..];
+    let entre = &fin[..fin.find("mettre_en_place(").unwrap()];
+    assert!(!entre.contains("messages.push") && !entre.contains("registre") && !entre.contains("ouvrir_"), "{entre}");
+    assert!(corps("fn prendre_racine(").contains("prendre_racine_essais("), "nouveaux essais immédiats");
+}
+
+/// Racine écartée sans reprise : ce qui n'est pas repris est nommé, et l'absence de la sauvegarde de la baseline n'est plus
+/// prise pour « jamais appliquée »
+#[test]
+fn donnees_ecart_sans_reprise_dit_et_baseline_refusee() {
+    let e = EssaiPrise::nouveau("prise-ecart-dit");
+    e.ancienne();
+    let (r, messages) = e.prendre(false, &|| {});
+    assert!(r.is_ok(), "{r:?}");
+    let m = messages.join(" ");
+    for f in ["baseline-sauvegarde.json", "quarantaine", "filtrage-origine.json", "reponses.json"] {
+        assert!(m.contains(f), "{f} : {m}");
+    }
+    let _ = std::fs::remove_dir_all(&e.base);
+    let b = include_str!("baseline.rs").replace("\r\n", "\n");
+    let c = &b[b.find("fn lire_sauvegarde()").unwrap()..];
+    let c = &c[..c.find("\n}\n").unwrap()];
+    let refus = c.find("racine_ecartee()").expect("indicateur lu");
+    assert!(refus < c.find("decider_sauvegarde(").unwrap(), "avant de prendre une sauvegarde absente pour vide");
+}
+
+/// Chemin repris entre la mise à l'écart et la mise en place : essais immédiats, rien n'est adopté ; au-delà, échec fermé
+#[test]
+fn donnees_collision_essais_immediats() {
+    use crate::protection::{prendre_racine_essais, ESSAIS_IMMEDIATS};
+    for (fois, reussit) in [(ESSAIS_IMMEDIATS - 1, true), (ESSAIS_IMMEDIATS, false)] {
+        let e = EssaiPrise::nouveau("prise-collision");
+        e.ancienne();
+        std::fs::write(e.racine.join("config.json"), b"legitime").unwrap();
+        let (racine, n) = (e.racine.clone(), std::cell::Cell::new(0));
+        let intrus = || {
+            n.set(n.get() + 1);
+            if n.get() <= fois {
+                std::fs::create_dir(&racine).unwrap();
+                std::fs::write(racine.join("config.json"), b"autre").unwrap();
+            }
+        };
+        let (r, _) = e.jouer(&|_| Ok(true), &intrus, prendre_racine_essais);
+        assert_eq!(r.is_ok(), reussit, "{fois} : {r:?}");
+        assert_eq!(n.get(), ESSAIS_IMMEDIATS, "{fois}");
+        if !reussit {
+            assert_eq!(std::fs::read(e.racine.join("config.json")).unwrap(), b"autre", "jamais adopté");
+            assert!(!e.preuve.preuve.borrow().enregistree);
+            assert!(e.prendre(true, &|| {}).0.is_ok(), "l'essai suivant finit");
+        }
+        assert_eq!(std::fs::read(e.racine.join("config.json")).unwrap(), b"legitime");
+        assert_eq!(e.voisins("deR4Tizer.ecarte-").len() as u32, fois + 1);
+        let _ = std::fs::remove_dir_all(&e.base);
+    }
+    // Autre échec : pas d'essai à la suite
+    let e = EssaiPrise::nouveau("prise-sans-collision");
+    e.libre.set(Some(0));
+    e.ancienne();
+    std::fs::write(e.racine.join("config.json"), b"1").unwrap();
+    assert!(e.jouer(&|_| Ok(true), &|| {}, prendre_racine_essais).0.is_err());
+    assert_eq!(e.echecs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// Indicateur d'une racine écartée sans sa sauvegarde de la baseline : posé avant l'écart, gardé jusqu'à l'administrateur
+#[test]
+fn donnees_indicateur_de_racine_ecartee() {
+    use crate::protection::{ecartee_a_noter, lire_ecartee, Ecartee, IdentiteRacine, Preuve};
+    const F: &str = "baseline-sauvegarde.json";
+    let autre = IdentiteRacine { volume: 1, id: [1; 16] };
+    // Sauvegarde présente, dossier non repris : indicateur, qui nomme le dossier ; posé avant l'écart
+    let e = EssaiPrise::nouveau("prise-indicateur");
+    e.ancienne();
+    std::fs::write(e.racine.join(F), b"{}").unwrap();
+    let ancien = e.identite();
+    let vu = std::cell::RefCell::new(None);
+    assert!(e.prendre(false, &|| *vu.borrow_mut() = e.preuve.preuve.borrow().ecartee.clone()).0.is_ok());
+    let note = e.preuve.preuve.borrow().ecartee.clone().expect("indicateur");
+    assert_eq!(vu.borrow().as_ref(), Some(&note), "avant la mise en place");
+    assert_eq!(note.id, ancien);
+    assert_eq!(e.voisins("deR4Tizer.ecarte-")[0].file_name().unwrap().to_string_lossy(), note.nom.as_str());
+    // Gardé aux démarrages suivants, et après un second écart
+    assert!(e.prendre(false, &|| {}).0.is_ok());
+    assert_eq!(e.preuve.preuve.borrow().ecartee.as_ref(), Some(&note), "racine gardée");
+    std::fs::write(e.racine.join(F), b"{}").unwrap();
+    e.preuve.preuve.borrow_mut().identite = Some(autre);
+    assert!(e.prendre(false, &|| {}).0.is_ok());
+    assert_eq!(e.preuve.preuve.borrow().ecartee.as_ref(), Some(&note), "le premier écart reste");
+    let _ = std::fs::remove_dir_all(&e.base);
+    // Sans sauvegarde, ou sauvegarde recopiée : rien
+    for (avec, reprise) in [(false, false), (true, true)] {
+        let e = EssaiPrise::nouveau("prise-sans-indicateur");
+        e.ancienne();
+        if avec {
+            std::fs::write(e.racine.join(F), b"{}").unwrap();
+        }
+        assert!(e.prendre(reprise, &|| {}).0.is_ok());
+        assert_eq!(e.preuve.preuve.borrow().ecartee, None);
+        let _ = std::fs::remove_dir_all(&e.base);
+    }
+    // Reprise qui laisse la sauvegarde (plusieurs liens physiques) : indicateur
+    let e = EssaiPrise::nouveau("prise-sauvegarde-laissee");
+    e.ancienne();
+    std::fs::write(e.racine.join(F), b"{}").unwrap();
+    std::fs::hard_link(e.racine.join(F), e.base.join("ailleurs.json")).unwrap();
+    assert!(e.prendre(true, &|| {}).0.is_ok());
+    assert!(e.preuve.preuve.borrow().ecartee.is_some());
+    let _ = std::fs::remove_dir_all(&e.base);
+    // Écart refusé (fichier tenu) puis même racine gardée : l'indicateur tombe ; arrêt entre les deux renommages : il reste
+    use std::os::windows::fs::OpenOptionsExt;
+    let e = EssaiPrise::nouveau("prise-indicateur-annule");
+    e.ancienne();
+    std::fs::write(e.racine.join(F), b"{}").unwrap();
+    {
+        let _tenu = std::fs::OpenOptions::new().read(true).share_mode(0x7).open(e.racine.join(F)).unwrap();
+        assert!(e.prendre(false, &|| {}).0.is_err());
+        assert!(e.preuve.preuve.borrow().ecartee.is_some(), "témoin : noté avant l'écart");
+    }
+    let id = e.identite();
+    e.preuve.preuve.borrow_mut().identite = id;
+    e.preuve.preuve.borrow_mut().enregistree = true;
+    assert_eq!(e.prendre(false, &|| {}).0.ok(), id, "racine gardée");
+    assert_eq!(e.preuve.preuve.borrow().ecartee, None, "écart jamais fait");
+    let _ = std::fs::remove_dir_all(&e.base);
+    let e = EssaiPrise::nouveau("prise-indicateur-coupure");
+    e.ancienne();
+    std::fs::write(e.racine.join(F), b"{}").unwrap();
+    let racine = e.racine.clone();
+    assert!(e.prendre(false, &|| std::fs::create_dir(&racine).unwrap()).0.is_err());
+    std::fs::remove_dir(&e.racine).unwrap();
+    *e.prete.lock().unwrap() = None; // autre processus
+    assert!(e.prendre(false, &|| {}).0.is_ok());
+    assert!(e.preuve.preuve.borrow().ecartee.is_some());
+    let _ = std::fs::remove_dir_all(&e.base);
+    // Lecture stricte : toute valeur présente est un indicateur
+    let x = Ecartee { nom: note.nom.clone(), id: Some(autre) };
+    assert_eq!(lire_ecartee(&format!("{}|{}", x.nom, autre.texte())), x);
+    for t in ["", "x", &format!(r"..\a|{}", autre.texte()), &x.nom] {
+        assert!(lire_ecartee(t).id.is_none(), "{t}");
+    }
+    torturer_texte(&format!("{}|{}", x.nom, autre.texte()), &mut |t| { let _ = lire_ecartee(t); });
+    let a = Some((x.nom.clone(), autre));
+    assert_eq!(ecartee_a_noter(&None, true, &a), Some(x.clone()));
+    assert_eq!(ecartee_a_noter(&None, false, &a), None);
+    assert_eq!(ecartee_a_noter(&None, true, &None), None);
+    assert_eq!(ecartee_a_noter(&Some(x.clone()), false, &None), Some(x));
+    assert_eq!(Preuve::default().ecartee, None);
+    // Baseline : refus qui nomme le dossier et la commande d'administrateur ; indicateur illisible : refus
+    use crate::baseline::refus_racine_ecartee;
+    assert_eq!(refus_racine_ecartee(Ok(None)), Ok(()));
+    let m = refus_racine_ecartee(Ok(Some(note.nom.clone()))).unwrap_err();
+    assert!(m.contains(&note.nom) && m.contains("Rien n'a été modifié") && m.contains(r"reg delete HKLM\SOFTWARE\deR4Tizer /v RacineEcartee /f"), "{m}");
+    assert!(refus_racine_ecartee(Err("droits".into())).is_err());
+    // Le compte rendu de désinstallation nomme le dossier
+    assert!(crate::baseline::compte_rendu_desinstallation(&m).contains(&note.nom));
+    // La désinstallation ne retire pas l'indicateur
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let v = &p[p.find("pub fn vider_racine()").unwrap()..];
+    assert!(v[..v.find("\n}\n").unwrap()].contains("preuve_apres_vidage(&preuve, identite, absente, "));
+    let v = &p[p.find("pub fn preuve_apres_vidage(").unwrap()..];
+    assert!(v[..v.find("\n}\n").unwrap()].contains("ecartee: preuve.ecartee.clone()"));
+}
+
+/// Dossiers écartés restés à côté de la racine : nommés, nombre exact, liste bornée ; sinon rien
+#[test]
+fn donnees_texte_des_dossiers_ecartes() {
+    use crate::protection::texte_ecartes;
+    let d = dossier_test("texte-ecartes");
+    let racine = d.join("deR4Tizer");
+    std::fs::create_dir(&racine).unwrap();
+    assert_eq!(texte_ecartes(&racine), "");
+    for i in 0..12 {
+        std::fs::create_dir(d.join(format!("deR4Tizer.ecarte-{i:02}"))).unwrap();
+    }
+    let t = texte_ecartes(&racine);
+    assert!(t.contains("12 ancien(s)") && t.contains("deR4Tizer.ecarte-00") && !t.contains("deR4Tizer.ecarte-11"), "{t}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Désinstallation : le compte rendu de l'annulation ne dit la sauvegarde supprimée que si elle l'est, et le refus de vider
+/// dit qu'elle reste
+#[test]
+fn donnees_desinstallation_textes_exacts() {
+    let x = crate::baseline::compte_rendu_desinstallation("détail");
+    let (tete, _) = x.split_once("Détail : ").unwrap();
+    assert!(tete.contains("refusée ou incomplète") && tete.contains("compte rendu suivant"), "{tete}");
+    assert!(tete.contains("deR4Tizer.ecarte-") && tete.contains("ni supprimée ni relue"), "{tete}");
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let v = &p[p.find("pub fn vider_racine()").unwrap()..];
+    let v = &v[..v.find("\n}\n").unwrap()];
+    assert_eq!(v.matches("sauvegarde de la baseline comprise").count(), 2, "refus de vider");
+    assert!(v.contains("texte_ecartes("), "dossiers écartés restants nommés");
+    let m = include_str!("main.rs");
+    let i = m.find("suppression des données incomplète").unwrap();
+    assert!(m[i..i + m[i..].find(';').unwrap()].contains("texte_ecartes("));
+}
+
+/// Intégration A1 et A2 (S-04) : liste des comptes non chargée, rien n'est posé ; la racine relue doit quand même être celle
+/// prise au démarrage, sinon un dossier aux droits conformes mis à sa place serait tenu pour vérifié
+#[test]
+fn donnees_s04_racine_relue_est_celle_prise_au_demarrage() {
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let c = &p[p.find("fn relire_racine(").unwrap()..];
+    let c = &c[..c.find("\n}\n").unwrap()];
+    let prise = c.find("controler_racine_prise(&f, ").expect("identité de la racine relue");
+    assert!(c.contains("RACINE_PRISE") && prise < c.find("racine_conforme(&s)").unwrap(), "avant de juger ses droits");
+    // Sur de vrais dossiers : la même racine, puis un autre dossier aux mêmes droits à sa place
+    use crate::protection::controler_racine_prise;
+    let e = EssaiPrise::nouveau("s04-relue");
+    e.ancienne();
+    let ouvrir = || crate::natif::ouvrir_sans_lien(&e.racine, 0x80, 0x7, true).unwrap();
+    let prise = e.identite();
+    assert!(prise.is_some() && controler_racine_prise(&ouvrir(), prise).is_ok());
+    std::fs::rename(&e.racine, e.base.join("ailleurs")).unwrap();
+    e.ancienne();
+    assert!(controler_racine_prise(&ouvrir(), prise).is_err(), "autre dossier, droits conformes");
+    assert!(controler_racine_prise(&ouvrir(), None).is_ok(), "hors du service");
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// S-05 (option C du mainteneur, 2026-12-01) : désinstallation, racine sans preuve de création. Rien n'est annulé ni vidé, sauf
+/// si la racine a le propriétaire et les droits exacts qu'une 4.4 laisse ; contrôle et action sur le même objet, tenu
+#[test]
+fn donnees_s05_desinstallation_sans_preuve_cablage() {
+    let m = include_str!("main.rs").replace("\r\n", "\n");
+    let bloc = |debut: &str| {
+        let c = &m[m.find(debut).unwrap()..];
+        c[..c.find("return;").unwrap()].to_string()
+    };
+    let a = bloc("if args.iter().any(|a| a == \"--annuler-baseline\")");
+    assert!(a.contains("protection::annuler_a_la_desinstallation(&|| baseline::annuler(&toutes))") && a.matches("baseline::annuler(").count() == 1, "seulement sous tenue");
+    let s = bloc("if args.iter().any(|a| a == \"--supprimer-donnees\")");
+    assert!(s[s.find("Err(e) =>").unwrap()..].contains("natif::journal_evenements(&texte, true);"), "refus dit au journal d'événements aussi");
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let corps = |debut: &str| {
+        let c = &p[p.find(debut).unwrap()..];
+        c[..c.find("\n}\n").unwrap()].to_string()
+    };
+    let a = corps("pub fn annuler_sous_tenue(");
+    let (tenue, annuler) = (a.find("tenir_racine(racine, &preuve, ").unwrap(), a.find("= annuler();").unwrap());
+    assert!(tenue < annuler && annuler < a.find("drop(tenue);").expect("tenue jusqu'à la fin de l'annulation"));
+    let c = corps("pub fn controler_vidage(");
+    assert!(c.contains("tenir_racine(racine, preuve, ") && c.contains("preuve.refus"), "annulation refusée juste avant : rien n'est vidé");
+    let v = corps("pub fn vider_racine()");
+    let tenue = v.find("controler_vidage(racine, &CleMachine, &preuve, ").expect("racine contrôlée avant de vider");
+    assert!(tenue < v.find("retirer_lien_racine(racine)").unwrap() && !v.contains("supprimer_lien("), "un lien à la racine n'est pas retiré avant le contrôle");
+    let vider = v.find("vider_contenu(racine").unwrap();
+    assert!(tenue < v.find("poser_droits_handle(").unwrap() && vider < v.find("drop(tenue);").expect("tenue jusqu'à la fin"), "aucun handle relâché entre les deux");
+}
+
+/// S-05 : propriétaire et droits exacts qu'une 4.4 laisse ; tout écart est refusé
+#[test]
+fn donnees_s05_droits_exacts_d_une_44() {
+    use crate::natif::{Ace, Securite};
+    use crate::protection::{racine_laissee_par_44, Lecteur, SID_ADMINISTRATEURS as BA, SID_SYSTEME as SY};
+    const U: &str = "S-1-5-21-1-2-3-1001";
+    const V: &str = "S-1-5-21-1-2-3-1002";
+    let ace = |sid: &str, masque: u32| Ace { autorise: true, masque, sid: sid.into(), heritage_seul: false };
+    let s = |autres: Vec<Ace>| {
+        let mut aces = vec![ace(SY, 0x1f01ff), ace(BA, 0x1f01ff)];
+        aces.extend(autres);
+        Securite { proprietaire: BA.into(), protege: true, aces, ace_inconnue: false }
+    };
+    let base = "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+    let lu = |sid: &str| format!("(A;OICI;0x1200a9;;;{sid})");
+    let liste = |sids: &[&str]| sids.iter().map(|x| Lecteur { sid: x.to_string(), nom: String::new() }).collect::<Vec<_>>();
+    let jamais = || -> Result<Vec<Lecteur>, String> { panic!("liste lue sans lecteur dans les droits") };
+    let juger = |s: &Securite, sddl: &str, sids: &[&str]| racine_laissee_par_44(s, sddl, &|| Ok(liste(sids))).is_ok();
+    // Sans lecteur (démarrage, ou racine gardée par une désinstallation), et avec ceux de la liste
+    assert!(racine_laissee_par_44(&s(vec![]), base, &jamais).is_ok() && racine_laissee_par_44(&s(vec![]), &base.replace("PAI", "P"), &jamais).is_ok());
+    let deux = format!("{base}{}{}", lu(U), lu(V));
+    assert!(juger(&s(vec![ace(U, 0x1200a9), ace(V, 0x1200a9)]), &deux, &[V, U]), "ordre sans effet");
+    // Lecteurs : liste différente, non lue, masque, doublon, groupe
+    let un = format!("{base}{}", lu(U));
+    let sun = s(vec![ace(U, 0x1200a9)]);
+    assert!(juger(&sun, &un, &[U]));
+    assert!(!juger(&sun, &un, &[V]) && !juger(&sun, &un, &[]) && !juger(&sun, &un, &[U, V]), "liste différente");
+    assert!(racine_laissee_par_44(&sun, &un, &|| Err("tenue".into())).is_err(), "liste non lue");
+    assert!(!juger(&s(vec![ace(U, 0x120089)]), &un.replace("0x1200a9", "FR"), &[U]), "autre masque");
+    assert!(!juger(&s(vec![ace(U, 0x1200a9), ace(U, 0x1200a9)]), &format!("{un}{}", lu(U)), &[U]), "doublon");
+    assert!(!juger(&s(vec![ace("S-1-5-32-545", 0x1200a9)]), &format!("{base}{}", lu("BU")), &["S-1-5-32-545"]), "groupe");
+    assert!(!juger(&s(vec![ace(U, 0x1f01ff)]), &un.replace("0x1200a9", "FA"), &[U]), "écriture");
+    // Propriétaire, héritage, entrées
+    assert!(!juger(&Securite { proprietaire: SY.into(), ..s(vec![]) }, base, &[]), "une 4.4 pose Administrateurs");
+    assert!(!juger(&Securite { proprietaire: U.into(), ..s(vec![]) }, base, &[]));
+    assert!(!juger(&Securite { proprietaire: String::new(), ..s(vec![]) }, base, &[]), "illisible");
+    assert!(!juger(&Securite { protege: false, ..s(vec![]) }, &base.replace("PAI", "AI"), &[]));
+    assert!(!juger(&s(vec![]), &base.replace("PAI", ""), &[]));
+    assert!(!juger(&Securite { ace_inconnue: true, ..s(vec![]) }, base, &[]));
+    assert!(!juger(&s(vec![Ace { autorise: false, ..ace(U, 0x1200a9) }]), &format!("{base}(D;OICI;0x1200a9;;;{U})"), &[U]), "refus");
+    assert!(!juger(&s(vec![Ace { heritage_seul: true, ..ace(U, 0x1200a9) }]), &format!("{base}(A;OICIIO;0x1200a9;;;{U})"), &[U]));
+    assert!(!juger(&s(vec![]), &base.replace("(A;OICI;FA;;;BA)", "(A;;FA;;;BA)"), &[]), "non hérité par le contenu");
+    assert!(!juger(&s(vec![ace(U, 0x1200a9)]), &format!("{base}(A;OICIID;0x1200a9;;;{U})"), &[U]), "entrée héritée");
+    assert!(!juger(&s(vec![]), &un, &[U]), "nombre d'entrées");
+    let mut moins = s(vec![]);
+    moins.aces.pop();
+    assert!(!juger(&moins, "O:BAD:PAI(A;OICI;FA;;;SY)", &[]), "administrateurs absents");
+    assert!(!juger(&s(vec![]), "", &[]) && !juger(&s(vec![]), "O:BA", &[]));
+    torturer_texte(&un, &mut |t| { let _ = juger(&sun, t, &[U]); });
+}
+
+/// S-05 : quand la racine est refusée, tenue ou laissée comme avant ; tenue, elle ne peut plus être renommée
+#[test]
+fn donnees_s05_racine_tenue_ou_refusee() {
+    use crate::protection::{noter_refus, tenir_racine, Preuve, RegistrePreuve};
+    let e = EssaiPrise::nouveau("s05-tenue");
+    let vide = Preuve::default();
+    let autre = crate::protection::IdentiteRacine { volume: 1, id: [1; 16] };
+    let appels = std::cell::Cell::new(0);
+    let oui = |_: &std::fs::File| { appels.set(appels.get() + 1); Ok(()) };
+    let non = |_: &std::fs::File| -> Result<(), String> { Err("écart".into()) };
+    assert!(matches!(tenir_racine(&e.racine, &vide, &non), Ok(None)), "absente : comme avant");
+    e.ancienne();
+    let id = e.identite();
+    // Avec preuve : reconnue, le contrôle n'est pas appelé ; autre dossier : refusé sans contrôle
+    assert!(matches!(tenir_racine(&e.racine, &Preuve { enregistree: true, identite: id, ..Preuve::default() }, &non), Ok(None)));
+    assert!(tenir_racine(&e.racine, &Preuve { enregistree: true, identite: Some(autre), ..Preuve::default() }, &oui).is_err());
+    assert!(tenir_racine(&e.racine, &Preuve { enregistree: true, ..Preuve::default() }, &oui).is_err(), "preuve illisible");
+    assert_eq!(appels.get(), 0);
+    // Sans preuve : écart refusé ; sinon tenue sur le même objet, sans renommage possible
+    assert!(tenir_racine(&e.racine, &vide, &non).unwrap_err().contains("baseline non annulée, contenu laissé"));
+    let vu = std::cell::Cell::new(None);
+    let tenue = tenir_racine(&e.racine, &vide, &|f| { vu.set(crate::protection::identite_racine(f)); Ok(()) }).unwrap().expect("tenue");
+    assert_eq!((vu.get(), crate::protection::identite_racine(&tenue)), (id, id));
+    assert!(std::fs::rename(&e.racine, e.base.join("ailleurs")).is_err(), "tenue : pas de renommage");
+    std::fs::write(e.racine.join("a"), b"1").unwrap();
+    assert!(crate::protection::vider_contenu(&e.racine, &|_| false).is_empty(), "son contenu se vide");
+    drop(tenue);
+    std::fs::rename(&e.racine, e.base.join("ailleurs")).unwrap();
+    // Lien à la racine, sans preuve : refusé, jamais retiré
+    jonction(&e.racine, &e.base.join("ailleurs"));
+    assert!(tenir_racine(&e.racine, &vide, &oui).is_err());
+    assert!(std::fs::symlink_metadata(&e.racine).is_ok());
+    assert!(matches!(tenir_racine(&e.racine, &Preuve { enregistree: true, identite: id, ..Preuve::default() }, &oui), Ok(None)), "avec preuve : comme avant");
+    std::fs::remove_dir(&e.racine).unwrap();
+    // Refus noté puis retiré, sans toucher au reste ; une racine prise en charge l'efface
+    let ecartee = Some(crate::protection::Ecartee { nom: "deR4Tizer.ecarte-x".into(), id: Some(autre) });
+    let p = Preuve { ecartee: ecartee.clone(), ..Preuve::default() };
+    noter_refus(&e.preuve, &p, true).unwrap();
+    assert_eq!(e.preuve.lire().unwrap(), Preuve { refus: true, ecartee: ecartee.clone(), ..Preuve::default() });
+    noter_refus(&e.preuve, &e.preuve.lire().unwrap(), false).unwrap();
+    assert_eq!(e.preuve.lire().unwrap(), p);
+    noter_refus(&e.preuve, &p, true).unwrap();
+    assert!(e.prendre(false, &|| {}).0.is_ok());
+    assert!(!e.preuve.preuve.borrow().refus && e.preuve.preuve.borrow().ecartee == ecartee);
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// Oplock exclusif (batch) tenu par le test sur `f`, comme un autre programme pourrait en tenir un ; rend vrai si une
+/// ouverture l'a rompu. Rompu, il est relâché aussitôt : l'ouverture qui attend n'est pas bloquée
+fn oplock_rompu(f: &std::path::Path, pendant: impl FnOnce()) -> bool {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    #[repr(C)]
+    struct Attente {
+        interne: usize,
+        interne_haut: usize,
+        decalage: u64,
+        evenement: usize,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn DeviceIoControl(h: isize, code: u32, entree: usize, n: u32, sortie: usize, m: u32, rendus: usize, attente: *mut Attente) -> i32;
+    }
+    // FILE_FLAG_OVERLAPPED ; FSCTL_REQUEST_BATCH_OPLOCK
+    let h = std::fs::OpenOptions::new().read(true).share_mode(0x7).custom_flags(0x4000_0000).open(f).unwrap();
+    // Jamais libérée : le système y écrit tant que la demande est en cours
+    let a: *mut Attente = Box::into_raw(Box::new(Attente { interne: 0, interne_haut: 0, decalage: 0, evenement: 0 }));
+    let r = unsafe { DeviceIoControl(h.as_raw_handle() as isize, 0x0009_0008, 0, 0, 0, 0, 0, a) };
+    assert!(r == 0 && std::io::Error::last_os_error().raw_os_error() == Some(997), "témoin : oplock accordé");
+    let (fin, adresse) = (AtomicBool::new(false), a as usize);
+    std::thread::scope(|s| {
+        let veille = s.spawn(|| {
+            let h = h;
+            loop {
+                // STATUS_PENDING tant que personne ne l'a rompu
+                let etat = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*(adresse as *const Attente)).interne)) };
+                if etat != 0x103 || fin.load(Ordering::SeqCst) {
+                    drop(h);
+                    return etat != 0x103;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        });
+        pendant();
+        fin.store(true, Ordering::SeqCst);
+        veille.join().unwrap()
+    })
+}
+
+/// I-01 : dossier précréé par un tiers, rien n'y est ouvert avant de l'écarter (un fichier tenu bloquerait la prise de la
+/// racine sans échéance ni message) ; racine d'un propriétaire de confiance aux droits changés : l'indicateur reste posé
+#[test]
+fn donnees_i01_rien_d_ouvert_dans_le_dossier_d_un_tiers() {
+    const F: &str = "baseline-sauvegarde.json";
+    let e = EssaiPrise::nouveau("i01-tiers");
+    std::fs::create_dir(&e.racine).unwrap();
+    std::fs::write(e.racine.join(F), b"{}").unwrap();
+    // Témoin : lire les droits de ce fichier rompt l'oplock
+    assert!(oplock_rompu(&e.racine.join(F), || drop(crate::natif::ouvrir_droits(&e.racine.join(F)))), "témoin");
+    // L'essai s'arrête à la première écriture dans la clé, avant tout renommage (qui romprait aussi l'oplock)
+    e.preuve.refus.set(true);
+    for tiers in [true, false] {
+        e.tiers.set(tiers);
+        assert!(!oplock_rompu(&e.racine.join(F), || assert!(e.prendre(false, &|| {}).0.is_err())), "fichier ouvert, tiers : {tiers}");
+    }
+    e.preuve.refus.set(false);
+    // Aucun indicateur pour le dossier d'un tiers ; posé pour une racine de confiance aux droits changés
+    e.tiers.set(true);
+    assert!(e.prendre(false, &|| {}).0.is_ok());
+    assert_eq!(e.preuve.preuve.borrow().ecartee, None);
+    let _ = std::fs::remove_dir_all(&e.base);
+    let e = EssaiPrise::nouveau("i01-confiance");
+    std::fs::create_dir(&e.racine).unwrap();
+    std::fs::write(e.racine.join(F), b"{}").unwrap();
+    assert!(e.prendre(false, &|| {}).0.is_ok());
+    assert!(e.preuve.preuve.borrow().ecartee.is_some());
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// J-01 : racine sans preuve acceptée, l'annulation peut écrire sa sauvegarde (racine vérifiée tant qu'elle est tenue, plus
+/// après) ; annulation incomplète : refus noté, et le vidage qui suit est refusé
+#[test]
+fn donnees_j01_annulation_sous_tenue() {
+    use crate::protection::{annuler_sous_tenue, controler_vidage, Preuve, RegistrePreuve};
+    let e = EssaiPrise::nouveau("j01");
+    e.ancienne();
+    let oui = |_: &std::fs::File| -> Result<(), String> { Ok(()) };
+    let verifiee = std::cell::Cell::new(false);
+    let tenue_au_changement = std::cell::RefCell::new(Vec::new());
+    let ailleurs = e.base.join("ailleurs");
+    // Tenue : la racine ne se renomme pas
+    let tenue = || {
+        let r = std::fs::rename(&e.racine, &ailleurs);
+        if r.is_ok() {
+            std::fs::rename(&ailleurs, &e.racine).unwrap();
+        }
+        r.is_err()
+    };
+    let drapeau = |v: bool| {
+        verifiee.set(v);
+        tenue_au_changement.borrow_mut().push((v, tenue()));
+    };
+    // Comme baseline::annuler : sans racine vérifiée, la sauvegarde ne s'écrit pas
+    let annuler = || if verifiee.get() { Ok(("annulée".to_string(), true)) } else { Err("racine du dossier de données non vérifiée, rien n'est écrit".to_string()) };
+    let r = annuler_sous_tenue(&e.racine, &e.preuve, &oui, &drapeau, &annuler);
+    assert_eq!(r, Ok(("annulée".to_string(), true)));
+    assert!(!verifiee.get(), "remis à faux");
+    assert_eq!(*tenue_au_changement.borrow(), vec![(true, true), (false, true)], "vrai puis faux, la racine tenue les deux fois");
+    assert!(!tenue(), "relâchée");
+    assert!(!e.preuve.lire().unwrap().refus);
+    assert!(matches!(controler_vidage(&e.racine, &e.preuve, &e.preuve.lire().unwrap(), &oui), Ok(crate::protection::Vidage::Suite(Some(_)))), "vidage permis");
+    // Incomplète (Ok faux, ou Err) : refus noté, vidage refusé une fois
+    let incomplete = || Ok(("incomplète".to_string(), false));
+    let echec = || Err("échec".to_string());
+    for a in [&incomplete as &dyn Fn() -> Result<(String, bool), String>, &echec] {
+        let r = annuler_sous_tenue(&e.racine, &e.preuve, &oui, &drapeau, a);
+        assert!(!matches!(r, Ok((_, true))));
+        assert!(e.preuve.lire().unwrap().refus, "{r:?}");
+        assert!(!verifiee.get());
+        assert!(controler_vidage(&e.racine, &e.preuve, &e.preuve.lire().unwrap(), &oui).is_err(), "rien n'est vidé");
+        assert!(!e.preuve.lire().unwrap().refus, "vaut pour cette désinstallation");
+    }
+    // Noté avant de commencer : un arrêt brutal pendant l'annulation ne laisse pas vider ensuite
+    let vu = std::cell::Cell::new(false);
+    let pendant = || { vu.set(e.preuve.lire().unwrap().refus); Ok(("".to_string(), true)) };
+    assert!(annuler_sous_tenue(&e.racine, &e.preuve, &oui, &drapeau, &pendant).is_ok());
+    assert!(vu.get(), "noté avant d'annuler");
+    // Clé non écrite : rien n'est annulé
+    e.preuve.refus.set(true);
+    let jamais = || -> Result<(String, bool), String> { panic!("annulation sans note possible") };
+    assert!(annuler_sous_tenue(&e.racine, &e.preuve, &oui, &drapeau, &jamais).is_err());
+    e.preuve.refus.set(false);
+    // Avec preuve : rien ne change (ni drapeau, ni note)
+    *e.preuve.preuve.borrow_mut() = Preuve { enregistree: true, identite: e.identite(), ..Preuve::default() };
+    tenue_au_changement.borrow_mut().clear();
+    assert!(annuler_sous_tenue(&e.racine, &e.preuve, &oui, &drapeau, &incomplete).is_ok());
+    assert!(tenue_au_changement.borrow().is_empty() && !e.preuve.lire().unwrap().refus);
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// J-03 : un refus d'annuler vaut aussi pour une racine reconnue (lecture manquée pendant l'annulation) ; absente : sans effet
+#[test]
+fn donnees_j03_refus_vaut_pour_une_racine_reconnue() {
+    use crate::protection::{controler_vidage, Preuve, RegistrePreuve};
+    let e = EssaiPrise::nouveau("j03");
+    let oui = |_: &std::fs::File| -> Result<(), String> { Ok(()) };
+    e.ancienne();
+    let p = Preuve { enregistree: true, identite: e.identite(), refus: true, ..Preuve::default() };
+    *e.preuve.preuve.borrow_mut() = p.clone();
+    assert!(controler_vidage(&e.racine, &e.preuve, &p, &oui).is_err());
+    assert_eq!(e.preuve.lire().unwrap(), Preuve { refus: false, ..p.clone() }, "note consommée, preuve intacte");
+    assert!(matches!(controler_vidage(&e.racine, &e.preuve, &Preuve { refus: false, ..p.clone() }, &oui), Ok(crate::protection::Vidage::Suite(None))));
+    std::fs::remove_dir(&e.racine).unwrap();
+    assert!(matches!(controler_vidage(&e.racine, &e.preuve, &p, &oui), Ok(crate::protection::Vidage::Suite(None))), "absente");
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// J-06 : lien à la racine, sans preuve : l'annulation est refusée, mais la désinstallation retire le lien (jamais sa cible) et
+/// recrée la racine comme avant
+#[test]
+fn donnees_j06_lien_sans_preuve_retire() {
+    use crate::protection::{annuler_sous_tenue, controler_vidage, Preuve, RegistrePreuve};
+    let e = EssaiPrise::nouveau("j06");
+    let cible = e.base.join("cible");
+    std::fs::create_dir(&cible).unwrap();
+    std::fs::write(cible.join("temoin"), b"1").unwrap();
+    jonction(&e.racine, &cible);
+    let oui = |_: &std::fs::File| -> Result<(), String> { panic!("cible contrôlée") };
+    let jamais = || -> Result<(String, bool), String> { panic!("annulation derrière un lien") };
+    assert!(annuler_sous_tenue(&e.racine, &e.preuve, &oui, &|_| panic!("drapeau"), &jamais).is_err());
+    assert!(matches!(controler_vidage(&e.racine, &e.preuve, &e.preuve.lire().unwrap(), &oui), Ok(crate::protection::Vidage::Lien)), "lien à retirer");
+    assert!(std::fs::symlink_metadata(&e.racine).is_ok() && cible.join("temoin").exists());
+    std::fs::remove_dir(&e.racine).unwrap();
+    let _ = std::fs::remove_dir_all(&e.base);
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let v = &p[p.find("pub fn vider_racine()").unwrap()..];
+    let v = &v[..v.find("\n}\n").unwrap()];
+    assert!(v.contains("lien retiré à la place de la racine") && v.contains("baseline non annulée"), "dit");
+    let _ = Preuve::default();
+}
+
+/// J-02 : la prise de la racine est surveillée (une ouverture ou un renommage peut attendre un autre programme sans échéance)
+#[test]
+fn donnees_j02_prise_surveillee_cablage() {
+    let m = include_str!("main.rs").replace("\r\n", "\n");
+    let s = &m[m.find("fn service_principal(").unwrap()..];
+    let s = &s[..s.find("\n}\n").unwrap()];
+    for (i, _) in s.match_indices("protection::securiser()") {
+        let avant = &s[..i];
+        let garde = avant.rfind("surveiller_la_prise()").expect("prise surveillée");
+        assert!(!avant[garde..].contains("set_service_status") && !avant[garde..].contains("recv_timeout"), "garde posée juste avant la prise");
+    }
+    assert!(s.contains("protection::garder_prise("));
+}
+
+/// J-02 : dite une fois si la prise dure, jamais si elle rend la main à temps ; arrêt demandé : aboutit après le délai laissé,
+/// jamais avant ; garde relâchée : plus aucune action
+#[test]
+fn donnees_j02_fil_de_garde() {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+    use std::sync::Arc;
+    use std::time::Duration;
+    let ms = Duration::from_millis;
+    let essai = |delai: Duration, grace: Duration| {
+        let (dits, arrets, arret) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));
+        let (d, a, x) = (dits.clone(), arrets.clone(), arret.clone());
+        let g = crate::protection::garder_prise(delai, grace, move || x.load(SeqCst), move || { d.fetch_add(1, SeqCst); }, move || { a.fetch_add(1, SeqCst); });
+        (g, dits, arrets, arret)
+    };
+    let attendre = |c: &AtomicU32| {
+        let debut = std::time::Instant::now();
+        while c.load(SeqCst) == 0 && debut.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(ms(5));
+        }
+        c.load(SeqCst)
+    };
+    // Prise longue : dite une fois, rien d'arrêté
+    let (g, dits, arrets, arret) = essai(ms(40), ms(40));
+    assert_eq!(attendre(&dits), 1);
+    std::thread::sleep(ms(200));
+    assert_eq!((dits.load(SeqCst), arrets.load(SeqCst)), (1, 0));
+    // Arrêt demandé pendant qu'elle dure : il aboutit
+    arret.store(true, SeqCst);
+    assert_eq!(attendre(&arrets), 1);
+    drop(g);
+    // Prise finie à temps : rien, même si l'arrêt est demandé ensuite
+    let (g, dits, arrets, arret) = essai(Duration::from_secs(3600), ms(40));
+    drop(g);
+    arret.store(true, SeqCst);
+    std::thread::sleep(ms(300));
+    assert_eq!((dits.load(SeqCst), arrets.load(SeqCst)), (0, 0));
+    // Délai laissé à la prise pour s'interrompre d'elle-même
+    let (g, _, arrets, arret) = essai(Duration::from_secs(3600), Duration::from_secs(3600));
+    arret.store(true, SeqCst);
+    std::thread::sleep(ms(300));
+    drop(g);
+    assert_eq!(arrets.load(SeqCst), 0);
+    // Windows Installer attend 30 s l'arrêt du service
+    assert!(crate::protection::DELAI_ARRET_PRISE < Duration::from_secs(30));
+}
+
+/// N-01 : actions du paquet (nettoyage, annulation, relance) : aucune suppression par chemin sous le dossier de données
+#[test]
+fn n01_aucune_suppression_par_chemin_dans_les_actions_du_msi() {
+    fn corps(source: &str, debut: &str) -> String {
+        let s = source.replace("\r\n", "\n");
+        let c = &s[s.find(debut).unwrap_or_else(|| panic!("{debut}"))..];
+        c[..c.find("\n}\n").unwrap()].to_string()
+    }
+    let supprime = |c: &str| ["remove_file(", "remove_dir(", "remove_dir_all(", "fs::rename("].iter().any(|m| c.contains(m));
+    let moniteur = include_str!("moniteur.rs");
+    // Seul retrait par chemin de nettoyer : le dossier de travail de la mise à jour, dans Program Files
+    let net = corps(moniteur, "pub fn nettoyer() {");
+    let reste = net.replace("fs::remove_dir_all(crate::maj::dossier_travail())", "");
+    assert!(net.contains("crate::maj::dossier_travail()") && !supprime(&reste), "nettoyer : {reste}");
+    for (source, debut) in [(moniteur, "pub fn nettoyer_marqueur_dns("), (include_str!("reponse.rs"), "pub fn effacer_drapeau_dans("),
+        (include_str!("reponse.rs"), "pub fn desactiver_panique("), (include_str!("reponse.rs"), "pub fn panique("),
+        (include_str!("filtrage_cartes.rs"), "pub fn effacer_origine_dans("), (include_str!("filtrage_cartes.rs"), "pub fn restaurer_toutes("),
+        (include_str!("hygiene.rs"), "pub fn retirer_leurres("), (include_str!("baseline.rs"), "pub fn annuler("),
+        (include_str!("baseline.rs"), "pub fn retirer_audit_en("), (include_str!("protection.rs"), "pub fn annuler_sous_tenue(")] {
+        assert!(!supprime(&corps(source, debut)), "{debut}");
+    }
+    // Fichier hosts : seul son fichier temporaire, à côté de lui
+    let hosts = corps(include_str!("blocage.rs"), "pub fn ecrire_bloc_hosts(").replace("fs::remove_file(&tmp)", "");
+    assert!(!supprime(&hosts), "{hosts}");
+    // Présence lue par la lecture contrôlée, sans suivre de lien
+    for (source, debut) in [(moniteur, "pub fn nettoyer_marqueur_dns("), (include_str!("reponse.rs"), "pub fn drapeau_present_dans("),
+        (include_str!("blocage.rs"), "pub fn ecrire_bloc_hosts(")] {
+        assert!(!corps(source, debut).contains(".exists()"), "{debut}");
+    }
+    assert!(!include_str!("relance.rs").contains("commun::dossier()"), "la relance ne touche pas au dossier de données");
+    // Racine contrôlée avant toute lecture, relâchée à la fin, refus dit
+    let tenir = net.find("protection::tenir_racine_nettoyage()").expect("racine tenue");
+    for lecture in ["lire_origine()", "commun::lire(", "rafraichir_etat_panique()", "nettoyer_marqueur_dns("] {
+        assert!(net.match_indices(lecture).all(|(i, _)| i > tenir), "{lecture} avant le contrôle");
+    }
+    assert!(net.contains("texte_racine_refusee(") && net.trim_end().ends_with("drop(tenue);"), "tenue jusqu'à la fin, refus dit");
+}
+
+/// N-01 : racine de test remplacée par une jonction vers un dossier témoin qui a un fichier de chaque nom : rien n'y est lu ni
+/// supprimé. Tout est dans le dossier temporaire du test
+#[test]
+fn n01_racine_jonction_le_temoin_reste() {
+    let e = EssaiPrise::nouveau("n01-jonction");
+    let temoin = e.base.join("temoin");
+    std::fs::create_dir(&temoin).unwrap();
+    let noms = ["journal-dns-active-par-deR4Tizer", "filtrage-origine.json", "panique-active"];
+    for n in noms {
+        std::fs::write(temoin.join(n), b"temoin").unwrap();
+    }
+    jonction(&e.racine, &temoin);
+    let coupes = std::cell::Cell::new(0);
+    let _ = crate::moniteur::nettoyer_marqueur_dns(&e.racine, true, &|| { coupes.set(coupes.get() + 1); true });
+    let _ = crate::filtrage_cartes::effacer_origine_dans(&e.racine);
+    let _ = crate::reponse::effacer_drapeau_dans(&e.racine);
+    let restes: Vec<&str> = noms.into_iter().filter(|n| temoin.join(n).exists()).collect();
+    let oui = |_: &std::fs::File| -> Result<(), String> { Ok(()) };
+    let refuse = crate::protection::tenir_pour_nettoyer(&e.racine, &e.preuve, &oui, &|_| ()).is_err();
+    std::fs::remove_dir(&e.racine).unwrap();
+    assert_eq!(restes, noms, "fichiers témoins supprimés à travers la jonction");
+    assert_eq!(coupes.get(), 0, "marqueur lu à travers la jonction");
+    assert!(refuse, "lien à la racine : refus");
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// N-01 : lien à la place du fichier lui-même, ou plusieurs liens physiques : ni lu comme marqueur, ni supprimé
+#[test]
+fn n01_fichier_a_plusieurs_liens_laisse() {
+    let e = EssaiPrise::nouveau("n01-liens");
+    std::fs::create_dir(&e.racine).unwrap();
+    let dehors = e.base.join("dehors");
+    std::fs::write(&dehors, b"temoin").unwrap();
+    for n in ["filtrage-origine.json", "panique-active"] {
+        std::fs::hard_link(&dehors, e.racine.join(n)).unwrap();
+    }
+    assert!(crate::filtrage_cartes::effacer_origine_dans(&e.racine).is_err() && crate::reponse::effacer_drapeau_dans(&e.racine).is_err());
+    for n in ["filtrage-origine.json", "panique-active"] {
+        assert!(e.racine.join(n).exists(), "{n} supprimé");
+    }
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// N-01 : racine sans preuve, ordinaire : marqueur intact, journal DNS intact, et c'est dit ; tenue ou prouvée : marqueur retiré
+#[test]
+fn n01_nettoyage_selon_la_racine() {
+    use crate::moniteur::nettoyer_marqueur_dns;
+    use crate::protection::{tenir_pour_nettoyer, Preuve};
+    let e = EssaiPrise::nouveau("n01-racine");
+    let marqueur = e.racine.join("journal-dns-active-par-deR4Tizer");
+    let oui = |_: &std::fs::File| -> Result<(), String> { Ok(()) };
+    let non = |_: &std::fs::File| -> Result<(), String> { Err("écart".into()) };
+    let coupes = std::cell::Cell::new(0);
+    let couper = || { coupes.set(coupes.get() + 1); true };
+    // Sans preuve, droits qui ne conviennent pas
+    std::fs::create_dir(&e.racine).unwrap();
+    std::fs::write(&marqueur, b"x").unwrap();
+    let acces = tenir_pour_nettoyer(&e.racine, &e.preuve, &non, &|_| ());
+    let refus = acces.as_ref().err().cloned();
+    let dit = nettoyer_marqueur_dns(&e.racine, matches!(acces, Ok(Some(_))), &couper);
+    drop(acces);
+    assert!(refus.is_some_and(|r| r.contains("écart")), "refus");
+    assert!(marqueur.exists() && coupes.get() == 0, "marqueur et journal intacts");
+    assert!(dit.is_some_and(|d| d.contains("laissé")), "dit");
+    // Autre dossier que celui de la preuve : refus
+    *e.preuve.preuve.borrow_mut() = Preuve { enregistree: true, identite: Some(crate::protection::IdentiteRacine { volume: 1, id: [1; 16] }), ..Preuve::default() };
+    assert!(tenir_pour_nettoyer(&e.racine, &e.preuve, &oui, &|_| ()).is_err(), "autre dossier");
+    *e.preuve.preuve.borrow_mut() = Preuve::default();
+    std::fs::remove_dir_all(&e.racine).unwrap();
+    // Sans preuve mais acceptée (S-05) : tenue ; vérifiée pour ce processus tant qu'elle l'est, plus après
+    e.ancienne();
+    std::fs::write(&marqueur, b"x").unwrap();
+    let vus = std::cell::RefCell::new(Vec::new());
+    let ailleurs = e.base.join("ailleurs");
+    let tenue = || {
+        let r = std::fs::rename(&e.racine, &ailleurs);
+        if r.is_ok() {
+            std::fs::rename(&ailleurs, &e.racine).unwrap();
+        }
+        r.is_err()
+    };
+    let drapeau = |v: bool| vus.borrow_mut().push((v, tenue()));
+    let acces = tenir_pour_nettoyer(&e.racine, &e.preuve, &oui, &drapeau);
+    let dit = nettoyer_marqueur_dns(&e.racine, matches!(acces, Ok(Some(_))), &couper);
+    drop(acces);
+    assert_eq!(*vus.borrow(), vec![(true, true), (false, true)], "vrai puis faux, racine tenue les deux fois");
+    assert!(!tenue(), "relâchée");
+    assert!(!marqueur.exists() && coupes.get() == 1 && dit.is_some_and(|d| d.contains("désactivé")));
+    // Prouvée : comme avant, sans drapeau
+    *e.preuve.preuve.borrow_mut() = Preuve { enregistree: true, identite: e.identite(), ..Preuve::default() };
+    std::fs::write(&marqueur, b"x").unwrap();
+    vus.borrow_mut().clear();
+    let acces = tenir_pour_nettoyer(&e.racine, &e.preuve, &non, &drapeau);
+    assert!(nettoyer_marqueur_dns(&e.racine, matches!(acces, Ok(Some(_))), &couper).is_some());
+    drop(acces);
+    assert!(!marqueur.exists() && vus.borrow().is_empty());
+    // Journal non coupé : marqueur gardé
+    std::fs::write(&marqueur, b"x").unwrap();
+    let _ = nettoyer_marqueur_dns(&e.racine, true, &|| false);
+    assert!(marqueur.exists());
+    // Absente : rien à lire, rien à dire
+    std::fs::remove_dir_all(&e.racine).unwrap();
+    assert!(matches!(tenir_pour_nettoyer(&e.racine, &e.preuve, &non, &drapeau), Ok(None)));
+    let _ = std::fs::remove_dir_all(&e.base);
+}
+
+/// K-01 : lien à la racine : s'il n'est plus là à la relecture, rien n'est fait ; après retrait, la racine doit être absente
+#[test]
+fn k01_lien_disparu_rien_n_est_fait() {
+    use crate::protection::retirer_lien_racine;
+    let e = EssaiPrise::nouveau("k01");
+    let cible = e.base.join("cible");
+    std::fs::create_dir(&cible).unwrap();
+    std::fs::write(cible.join("temoin"), b"1").unwrap();
+    jonction(&e.racine, &cible);
+    assert!(retirer_lien_racine(&e.racine).is_ok());
+    assert!(std::fs::symlink_metadata(&e.racine).is_err() && cible.join("temoin").exists(), "lien seul retiré");
+    assert!(retirer_lien_racine(&e.racine).is_err(), "absent à la relecture");
+    std::fs::create_dir(&e.racine).unwrap();
+    std::fs::write(e.racine.join("a"), b"1").unwrap();
+    assert!(retirer_lien_racine(&e.racine).is_err(), "dossier mis à la place du lien");
+    assert!(e.racine.join("a").exists());
+    let _ = std::fs::remove_dir_all(&e.base);
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let v = &p[p.find("pub fn vider_racine()").unwrap()..];
+    let v = &v[..v.find("\n}\n").unwrap()];
+    let lien = &v[v.find("Vidage::Lien =>").unwrap()..];
+    assert!(lien.find("retirer_lien_racine(racine)?").is_some_and(|i| i < lien.find("};").unwrap()), "seulement dans l'état « lien »");
+    assert_eq!(v.matches("retirer_lien_racine(").count(), 1);
+    assert!(v.contains("if !absente && tenue.is_none() && !racine_reconnue(&preuve, identite)"), "dossier apparu : jamais jugé sur son seul propriétaire");
+}
+
+/// N-02 : attente et préparation oubliées dès que leurs dossiers sont absents, racine reconnue ou non ; un dossier neuf resté est cité
+#[test]
+fn n02_attente_oubliee_et_neuf_cite() {
+    use crate::protection::{preuve_apres_vidage, texte_ecartes, Attente, Ecartee, IdentiteRacine, Preuve};
+    let id = |n: u8| IdentiteRacine { volume: 1, id: [n; 16] };
+    let attente = Some(Attente { nom: "deR4Tizer.neuf-x".into(), id: id(2), ancien: None });
+    let ecartee = Some(Ecartee { nom: "deR4Tizer.ecarte-x".into(), id: Some(id(3)) });
+    let p = Preuve { attente: attente.clone(), preparation: Some(("deR4Tizer.neuf-y".into(), id(4))), ecartee: ecartee.clone(), ..Preuve::default() };
+    // Racine d'une 4.4 tenue, non reconnue : oubliées, sans preuve de création pour autant
+    assert_eq!(preuve_apres_vidage(&p, Some(id(1)), false, false), Some(Preuve { ecartee: ecartee.clone(), ..Preuve::default() }));
+    assert_eq!(preuve_apres_vidage(&p, Some(id(1)), false, true), None, "dossier neuf resté : gardées");
+    assert_eq!(preuve_apres_vidage(&Preuve::default(), Some(id(1)), false, false), None, "rien à oublier");
+    // Reconnue ou absente : comme avant
+    let prouvee = Preuve { enregistree: true, identite: Some(id(1)), attente, ..Preuve::default() };
+    let gardee = Preuve { enregistree: true, identite: Some(id(1)), ..Preuve::default() };
+    assert_eq!(preuve_apres_vidage(&prouvee, Some(id(1)), false, false), Some(gardee.clone()));
+    assert_eq!(preuve_apres_vidage(&Preuve::default(), Some(id(1)), true, false), Some(gardee.clone()));
+    assert_eq!(preuve_apres_vidage(&gardee, Some(id(1)), false, false), None);
+    // Dossier neuf resté à côté de la racine
+    let d = dossier_test("n02-neuf");
+    std::fs::create_dir(d.join("deR4Tizer.neuf-abc")).unwrap();
+    let t = texte_ecartes(&d.join("deR4Tizer"));
+    assert!(t.contains("deR4Tizer.neuf-abc") && t.contains("copie des données"), "{t}");
+    let _ = std::fs::remove_dir_all(&d);
+    // Échec du bloc hosts dit dans un compte rendu
+    let m = include_str!("moniteur.rs").replace("\r\n", "\n");
+    let net = &m[m.find("pub fn nettoyer() {").unwrap()..];
+    let net = &net[..net.find("\n}\n").unwrap()];
+    let hosts = &net[net.find("ecrire_bloc_hosts(&[])").unwrap()..];
+    assert!(hosts[..hosts.find("\n    }").unwrap()].matches("compte_rendu_nettoyage(").count() == 2, "les deux échecs du fichier hosts sont dits");
+}
+
+/// Câblage de la reprise : lecture qui distingue absent et illisible, examen qui échoue au lieu de remplacer, reprise dite à
+/// son début, essais espacés, dossier maj recréé
+#[test]
+fn donnees_reprise_cablage() {
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let corps = |debut: &str| {
+        let f = &p[p.find(debut).unwrap_or_else(|| panic!("{debut}"))..];
+        f[..f.find("\n}\n").unwrap()].to_string()
+    };
+    assert!(!corps("fn prendre_racine(").contains("lire_fichier_proprietaire("), "absent et illisible confondus");
+    assert!(p.contains("fn examiner_racine(racine: &Path, o: &OutilsPrise) -> Result<EtatRacine, String>"));
+    assert!(!corps("pub fn identite_racine(").contains("identite_par_handle("), "seuls volume et FILE_ID");
+    assert!(p.contains("fn supprimer_neuf(neuf: &Path, id: IdentiteRacine) -> Result<(), String>"));
+    let a = corps("pub fn prendre_racine_avec(");
+    // « { recopier( » : `octets_a_recopier(racine` contient aussi « recopier(racine » et vient avant
+    let copie = a.find("{ recopier(racine").unwrap();
+    assert!(a.find("(o.dire)(\"reprise").unwrap() < copie, "dite avant la copie");
+    assert!(a.find("espace_suffisant(").unwrap() < copie, "place vérifiée avant la copie");
+    assert!(corps("fn imposer(").contains("creer_dossiers(racine.join(\"maj\"))"));
+    assert!(include_str!("main.rs").contains("protection::delai_avant_essai(essais)"));
+}
+
+/// Câblage : identité relue à chaque pose de droits et par les actions du MSI, désinstallation, essais rapprochés
+#[test]
+fn donnees_preuve_cablage() {
+    use crate::protection::delai_essai;
+    assert_eq!(delai_essai(0).as_secs(), 2);
+    assert_eq!(delai_essai(29).as_secs(), 2);
+    assert_eq!(delai_essai(30).as_secs(), 60);
+    let p = include_str!("protection.rs").replace("\r\n", "\n");
+    let corps = |debut: &str| {
+        let f = &p[p.find(debut).unwrap_or_else(|| panic!("{debut}"))..];
+        f[..f.find("\n}\n").unwrap()].to_string()
+    };
+    let a = corps("fn appliquer(");
+    assert!(a.find("identite_racine(&f) != Some(prise)").unwrap() < a.find("poser_droits_handle(").unwrap(), "identité avant toute pose");
+    let v = corps("pub fn verifier_racine()");
+    assert!(v.contains("racine_conforme(&s)?;") && v.contains("racine_reconnue(&CleMachine.lire()?, identite_racine(&f))"));
+    let d = corps("pub fn vider_racine()");
+    assert!(d.find("!racine_reconnue(&preuve, identite)").unwrap() < d.find("poser_droits_handle(").unwrap());
+    assert!(!d.contains("RegKey") && !p.contains("delete_subkey"), "la preuve est gardée avec la racine");
+    let s = corps("pub fn securiser()");
+    assert!(s.find("= None;").unwrap() < s.find("prendre_racine(&racine").unwrap());
+    let m = include_str!("main.rs");
+    assert!(m.contains("protection::delai_avant_essai(essais)") && m.contains("protection::demander_arret();"));
+    assert!(m.find("protection::reprise_a_prevoir()").unwrap() < m.find("if !protection::securiser() {").unwrap());
 }
 
 /// Audit du 2026-11-23, A-4-3 : la désinstallation sans GARDER_DONNEES garde une quarantaine non vide (copies, index,
@@ -4510,6 +6831,14 @@ fn eicar() -> Vec<u8> {
         126, 37, 70, 74, 68, 66, 83, 46, 84, 85, 66, 79, 69, 66, 83, 69, 46, 66, 79, 85, 74, 87, 74, 83, 86, 84, 46, 85, 70, 84, 85,
         46, 71, 74, 77, 70, 34, 37, 73, 44, 73, 43];
     DECALES.iter().map(|o| o - 1).collect()
+}
+
+/// Nonce d'une copie : les 16 premiers octets de SHA-256 de son nom, inchangés par la réécriture de nonce_de (alerte CodeQL
+/// n° 5) ; une autre valeur rendrait illisibles les copies déjà en quarantaine
+#[test]
+fn nonce_de_copie_premiers_octets_du_sha256_du_nom() {
+    assert_eq!(crate::reponse::nonce_de("test.quarantaine"),
+        [230, 148, 26, 98, 24, 32, 223, 242, 147, 130, 251, 46, 182, 253, 170, 139]);
 }
 
 #[test]
@@ -7477,8 +9806,11 @@ fn phase3_alerte_bornee() {
     let corps = &source[debut..debut + 1200];
     let (b, f) = (corps.find("commun::borner_alerte(&mut a)").expect("bornage absent"), corps.find("apprentissage::filtrer(&mut a)").expect("filtrer"));
     assert!(corps.find("mitre::enrichir(&mut a)").unwrap() < b && f < b, "bornage avant les décisions sur le texte entier (S72-06)");
-    let e = source.find("fn ecrire_alertes").unwrap();
-    assert!(source[e..e + 600].contains("commun::ecriture_alertes_permise()"), "écriture d'alertes.json non retenue");
+    // Écriture d'alertes.json : un seul chemin, qui passe par la retenue
+    assert!(source.contains("commun::ecrire_alertes(&mut self.alertes)") && !source.contains("ecrire(\"alertes.json\""), "écriture d'alertes.json non retenue");
+    let c = include_str!("commun.rs").replace("\r\n", "\n");
+    let c = &c[c.find("pub fn ecrire_alertes_de(").unwrap()..];
+    assert!(c[..c.find("\n}\n").unwrap()].contains("ecriture_alertes_permise_de(f, alertes, lire, attente)"), "écriture d'alertes.json non retenue");
 }
 
 /// Audit de sécurité de #72, S72-06 : une persistance malveillante rallongée (motif après 1100 espaces) garde son signal
@@ -10146,6 +12478,156 @@ fn relance_relue_conforme() {
     assert!(!c(&x.replace("<GroupId>S-1-5-32-545</GroupId>", "<GroupId>S-1-5-32-545</GroupId><UserId>x</UserId>"), i), "un compte");
 }
 
+/// La définition relue est lue par éléments, sans dépendre de la mise en forme rendue par schtasks (D-4, suite) : une seule
+/// action, rien d'étranger à ce que `definition_tache` pose
+#[test]
+fn relance_relue_une_seule_action() {
+    use crate::relance::{definition_conforme as c, definition_tache};
+    let i = r"C:\Program Files\deR4Tizer & co\deR4Tizer.exe";
+    let x = definition_tache(i);
+    let avec = |avant: &str, ajout: &str| {
+        assert_eq!(x.matches(avant).count(), 1, "repère unique : {avant}");
+        x.replace(avant, &format!("{ajout}{avant}"))
+    };
+    for ajout in [
+        "<Exec><Command>C:\\autre.exe</Command></Exec>",
+        "<Exec>\r\n <Command >C:\\autre.exe</Command></Exec>",
+        "<t:Exec xmlns:t=\"x\"><t:Command>C:\\autre.exe</t:Command></t:Exec>",
+        "<ComHandler><ClassId>{0}</ClassId></ComHandler>",
+        "<SendEmail/>",
+        "<ShowMessage><Body>x</Body></ShowMessage>",
+    ] {
+        assert!(!c(&avec("</Actions>", ajout), i), "action étrangère acceptée : {ajout}");
+    }
+    for ajout in ["<BootTrigger/>", "<RegistrationTrigger><Enabled>true</Enabled></RegistrationTrigger>", "<EventTrigger/>", "<IdleTrigger/>",
+        "<CalendarTrigger/>", "<SessionStateChangeTrigger/>", "<LogonTrigger/>", "<TimeTrigger/>"] {
+        assert!(!c(&avec("</Triggers>", ajout), i), "déclencheur étranger accepté : {ajout}");
+    }
+    assert!(!c(&avec("<Actions ", "<Data><z/></Data>"), i), "données libres");
+    assert!(!c(&avec("</Principals>", "<Principal id=\"b\"><GroupId>S-1-5-32-544</GroupId></Principal>"), i), "second compte");
+    // Textes attendus présents ailleurs que dans leur élément : commentaire, CDATA, jamais comptés
+    let action = "<Command>C:\\Program Files\\deR4Tizer &amp; co\\deR4Tizer.exe</Command>";
+    assert_eq!(x.matches(action).count(), 1);
+    for (d, f) in [("<!--", "-->"), ("<![CDATA[", "]]>")] {
+        assert!(!c(&x.replace(action, &format!("{d}{action}{f}<Command>C:\\autre.exe</Command>")), i), "texte attendu dans {d}");
+        assert!(!c(&x.replace("</Task>", &format!("{d}</Task>")), i), "{d} jamais fermé");
+    }
+    // Mise en forme différente : toujours conforme
+    assert!(c(&x, i));
+    assert!(c(&x.replace("\n", "\r\n"), i));
+    assert!(c(&format!("<!-- \\deR4Tizer -->{x}"), i), "commentaire sans effet");
+    assert!(c(&x.replace("<Enabled>true</Enabled>", ""), i), "valeurs par défaut omises");
+}
+
+/// Sortie de `schtasks /Query /XML` relevée en VM le 2026-12-01 (Windows 26300.9974), blancs refaits : ordre changé,
+/// `<RunLevel>` et `<Enabled>` omis, réglages ajoutés
+#[test]
+fn relance_relue_sortie_reelle_de_schtasks() {
+    let x = r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <SecurityDescriptor>D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;AU)</SecurityDescriptor>
+    <Author>deR4Tizer</Author>
+    <Description>Relance l'interface de deR4Tizer si elle ne tourne plus dans la session.</Description>
+    <URI>\deR4Tizer Relance interface</URI>
+  </RegistrationInfo>
+  <Principals>
+    <Principal id="Utilisateurs">
+      <GroupId>S-1-5-32-545</GroupId>
+    </Principal>
+  </Principals>
+  <Settings>
+    <AllowStartOnDemand>false</AllowStartOnDemand>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>
+    <IdleSettings>
+      <StopOnIdleEnd>true</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>
+  </Settings>
+  <Triggers>
+    <LogonTrigger />
+    <TimeTrigger>
+      <StartBoundary>2026-01-01T00:00:00</StartBoundary>
+      <Repetition>
+        <Interval>PT5M</Interval>
+      </Repetition>
+    </TimeTrigger>
+  </Triggers>
+  <Actions Context="Utilisateurs">
+    <Exec>
+      <Command>C:\Program Files\deR4Tizer\deR4Tizer.exe</Command>
+      <Arguments>--cache --relance</Arguments>
+    </Exec>
+  </Actions>
+</Task>"#;
+    let c = |x: &str| crate::relance::definition_conforme(x, r"C:\Program Files\deR4Tizer\deR4Tizer.exe");
+    assert!(c(x));
+    assert!(!c(&x.replace("</Actions>", "<Exec><Command>C:\\autre.exe</Command></Exec></Actions>")), "témoin négatif");
+}
+
+/// La définition ne passe plus par le dossier d'installation (D-4, suite) ; test de structure, `poser` exige SYSTEM
+#[test]
+fn relance_definition_hors_du_dossier_d_installation() {
+    let s = include_str!("relance.rs").replace("\r\n", "\n");
+    let debut = s.find("pub fn poser()").expect("poser");
+    let corps = &s[debut..debut + s[debut..].find("\n}\n").expect("fin de poser")];
+    assert!(!corps.contains("relance-tache.xml"), "définition encore écrite dans le dossier d'installation");
+    assert!(!corps.contains("ecrire_fichier("), "écriture sans descripteur");
+    assert!(corps.contains("avec_definition(&fichier_definition(),"), "fichier neuf, droits dès la création, retiré dans tous les cas");
+}
+
+#[test]
+fn relance_fichier_de_definition_neuf_et_retire() {
+    use crate::relance::{avec_definition, fichier_definition};
+    assert!(cfg!(target_pointer_width = "64"), "service en 64 bits : System32 n'est pas redirigé");
+    let f = fichier_definition();
+    let systeme = std::path::PathBuf::from(crate::natif::dossier_systeme());
+    assert_eq!(f.parent().unwrap(), systeme.join("config").join("systemprofile"));
+
+    let d = std::env::temp_dir().join(format!("der4tizer-relance-definition-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let utilisateur = crate::natif::lire_securite(&d).unwrap().proprietaire;
+    let sddl = format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{utilisateur})");
+    let f = d.join("definition.xml");
+    let canari = d.join("canari.txt");
+    let reste = || std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n != "canari.txt").collect::<Vec<_>>();
+    std::fs::write(&canari, b"canari").unwrap();
+    let lire = |p: &std::path::Path| {
+        assert_eq!(std::fs::read(p).unwrap(), b"neuf");
+        assert!(crate::natif::lire_securite(p).unwrap().protege, "droits posés dès la création");
+        Ok(())
+    };
+    // Cas simple, puis nom déjà pris par un lien dur vers un autre fichier : le lien est retiré, sa cible reste intacte
+    avec_definition(&f, b"neuf", &sddl, lire).unwrap();
+    std::fs::hard_link(&canari, &f).unwrap();
+    avec_definition(&f, b"neuf", &sddl, lire).unwrap();
+    // Idem pour le nom temporaire, et pour un lien symbolique si le compte du test peut en créer
+    std::fs::hard_link(&canari, f.with_extension(format!("tmp-{}", std::process::id()))).unwrap();
+    avec_definition(&f, b"neuf", &sddl, lire).unwrap();
+    if std::os::windows::fs::symlink_file(&canari, &f).is_ok() {
+        avec_definition(&f, b"neuf", &sddl, lire).unwrap();
+    }
+    // Reste d'un arrêt brutal
+    std::fs::write(&f, b"reste").unwrap();
+    avec_definition(&f, b"neuf", &sddl, lire).unwrap();
+    assert!(reste().is_empty(), "{:?}", reste());
+    // Retiré aussi en cas d'échec, l'erreur est rendue
+    assert_eq!(avec_definition(&f, b"neuf", &sddl, |_| Err("schtasks".into())), Err("schtasks".to_string()));
+    assert!(reste().is_empty(), "{:?}", reste());
+    // Un dossier de ce nom : refus, rien n'est lancé ni effacé
+    std::fs::create_dir(&f).unwrap();
+    std::fs::write(f.join("dedans"), b"x").unwrap();
+    assert!(avec_definition(&f, b"neuf", &sddl, |_| panic!("lancé")).is_err());
+    assert!(f.join("dedans").exists());
+    assert_eq!(std::fs::read(&canari).unwrap(), b"canari", "cible d'un lien jamais modifiée");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn relance_droits_sans_ecriture_de_tiers() {
     use crate::natif::{Ace, Securite};
@@ -10227,6 +12709,204 @@ fn audit_a_4_1_dossier_installation_protege() {
     let m = include_str!("maj.rs");
     let i = m.find("pub fn preparer_dossier_travail(").unwrap();
     assert!(m[i..].find("verifier_installation()").unwrap() < m[i..].find("creer_dossier_protege").unwrap(), "mise à jour refusée avant toute préparation");
+}
+
+/// Audit du 2026-11-29, D-4 : contenu du dossier d'installation relu. Vrais fichiers dans un dossier du test ; droits
+/// fournis par le test, qui ne peut pas donner un fichier à SYSTEM ni aux administrateurs. Chaque refus part d'un dossier
+/// conforme, relu comme tel juste avant et juste après
+#[test]
+fn audit_d_4_contenu_du_dossier_d_installation() {
+    use crate::natif::{Ace, Securite};
+    use crate::protection::{verifier_contenu, SID_ADMINISTRATEURS, SID_SYSTEME, SID_TRUSTED_INSTALLER};
+    use std::cell::RefCell;
+    use std::path::Path;
+    const TIERS: &str = "S-1-5-21-1-2-3-1001";
+    let droits = |proprietaire: &str, ecriture: &str| Securite {
+        proprietaire: proprietaire.into(), protege: false, ace_inconnue: false,
+        aces: vec![Ace { sid: ecriture.into(), masque: 0x1f01ff, autorise: true, heritage_seul: false }],
+    };
+    let admis = |_: &Path, _: bool| Ok(droits(SID_ADMINISTRATEURS, SID_SYSTEME));
+    let d = dossier_test("d4-contenu");
+    std::fs::write(d.join("deR4TizerSvc.exe"), b"service").unwrap();
+    std::fs::write(d.join("deR4Tizer.exe"), b"interface").unwrap();
+    std::fs::create_dir(d.join("maj")).unwrap();
+
+    // Témoin retenu : les deux programmes et le dossier de mise à jour, chacun relu comme ce qu'il est
+    let lus = RefCell::new(Vec::new());
+    let noter = |p: &Path, dossier: bool| {
+        lus.borrow_mut().push((p.file_name().unwrap().to_string_lossy().to_string(), dossier));
+        admis(p, dossier)
+    };
+    assert_eq!(verifier_contenu(&d, &noter), Ok(()), "contenu du paquet : conforme");
+    let mut lus = lus.into_inner();
+    lus.sort();
+    assert_eq!(lus, vec![("deR4Tizer.exe".to_string(), false), ("deR4TizerSvc.exe".to_string(), false), ("maj".to_string(), true)],
+        "propriétaire et droits de chaque élément relus");
+    for p in [SID_SYSTEME, SID_TRUSTED_INSTALLER] {
+        assert_eq!(verifier_contenu(&d, &|_, _| Ok(droits(p, SID_ADMINISTRATEURS))), Ok(()), "propriétaire {p} admis");
+    }
+
+    // Élément hors paquet : refusé quel que soit son propriétaire, et nommé ; l'absence d'extension .dll n'y change rien
+    for (nom, dossier) in [("iphlpapi.dll", false), ("CRYPTBASE.dll", false), ("deR4TizerSvc.exe.local", true), ("deR4TizerSvc.exe.manifest", false),
+                           ("deR4Tizer.exe.config", false),
+                           ("notes.txt", false), ("wbem", true)] {
+        let p = d.join(nom);
+        if dossier { std::fs::create_dir(&p).unwrap() } else { std::fs::write(&p, b"temoin").unwrap() }
+        let r = verifier_contenu(&d, &admis);
+        assert!(r.as_ref().is_err_and(|e| e.contains(nom)), "{nom} : {r:?}");
+        if dossier { std::fs::remove_dir(&p).unwrap() } else { std::fs::remove_file(&p).unwrap() }
+        assert_eq!(verifier_contenu(&d, &admis), Ok(()), "conforme une fois {nom} retiré");
+    }
+
+    // Élément du paquet dont le propriétaire ou les droits ne sont pas admis, ou illisibles
+    for nom in ["deR4TizerSvc.exe", "deR4Tizer.exe", "maj"] {
+        let vise = |p: &Path| p.file_name().is_some_and(|n| n == nom);
+        let r = verifier_contenu(&d, &|p, _| Ok(droits(if vise(p) { TIERS } else { SID_ADMINISTRATEURS }, SID_SYSTEME)));
+        assert!(r.as_ref().is_err_and(|e| e.contains(nom) && e.contains(TIERS)), "{nom} d'un autre propriétaire : {r:?}");
+        let r = verifier_contenu(&d, &|p, _| Ok(droits(SID_ADMINISTRATEURS, if vise(p) { TIERS } else { SID_SYSTEME })));
+        assert!(r.as_ref().is_err_and(|e| e.contains(nom) && e.contains(TIERS)), "{nom} modifiable par un autre compte : {r:?}");
+        let r = verifier_contenu(&d, &|p, b| if vise(p) { Err("droits illisibles".into()) } else { admis(p, b) });
+        assert!(r.is_err(), "{nom} aux droits illisibles : échec fermé");
+    }
+
+    // Nom du paquet, mauvaise nature : un fichier « maj », un dossier « deR4Tizer.exe »
+    std::fs::remove_dir(d.join("maj")).unwrap();
+    assert_eq!(verifier_contenu(&d, &admis), Ok(()), "dossier de mise à jour pas encore créé : conforme");
+    std::fs::write(d.join("maj"), b"temoin").unwrap();
+    assert!(verifier_contenu(&d, &admis).is_err(), "fichier nommé maj");
+    std::fs::remove_file(d.join("maj")).unwrap();
+    std::fs::remove_file(d.join("deR4Tizer.exe")).unwrap();
+    std::fs::create_dir(d.join("deR4Tizer.exe")).unwrap();
+    assert!(verifier_contenu(&d, &admis).is_err(), "dossier nommé deR4Tizer.exe");
+    std::fs::remove_dir(d.join("deR4Tizer.exe")).unwrap();
+    assert_eq!(verifier_contenu(&d, &admis), Ok(()), "témoin : conforme sans lui");
+    std::fs::remove_dir_all(&d).unwrap();
+    assert!(verifier_contenu(&d, &admis).is_err(), "dossier non énuméré : échec fermé");
+
+    // Branchement : le contenu est relu par handle, dans la vérification que l'alerte et la mise à jour appellent
+    let p = include_str!("protection.rs");
+    let v = &p[p.find("pub fn verifier_installation(").unwrap()..p.find("pub fn alerte_installation(").unwrap()];
+    assert!(v.contains("verifier_contenu(&dossier, &securite_par_handle)?"), "contenu relu par verifier_installation");
+    // L'alerte cite la raison, et ne dit plus que le dossier est modifiable quand c'est un fichier posé d'avance
+    let a = crate::protection::alerte_installation("élément hors du paquet");
+    assert_eq!((a.regle.as_str(), a.niveau.as_str()), ("INT-003", "Critique"));
+    assert!(a.raisons.contains("élément hors du paquet") && !a.raisons.contains("MODIFIABLE PAR UN AUTRE COMPTE") && !a.raisons.contains("  "), "{}", a.raisons);
+}
+
+/// D-4 : une DLL demandée par son nom n'est plus cherchée dans le dossier de l'exécutable. Deux copies d'une DLL de Windows
+/// posées à côté de l'exécutable du test : la première, chargée AVANT la restriction, prouve que ce dossier était bien
+/// cherché ; la seconde, demandée APRÈS, n'est pas trouvée, alors qu'elle se charge par son chemin complet (DLL valide) et
+/// qu'une DLL de System32 se charge toujours par son nom. La restriction vaut pour tout le processus de test : sans effet
+/// sur les autres tests, qui ne chargent que des DLL de System32
+#[test]
+fn audit_d_4_dll_posee_a_cote_de_l_executable_non_chargee() {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{FreeLibrary, ERROR_MOD_NOT_FOUND};
+    use windows::Win32::System::LibraryLoader::LoadLibraryW;
+    let charger = |nom: &str| unsafe { LoadLibraryW(PCWSTR(crate::natif::large(nom).as_ptr())) };
+    let dossier = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    let source = crate::natif::systeme32("version.dll");
+    let noms = ["avant", "apres"].map(|n| format!("d4t-temoin-{n}-{}.dll", std::process::id()));
+    for n in &noms {
+        std::fs::copy(&source, dossier.join(n)).unwrap();
+    }
+    let avant = charger(&noms[0]).map(|m| unsafe { FreeLibrary(m) });
+    let restriction = crate::natif::restreindre_recherche_dll();
+    let apres = charger(&noms[1]).map(|m| unsafe { FreeLibrary(m) });
+    let complet = charger(&dossier.join(&noms[1]).to_string_lossy()).map(|m| unsafe { FreeLibrary(m) });
+    let systeme = charger("version.dll").map(|m| unsafe { FreeLibrary(m) });
+    for n in &noms {
+        let _ = std::fs::remove_file(dossier.join(n));
+    }
+    assert!(avant.is_ok(), "témoin : sans la restriction, le dossier de l'exécutable est cherché ({avant:?})");
+    assert_eq!(restriction, Ok(()));
+    assert!(complet.is_ok(), "témoin : la copie est une DLL valide ({complet:?})");
+    assert!(systeme.is_ok(), "témoin : une DLL de System32 se charge toujours par son nom ({systeme:?})");
+    let e = apres.expect_err("DLL posée à côté de l'exécutable chargée par son nom");
+    assert_eq!(e.code(), ERROR_MOD_NOT_FOUND.to_hresult(), "non trouvée, pas une autre erreur : {e:?}");
+    // Branchement : première instruction de main, avant tout chargement ; l'échec n'est pas muet
+    let m = include_str!("main.rs").replace("\r\n", "\n");
+    let corps = &m[m.find("\nfn main() {\n").unwrap() + "\nfn main() {\n".len()..];
+    let premiere = corps.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("//")).unwrap();
+    assert_eq!(premiere, "let recherche_dll = natif::restreindre_recherche_dll();");
+    assert!(corps.contains("if let Err(e) = recherche_dll {\n        natif::journal_evenements("), "échec dit au journal d'événements de Windows");
+}
+
+/// DependentLoadFlags (drapeaux de chargement des DLL importées) d'un exécutable PE 64 bits ; None si illisible
+fn drapeaux_dll_importees(o: &[u8]) -> Option<u16> {
+    let u16_a = |i: usize| Some(u16::from_le_bytes(o.get(i..i + 2)?.try_into().ok()?));
+    let u32_a = |i: usize| Some(u32::from_le_bytes(o.get(i..i + 4)?.try_into().ok()?));
+    let pe = u32_a(0x3c)? as usize;
+    let (sections, taille) = (u16_a(pe + 6)? as usize, u16_a(pe + 20)? as usize);
+    let optionnel = pe + 24;
+    if o.get(pe..pe + 4)? != b"PE\0\0" || u16_a(optionnel)? != 0x20b {
+        return None;
+    }
+    // Entrée 10 des répertoires : configuration de chargement ; DependentLoadFlags y est à l'octet 78
+    let rva = u32_a(optionnel + 112 + 10 * 8)?;
+    if rva == 0 {
+        return None;
+    }
+    (0..sections).find_map(|n| {
+        let s = optionnel + taille + n * 40;
+        let (debut, brut, position) = (u32_a(s + 12)?, u32_a(s + 16)?, u32_a(s + 20)?);
+        (rva >= debut && rva - debut < brut).then(|| (position + rva - debut) as usize)
+    }).filter(|c| u32_a(*c).is_some_and(|t| t >= 80)).and_then(|c| u16_a(c + 78))
+}
+
+/// D-4 : les DLL importées ne sont cherchées que dans System32 (LOAD_LIBRARY_SEARCH_SYSTEM32). Option d'édition de liens de
+/// `.cargo/config.toml`, propre à MSVC (la chaîne de la CI et des versions publiées) : lue dans l'exécutable du test, lié
+/// avec la même configuration que le service. Ignoré avec la chaîne GNU, dont l'éditeur de liens n'a pas cette option
+#[test]
+#[cfg_attr(not(target_env = "msvc"), ignore = "option propre à l'éditeur de liens MSVC")]
+fn audit_d_4_dll_importees_cherchees_dans_system32() {
+    // Témoins de la lecture, parmi des fichiers de Windows (la valeur de chacun dépend de sa version) : au moins un avec le
+    // drapeau, au moins un sans ; un contenu qui n'est pas un exécutable n'est pas lu
+    let lus: Vec<_> = ["services.exe", "lsass.exe", "rpcrt4.dll", "sspicli.dll", "cmd.exe", "svchost.exe", "kernel32.dll", "advapi32.dll"].into_iter()
+        .map(|n| (n, drapeaux_dll_importees(&std::fs::read(crate::natif::systeme32(n)).unwrap()))).collect();
+    assert!(lus.iter().any(|l| l.1 == Some(0x800)), "témoin avec le drapeau : {lus:?}");
+    assert!(lus.iter().any(|l| l.1 == Some(0)), "témoin sans le drapeau : {lus:?}");
+    assert_eq!(drapeaux_dll_importees(b"MZ"), None, "témoin illisible");
+    let nous = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    assert_eq!(drapeaux_dll_importees(&nous), Some(0x800), "/DEPENDENTLOADFLAG:0x800 absent de l'édition de liens");
+}
+
+/// A3-1 (audit du lot A3) : manifeste incorporé (ressource 24, RT_MANIFEST, numéro 1 d'un exécutable), sans élévation
+/// demandée. Option d'édition de liens de `.cargo/config.toml`, propre à MSVC : lue dans l'exécutable du test, lié avec la
+/// même configuration que le service
+#[test]
+#[cfg_attr(not(target_env = "msvc"), ignore = "option propre à l'éditeur de liens MSVC")]
+fn audit_a3_1_manifeste_incorpore() {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{FreeLibrary, HANDLE};
+    use windows::Win32::System::LibraryLoader::{
+        FindResourceW, LoadLibraryExW, LoadResource, LockResource, SizeofResource, LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+    };
+    const RT_MANIFEST: usize = 24;
+    // Fichier ouvert comme données : rien n'y est exécuté
+    let ressource = |chemin: &str, numero: usize| -> Option<String> {
+        unsafe {
+            let m = LoadLibraryExW(PCWSTR(crate::natif::large(chemin).as_ptr()), HANDLE::default(), LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE)
+                .unwrap_or_else(|e| panic!("{chemin} non ouvert : {e}"));
+            let r = FindResourceW(m, PCWSTR(numero as *const u16), PCWSTR(RT_MANIFEST as *const u16));
+            let texte = if r.is_invalid() {
+                None
+            } else {
+                let (p, n) = (LockResource(LoadResource(m, r).unwrap()) as *const u8, SizeofResource(m, r) as usize);
+                assert!(!p.is_null() && n > 0, "{chemin} : ressource vide");
+                Some(String::from_utf8_lossy(std::slice::from_raw_parts(p, n)).to_string())
+            };
+            let _ = FreeLibrary(m);
+            texte
+        }
+    };
+    // Témoins de la lecture : le manifeste d'un programme de Windows est trouvé, un numéro absent ne l'est pas
+    let cmd = crate::natif::systeme32("cmd.exe");
+    assert!(ressource(&cmd, 1).is_some_and(|t| t.contains("<assembly")), "témoin : manifeste de cmd.exe");
+    assert_eq!(ressource(&cmd, 4242), None, "témoin : numéro absent");
+    let nous = ressource(&std::env::current_exe().unwrap().to_string_lossy(), 1).expect("aucun manifeste incorporé");
+    assert!(nous.contains("<assembly") && nous.contains("asInvoker"), "{nous}");
+    assert!(!nous.contains("requireAdministrator") && !nous.contains("highestAvailable") && !nous.contains("autoElevate"), "{nous}");
 }
 
 /// La tâche cible notre exécutable, reconnu par son empreinte : pas de remarque de persistance ni d'interpréteur

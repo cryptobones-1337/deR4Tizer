@@ -350,7 +350,7 @@ pub enum DecisionSuivi {
     LirePartiel(Vec<IncidentSuivi>, usize),
     /// Trop grand (audit de #95, S95-01) : mis de côté, suivi repris à vide
     TropGrand,
-    /// Illisible (droits, pas un tableau JSON) : vide, jamais réécrit, commande `incident` refusée
+    /// Refusé, ou pas un tableau JSON : mis de côté avant toute réécriture, suivi repris à vide (A-7, règle des alertes)
     Illisible,
 }
 
@@ -370,51 +370,131 @@ pub fn decision_suivi(present: bool, taille: u64, texte: Option<&str>) -> Decisi
 
 /// Copie (ou déplacement) du suivi de côté, dans le dossier de données, sous un nom neuf
 /// (`suivi-incidents-<raison>-<horodatage>[-<n>].json`) ; la copie crée sa destination neuve (`create_new`), jamais un
-/// fichier ou un lien posé à ce nom (audit de #95, S95-04, comme pour alertes.json)
+/// fichier ou un lien posé à ce nom (audit de #95, S95-04, comme pour alertes.json). Faite : dite au journal et par SAN-013 ;
+/// échec : une ligne par série (nouvel essai plus tard)
 fn mettre_de_cote(f: &std::path::Path, raison: &str, copier: bool) -> bool {
-    if !commun::lecture_fichier_autorisee(f) {
-        return false;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ECHEC_SIGNALE: AtomicBool = AtomicBool::new(false);
+    let cote = deplacer_de_cote(f, raison, copier);
+    match &cote {
+        Some(nom) => {
+            ECHEC_SIGNALE.store(false, Ordering::Relaxed);
+            commun::journal(&format!("suivi des incidents {raison} : {} ({nom})", if copier { "copie d'origine gardée" } else { "mis de côté, suivi repris à vide" }));
+            commun::noter_historique_mis_de_cote(nom.clone());
+        }
+        None => {
+            if !ECHEC_SIGNALE.swap(true, Ordering::Relaxed) {
+                commun::journal(&format!("suivi des incidents {raison} : mise de côté impossible, non réécrit jusqu'à ce qu'elle réussisse"));
+            }
+        }
+    }
+    cote.is_some()
+}
+
+/// Déplacement ou copie de `mettre_de_cote` : nom du fichier gardé
+fn deplacer_de_cote(f: &std::path::Path, raison: &str, copier: bool) -> Option<String> {
+    // Rien tant que la racine n'est pas sûre, renommage compris (comme pour alertes.json, S-06). Fichier refusé (propriétaire,
+    // lien) : renommé sans être ouvert ni suivi
+    if commun::garde_racine(f).is_err() || (raison != commun::REFUSE && !commun::lecture_fichier_autorisee(f)) {
+        return None;
     }
     let horodatage = commun::filetime(std::time::SystemTime::now());
     let Some(cote) = (0..100)
         .map(|n| f.with_file_name(if n == 0 { format!("suivi-incidents-{raison}-{horodatage}.json") } else { format!("suivi-incidents-{raison}-{horodatage}-{n}.json") }))
-        .find(|d| std::fs::symlink_metadata(d).is_err()) else { return false };
-    if copier {
-        commun::ouvrir_pour_ecrire(std::fs::OpenOptions::new().write(true).create_new(true), &cote)
-            .and_then(|mut d| std::fs::File::open(f).and_then(|mut s| std::io::copy(&mut s, &mut d)).map(|_| ()))
-            .is_ok()
+        .find(|d| std::fs::symlink_metadata(d).is_err()) else { return None };
+    let fait = if copier {
+        commun::copier_neuf(f, &cote).is_ok()
     } else {
         std::fs::rename(f, &cote).is_ok()
-    }
+    };
+    fait.then(|| cote.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
 }
 
-/// Suivi au démarrage : (incidents, écriture permise), d'après `decision_suivi`. Une mise de côté qui échoue retient la
-/// réécriture (l'historique n'est jamais écrasé)
-pub fn lire_suivi() -> (Vec<IncidentSuivi>, bool) {
+/// Suivi au démarrage : incidents et écriture permise (`lire_suivi_de`) ; None, ou écriture pas permise : à relire
+pub fn lire_suivi() -> Option<(Vec<IncidentSuivi>, bool)> {
     let f = commun::dossier().join(FICHIER_SUIVI);
-    let m = std::fs::symlink_metadata(&f).ok();
-    let taille = m.as_ref().map(|m| m.len()).unwrap_or(0);
-    let texte = if m.is_some() && taille <= TAILLE_MAX_SUIVI { commun::lire_fichier(&f) } else { None };
-    match decision_suivi(m.is_some(), taille, texte.as_deref()) {
+    // Racine non vérifiée : ni relu, ni déplacé, ni tenu pour absent (A-2, comme R-2)
+    if commun::garde_racine(&f).is_err() {
+        return None;
+    }
+    let r = lire_suivi_de(&f, commun::lecture_suivie(FICHIER_SUIVI, TAILLE_MAX_SUIVI, true), false);
+    if r.is_none() {
+        commun::journal("suivi des incidents présent mais pas lu (tenu ouvert ou refusé) : jamais réécrit avant d'avoir été relu ou mis de côté, incidents nouveaux gardés en mémoire");
+    }
+    r
+}
+
+/// Nouvel essai de lecture d'un suivi dont l'écriture n'est pas permise (un seul, appel sous le verrou du moniteur)
+pub fn relire_suivi() -> Option<(Vec<IncidentSuivi>, bool)> {
+    let f = commun::dossier().join(FICHIER_SUIVI);
+    if commun::garde_racine(&f).is_err() {
+        return None;
+    }
+    lire_suivi_de(&f, commun::lecture_suivie(FICHIER_SUIVI, TAILLE_MAX_SUIVI, false), true)
+}
+
+/// Suivi du fichier `f`, d'après la lecture `lu` (contrôles et contenu sur un seul handle) et `decision_suivi`. None : rien
+/// n'est conclu ni écrit, à relire : présent mais impossible à lire (verrou), refusé à la première lecture, ou refusé parce
+/// que la protection du dossier est en échec. Encore refusé à une `relecture` : mis de côté. Une mise de côté qui échoue
+/// retient la réécriture (l'historique n'est jamais écrasé)
+pub fn lire_suivi_de(f: &std::path::Path, lu: commun::Lecture, relecture: bool) -> Option<(Vec<IncidentSuivi>, bool)> {
+    let (present, taille, texte) = match lu {
+        commun::Lecture::Erreur(_) => return None,
+        commun::Lecture::Absent => (false, 0, None),
+        commun::Lecture::Refusee(commun::REFUS_PROTECTION) => return None,
+        commun::Lecture::Refusee(_) if !relecture => return None,
+        commun::Lecture::Refusee(_) => return Some((Vec::new(), mettre_de_cote(f, commun::REFUSE, false))),
+        commun::Lecture::TropGrand => (true, TAILLE_MAX_SUIVI + 1, None),
+        commun::Lecture::Octets(o) => (true, o.len() as u64, String::from_utf8(o).ok()),
+    };
+    Some(match decision_suivi(present, taille, texte.as_deref()) {
         DecisionSuivi::Vide => (Vec::new(), true),
         DecisionSuivi::Lire(s) => (s, true),
         DecisionSuivi::LirePartiel(s, n) => {
             let ok = mettre_de_cote(&f, "partiel", true);
-            commun::journal(&format!("suivi des incidents : {n} élément(s) illisible(s) écarté(s) ; {}",
-                if ok { "copie d'origine mise de côté" } else { "copie impossible, suivi non réécrit" }));
+            if ok {
+                commun::journal(&format!("suivi des incidents : {n} élément(s) illisible(s) écarté(s)"));
+            }
             (s, ok)
         }
         DecisionSuivi::TropGrand => {
             let ok = mettre_de_cote(&f, "trop-grand", false);
-            commun::journal(&format!("suivi des incidents de {taille} octets, au-delà de la limite : {}",
-                if ok { "mis de côté, suivi repris à vide" } else { "mise de côté impossible, non réécrit" }));
             (Vec::new(), ok)
         }
         DecisionSuivi::Illisible => {
-            commun::journal("suivi des incidents illisible (droits ou format) : non réécrit, transitions refusées jusqu'à une intervention");
-            (Vec::new(), false)
+            let ok = mettre_de_cote(&f, "illisible", false);
+            (Vec::new(), ok)
+        }
+    })
+}
+
+/// Suivi relu `lus`, puis incidents ouverts en mémoire entre-temps ; un identifiant déjà lu (suivi lu en partie d'abord) garde
+/// sa place, avec sa version en mémoire, complétée depuis : elle l'emporte aussi sur une correction que l'administrateur aurait
+/// faite dans le fichier entre-temps (B-7). Au plafond, un clos part d'abord, sinon l'incident n'est pas
+/// gardé : (suivi, incidents non gardés) (pure, testée). Deux incidents ouverts de la même entité peuvent rester (l'un lu,
+/// l'autre ouvert entre-temps) : `rattacher` prend le premier encore actif
+pub fn fusionner_suivi(lus: Vec<IncidentSuivi>, memoire: Vec<IncidentSuivi>) -> (Vec<IncidentSuivi>, u64) {
+    let place: std::collections::HashMap<String, usize> = lus.iter().enumerate().map(|(n, i)| (i.id.clone(), n)).collect();
+    let mut suivis = lus;
+    let mut perdus = 0;
+    let mut nouveaux = Vec::new();
+    for i in memoire {
+        match place.get(&i.id).and_then(|&n| suivis.get_mut(n)) {
+            Some(lu) => *lu = i,
+            None => nouveaux.push(i),
         }
     }
+    for i in nouveaux {
+        if suivis.len() >= MAX_INCIDENTS {
+            let Some(n) = suivis.iter().position(|i| i.etat == EtatIncident::Clos) else {
+                perdus += 1;
+                continue;
+            };
+            suivis.remove(n);
+        }
+        suivis.push(i);
+    }
+    (suivis, perdus)
 }
 
 /// États nommés de la commande `incident` (champ Valeur)
@@ -675,10 +755,7 @@ fn lire_siem_incident(i: &IncidentSuivi, echeance: std::time::Instant) -> (Vec<c
 /// Dossier des chronologies, préparé comme `restaurations` (S96-01) : rien quand la protection du dossier de données est
 /// en échec ; dossier créé avec ses droits, ouvert sans suivre de lien, droits vérifiés (et reposés s'il le faut)
 fn preparer_dossier_chronologies() -> Result<std::path::PathBuf, String> {
-    use crate::protection::{droits_conformes, SID_ADMINISTRATEURS, SID_SYSTEME};
-    let (sddl, lecteurs) = crate::protection::sddl_lecture();
-    let l: Vec<&str> = lecteurs.iter().map(String::as_str).collect();
-    let conforme = |s: &crate::natif::Securite| droits_conformes(s, &[SID_SYSTEME, SID_ADMINISTRATEURS], &l);
+    let (sddl, conforme) = crate::protection::droits_lecture();
     crate::reponse::preparer_dossier_repli(commun::dossier(), DOSSIER_CHRONOLOGIES, &sddl, commun::echec_protection().is_some(), &conforme)
 }
 
@@ -687,8 +764,8 @@ static CHRONOLOGIES_REFUSEES: std::sync::atomic::AtomicBool = std::sync::atomic:
 /// Un tour du calcul des chronologies, HORS du verrou du moniteur : `a_faire` (copie des incidents à recalculer, 50 au
 /// plus, prise sous le verrou par `a_recalculer`) et `suivis_ids` (identifiants suivis). Le SIEM est lu pour chaque
 /// incident sur sa fenêtre (`lire_siem_incident`) ; les fichiers des incidents qui ne sont plus suivis sont effacés
-pub fn calculer_chronologies(a_faire: &[IncidentSuivi], suivis_ids: &std::collections::HashSet<String>,
-                             calcules: &mut std::collections::HashMap<String, String>) {
+pub fn calculer_chronologies(a_faire: &[IncidentSuivi], suivis_ids: &std::collections::HashSet<String>, suivi_charge: bool,
+                             connus: &mut std::collections::HashSet<String>, calcules: &mut std::collections::HashMap<String, String>) {
     use std::sync::atomic::Ordering;
     let dossier = match preparer_dossier_chronologies() {
         Ok(d) => {
@@ -729,14 +806,34 @@ pub fn calculer_chronologies(a_faire: &[IncidentSuivi], suivis_ids: &std::collec
             calcules.insert(i.id.clone(), repere_i);
         }
     }
-    // Ménage : chronologies d'incidents purgés ; seulement des fichiers ordinaires nommés d'un identifiant valide
+    // Ménage : chronologies d'incidents purgés par ce processus, jamais tant que le suivi n'est pas réécrit
     calcules.retain(|id, _| suivis_ids.contains(id));
-    for f in std::fs::read_dir(&dossier).into_iter().flatten().flatten() {
-        let nom = f.file_name().to_string_lossy().to_string();
-        if let Some(id) = nom.strip_suffix(".json") {
-            if crate::validation::identifiant_valide(id) && !suivis_ids.contains(id) && f.file_type().is_ok_and(|t| t.is_file()) {
-                let _ = std::fs::remove_file(f.path());
-            }
-        }
+    menage_chronologies(&dossier, connus, suivis_ids, suivi_charge);
+}
+
+/// Ménage du dossier des chronologies (audit du lot A2, A-1) : n'efface que celle d'un incident vu dans le suivi de ce
+/// processus (`connus`, complété ici) et qui n'y est plus (purgé) ; un fichier ordinaire nommé d'un identifiant valide. Jamais
+/// par simple absence du suivi : suivi déplacé, mis de côté ou lu en partie, la chronologie reste. Effacement impossible :
+/// repris au tour suivant. Limite : purgé entre deux tours, ou juste avant un arrêt, l'incident laisse sa chronologie
+pub fn menage_chronologies(dossier: &std::path::Path, connus: &mut std::collections::HashSet<String>, suivis_ids: &std::collections::HashSet<String>,
+                           suivi_charge: bool) {
+    // Complété même quand le suivi n'est pas chargé (B-4), mais rien n'est alors effacé
+    connus.extend(suivis_ids.iter().cloned());
+    if !suivi_charge {
+        return;
     }
+    connus.retain(|id| {
+        if suivis_ids.contains(id) {
+            return true;
+        }
+        if !crate::validation::identifiant_valide(id) {
+            return false;
+        }
+        let f = dossier.join(format!("{id}.json"));
+        match std::fs::symlink_metadata(&f) {
+            Ok(m) if m.is_file() => std::fs::remove_file(&f).is_err(),
+            Ok(_) => false,
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        }
+    });
 }

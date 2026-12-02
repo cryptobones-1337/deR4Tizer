@@ -247,11 +247,47 @@ function Redemarrer-Service {
     $d
 }
 
-# Élément mis de côté dans « ecartes » (nom d'origine en suffixe)
+# Anciens dossiers de données que le service a mis à l'écart (deR4Tizer.ecarte-…, à côté de la racine)
+function Racines-Ecartees { @(Get-ChildItem -LiteralPath $env:ProgramData -Directory -Force -Filter 'deR4Tizer.ecarte-*' -ErrorAction SilentlyContinue) }
+
+# Élément mis de côté : dans « ecartes » (nom d'origine en suffixe), ou resté dans un ancien dossier de données écarté
 function Ecarte([string]$Nom) {
     $q = Join-Path $script:Donnees 'ecartes'
-    if (-not (Test-Path $q)) { return @() }
-    @(Get-ChildItem -LiteralPath $q -Force | Where-Object { $_.Name -like "*-$Nom" })
+    $l = @()
+    if (Test-Path $q) { $l += @(Get-ChildItem -LiteralPath $q -Force | Where-Object { $_.Name -like "*-$Nom" }) }
+    foreach ($r in Racines-Ecartees) { $l += @(Get-ChildItem -LiteralPath $r.FullName -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $Nom }) }
+    $l
+}
+
+# FILE_ID d'un dossier (fsutil), $null s'il ne se lit pas : deux dossiers différents n'ont pas le même
+function Identite-Dossier([string]$Chemin) {
+    $s = (fsutil.exe file queryfileid $Chemin | Out-String)
+    $m = [regex]::Match($s, '0x[0-9a-fA-F]{16,32}')
+    if ($m.Success) { $m.Value.ToLowerInvariant() } else { $null }
+}
+
+# Preuve de création de la racine (HKLM\SOFTWARE\deR4Tizer) : $true si la valeur Racine désigne le dossier en place et que
+# seuls SYSTEM et les administrateurs écrivent la clé, sinon l'écart
+function Preuve-Racine {
+    $cle = 'HKLM:\SOFTWARE\deR4Tizer'
+    $v = (Get-ItemProperty -LiteralPath $cle -Name Racine -ErrorAction SilentlyContinue).Racine
+    if (-not $v) { return 'valeur Racine absente' }
+    $id = Identite-Dossier $script:Donnees
+    if (-not $id) { return 'FILE_ID de la racine illisible' }
+    # La clé garde les 16 octets du FILE_ID dans l'ordre de la mémoire ; fsutil affiche le nombre
+    $hexa = $v.Split(':')[1]
+    $octets = @(0..15 | ForEach-Object { $hexa.Substring(2 * $_, 2) }); [array]::Reverse($octets)
+    $nombre = (-join $octets).TrimStart('0').ToLowerInvariant()
+    if ($nombre -ne $id.Substring(2).TrimStart('0')) { return "clé : $v, dossier : $id" }
+    # -Path : Get-Acl -LiteralPath echoue sur une cle de registre sous PowerShell 5.1
+    $acl = Get-Acl -Path $cle
+    $o = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($o -notin $script:SidsConfiance) { return "clé : propriétaire $o" }
+    foreach ($a in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($a.AccessControlType -eq 'Allow' -and $a.IdentityReference.Value -notin $script:SidsConfiance -and
+            ([int]$a.RegistryRights -band 0xD0026)) { return "clé : écriture pour $($a.IdentityReference.Value)" }
+    }
+    $true
 }
 
 # ---------------------------------------------------------------- compte standard

@@ -33,14 +33,16 @@ Cas 'Dernière page : condition de lancement miroir exact de la séquence d''ex�
 
 # Dossier de données point d'analyse (audit du 2026-11-23, C-1) : condition de lancement en échec fermé (seule la valeur
 # « ok » passe, la désinstallation jamais bloquée), posée par une fonction JScript en lecture seule dans les deux séquences
-# avant les conditions ; dossier de données permanent (la désinstallation le garde, vide et protégé : lot A, point 4)
+# avant les conditions ; dossier de données gardé à la désinstallation, vide et protégé (lot A, point 4 : par le service)
 $conditionLien = [regex]::Match($sansCommentaires, '<Condition Message="Le dossier de données \[CommonAppDataFolder\]deR4Tizer est un lien[^"]*">\s*<!\[CDATA\[(.*?)\]\]>\s*</Condition>').Groups[1].Value
 $sequences = @([regex]::Matches($sansCommentaires, '<Custom Action="LireDossierDonnees" Before="LaunchConditions" />')).Count
 Cas 'Dossier de données lien : condition de lancement en échec fermé (« ok » seulement), action de lecture avant les conditions dans les deux séquences' ($conditionLien -ceq 'REMOVE="ALL" OR DonneesEtat="ok"' -and $sequences -eq 2 -and $sansCommentaires.Contains('<CustomAction Id="LireDossierDonnees" BinaryKey="ScriptDossierDonnees" JScriptCall="LireDossierDonnees" Return="check" />')) "condition « $conditionLien », $sequences séquence(s)"
 $js = [IO.File]::ReadAllText((Join-Path $Depot 'installeur\lire-dossier-donnees.js'))
 $ecritures = @([regex]::Matches($js, '(?i)\.(Create\w*|Delete\w*|Move\w*|Copy\w*|Write\w*|OpenTextFile|Run|Exec)\s*\(|WScript\.Shell|Shell\.Application') | ForEach-Object Value)
 Cas 'Dossier de données lien : script en lecture seule (aucune création, suppression, écriture ni lancement), en ASCII, « ok » posé seulement hors point d''analyse' ($ecritures.Count -eq 0 -and -not ($js -match '[^\x00-\x7F]') -and $js.Contains('(element.Attributes & 1024) !== 0 ? "lien" : "ok"') -and $js.Contains('Session.Property("DonneesEtat") = "inconnu";')) ($ecritures -join ', ')
-Cas 'Dossier de données : composant permanent (racine gardée à la désinstallation)' ($sansCommentaires -match '<Component Id="Donnees" Guid="[^"]+" Win64="yes" Permanent="yes">')
+# La racine des données est créée par le service, avec ses droits et sa preuve de création ; le paquet ne la crée pas et ne
+# pose rien sur un dossier existant (il donnerait un propriétaire de confiance à un dossier créé par un autre compte)
+Cas 'Dossier de données : aucun composant du paquet (ni création, ni propriétaire, ni droits)' ($sansCommentaires -notmatch 'Component(Ref)? Id="Donnees"' -and $sansCommentaires -notmatch 'DirectoryRef Id="DONNEES"' -and @([regex]::Matches($sansCommentaires, '<PermissionEx ')).Count -eq 3 -and @([regex]::Matches([regex]::Match($sansCommentaires, '<DirectoryRef Id="INSTALLFOLDER">.*?</DirectoryRef>', 'Singleline').Value, '<PermissionEx ')).Count -eq 3)
 # Audit du 2026-11-23, A-6-4 : l'audit de lecture posé dans les profils et les anciens comptes rendus de %SystemRoot%\Temp
 # sont retirés par --nettoyer, lancé en SYSTEM après l'arrêt du service à toute désinstallation, quels que soient
 # GARDER_DONNEES et GARDER_BASELINE (avec GARDER_BASELINE=1 l'audit « Système de fichiers » reste actif), jamais à une mise
@@ -67,6 +69,15 @@ Cas 'Licence : français et anglais, avec les faits attendus (leurres, réponses
 $sddlProgrammes = 'O:BAG:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)'
 $composantProgrammes = [regex]::Match($sansCommentaires, '<DirectoryRef Id="INSTALLFOLDER">.*?</DirectoryRef>', 'Singleline').Value
 Cas 'Dossier des programmes (A-4-1) : PermissionEx protégé sur INSTALLFOLDER (SYSTEM et administrateurs contrôle total, Utilisateurs lecture et exécution, propriétaire Administrateurs), composant installé' ($composantProgrammes -match ('<Component Id="DossierProgrammes"[^>]*>\s*<CreateFolder>\s*<PermissionEx Sddl="' + [regex]::Escape($sddlProgrammes) + '" />\s*</CreateFolder>') -and $sansCommentaires.Contains('<ComponentRef Id="DossierProgrammes" />'))
+
+# Audit du 2026-11-29 (D-4, suite) : les deux programmes sont toujours réécrits, avec leur propriétaire et leurs droits
+$sddlFichiers = 'O:BAG:SYD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)'
+Cas 'Programmes (D-4, suite) : fichiers du paquet toujours réécrits (REINSTALLMODE=amus)' ($sansCommentaires.Contains('<Property Id="REINSTALLMODE" Value="amus" />'))
+foreach ($id in 'ServiceExe', 'InterfaceExe') {
+    Cas "Programmes (D-4, suite) : PermissionEx protégé sur $id (propriétaire Administrateurs, Utilisateurs lecture et exécution)" ($composantProgrammes -match ('<File Id="' + $id + '"[^>]*[^/>]>\s*<PermissionEx Sddl="' + [regex]::Escape($sddlFichiers) + '" />'))
+}
+$fichiersDuPaquet = @([regex]::Matches($sansCommentaires, '<File Id="([^"]+)"') | ForEach-Object { $_.Groups[1].Value } | Sort-Object)
+Cas 'Programmes (D-4, suite) : aucun autre fichier dans le paquet, donc aucun sans droits propres' (($fichiersDuPaquet -join ',') -eq 'InterfaceExe,ServiceExe') ($fichiersDuPaquet -join ',')
 
 # ---------------- niveau 2 : paquet construit
 if ($Msi) {
@@ -98,6 +109,9 @@ if ($Msi) {
     Cas 'Paquet : aucune action personnalisée ne vise l''interface (deR4Tizer.exe)' ($vise.Count -eq 0) ($vise -join ' ; ')
     $verrous = @(& $lignes $db 'SELECT `LockObject`,`Table`,`SDDLText` FROM `MsiLockPermissionsEx`' 3)
     Cas 'Paquet (A-4-1) : MsiLockPermissionsEx porte les droits de INSTALLFOLDER' ($verrous -contains "INSTALLFOLDER`tCreateFolder`t$sddlProgrammes") ($verrous -join ' ; ')
+    Cas 'Paquet (D-4, suite) : MsiLockPermissionsEx porte les droits des deux programmes' ($verrous -contains "ServiceExe`tFile`t$sddlFichiers" -and $verrous -contains "InterfaceExe`tFile`t$sddlFichiers") ($verrous -join ' ; ')
+    $proprietes = @(& $lignes $db 'SELECT `Property`,`Value` FROM `Property`' 2)
+    Cas 'Paquet (D-4, suite) : REINSTALLMODE vaut amus' ($proprietes -contains "REINSTALLMODE`tamus")
     if ($Reference) {
         $ref = & $ouvrir (Resolve-Path $Reference).Path
         $ecartsTables = New-Object Collections.Generic.List[string]
@@ -118,6 +132,11 @@ if ($Msi) {
             if (-not ($tNouv -contains $nom)) { continue }
             $a = @(& $lignes $db $requetes[$nom][0] $requetes[$nom][1]); $b = @(& $lignes $ref $requetes[$nom][0] $requetes[$nom][1])
             if ($nom -eq 'CustomAction') { $a = @($a | Where-Object { $nouvelles -notcontains $_.Split("`t")[0] }) }
+            # Droits des deux programmes (D-4, suite) : contrôlés plus haut, absents d'un MSI de référence plus ancien
+            if ($nom -eq 'MsiLockPermissionsEx') {
+                $droitsProgrammes = { $p = $_.Split("`t"); -not ($p[1] -in 'ServiceExe', 'InterfaceExe' -and $p[2] -eq 'File' -and $p[3] -eq $sddlFichiers) }
+                $a = @($a | Where-Object $droitsProgrammes); $b = @($b | Where-Object $droitsProgrammes)
+            }
             $diff = @(Compare-Object ($a | Sort-Object) ($b | Sort-Object) -CaseSensitive)
             if ($diff.Count) { $ecartsTables.Add("$nom : $(($diff | Select-Object -First 3 | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join ' / ')") }
         }
