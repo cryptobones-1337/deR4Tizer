@@ -494,7 +494,7 @@ Note (U5c-2): the RES-004 alert is unchanged. Only the interface badge changes: 
   original name, and the service does not read the version resource of launched programs (it would have to open it at each
   process creation, while it may already be gone); the interpreter is then only searched for by its name in the
   line, as it is in the command of an autostart entry (a short name is not resolved there). A line break still hides
-  the pattern: beyond three line breaks in the middle of a pattern (a pattern written on four lines is seen, on five it is not); when PowerShell is only named inside the line of
+  the pattern: beyond three line breaks in the middle of a pattern (a pattern written on four lines is seen, on five it is not; review of the 4.5, R-7); when PowerShell is only named inside the line of
   another program (its own process is read by its image); in an autostart entry, or in the line read for a connection
   (RES-002, read without the image), whose first word is not PowerShell (another first word, or a path with blanks and
   without quotes); in a base64 payload cut by a blank or a line break (fewer than 40 characters in one piece). An obfuscation by
